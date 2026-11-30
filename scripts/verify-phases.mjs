@@ -30,6 +30,7 @@ import {
   allowedToolNames,
   readPhaseSignal,
   advancePhase,
+  matchExit,
 } from '../lib/phases.js';
 
 /* ---------- 断言小工具：失败时必须点名是哪一条没过 ---------- */
@@ -128,11 +129,20 @@ console.log('== verify-phases：阶段门控内核自检 ==');
     `缺 hint：${JSON.stringify(noHint)}`,
   );
 
+  // 每个阶段的 exitWhen：要么是「结构化兜底」（有 tool + field + equals），
+  // 要么是「显式宣告」（field === 'phase_complete'）。两种都不许缺。
   const badExit = DEFAULT_PHASES
-    .filter((item) => !item.exitWhen || item.exitWhen.field !== 'phase_complete' || item.exitWhen.equals !== item.id)
+    .filter((item) => {
+      const ew = item.exitWhen;
+      if (!ew || typeof ew.field !== 'string' || !ew.field.trim()) return true;
+      if (ew.equals === undefined || ew.equals === null) return true;
+      const hasTool = typeof ew.tool === 'string' && ew.tool.trim();
+      const hasExplicit = ew.field === 'phase_complete';
+      return !hasTool && !hasExplicit;
+    })
     .map((item) => item.id);
   check(
-    '[默认表每阶段都有 exitWhen 且只认 phase_complete 字段]',
+    '[默认表五个阶段的 exitWhen 逐条有 tool 兜底或 phase_complete 显式宣告]',
     badExit.length === 0,
     `不合格：${JSON.stringify(badExit)}`,
   );
@@ -543,11 +553,181 @@ console.log('== verify-phases：阶段门控内核自检 ==');
   );
 
   const exported = Object.keys(phasesModule).sort();
-  const expected = ['DEFAULT_PHASES', 'advancePhase', 'allowedToolNames', 'initialPhase', 'normalizePhases', 'readPhaseSignal'].sort();
+  // task-18 起多了 matchExit（只新增、不删改既有导出）。
+  const expected = ['DEFAULT_PHASES', 'advancePhase', 'allowedToolNames', 'initialPhase', 'matchExit', 'normalizePhases', 'readPhaseSignal'].sort();
   check(
     '[导出名齐全且不多不少]',
     JSON.stringify(exported) === JSON.stringify(expected),
     `实际导出：${JSON.stringify(exported)}`,
+  );
+}
+
+/* ---------- 8. matchExit：两种信号源（显式宣告 + 结构化兜底） ---------- */
+
+{
+  // 一张自定义表：每个阶段各自指定「哪个工具的哪个字段」算完成。
+  const TABLE = [
+    { id: 'plan', label: '计划', allows: ['read'], hint: '先写计划。', exitWhen: { tool: 'team_task_create', field: 'id', equals: '*' } },
+    { id: 'build', label: '实现', allows: ['write'], hint: '开始写。', exitWhen: { tool: 'codekg_workflow', field: 'verdict', equals: 'ok' } },
+    { id: 'ship', label: '交付', allows: ['ops_bash'], hint: '交付。', exitWhen: { field: 'phase_complete', equals: 'ship' } },
+  ];
+
+  const wrongTool = matchExit({ phases: TABLE, current: 'build', toolName: 'team_task_update', value: { verdict: 'ok' } });
+  check(
+    '[matchExit 工具不匹配时不完成]',
+    wrongTool.completed === false && wrongTool.phaseId === null,
+    `实际：${JSON.stringify(wrongTool)}`,
+  );
+
+  const hit = matchExit({ phases: TABLE, current: 'build', toolName: 'codekg_workflow', value: { verdict: 'ok' } });
+  check(
+    '[matchExit 工具匹配且字段值相等时完成]',
+    hit.completed === true,
+    `实际：${JSON.stringify(hit)}`,
+  );
+
+  check(
+    '[matchExit 完成时 phaseId 是当前阶段 id]',
+    hit.phaseId === 'build' && hit.field === 'verdict' && hit.matchedValue === 'ok',
+    `实际：${JSON.stringify(hit)}`,
+  );
+
+  const wrongValue = matchExit({ phases: TABLE, current: 'build', toolName: 'codekg_workflow', value: { verdict: 'unexpected' } });
+  check(
+    '[matchExit 字段值不等时不完成]',
+    wrongValue.completed === false && wrongValue.phaseId === null,
+    `实际：${JSON.stringify(wrongValue)}`,
+  );
+
+  const noField = matchExit({ phases: TABLE, current: 'build', toolName: 'codekg_workflow', value: { other: 'ok' } });
+  check(
+    '[matchExit 字段缺失时不完成]',
+    noField.completed === false,
+    `实际：${JSON.stringify(noField)}`,
+  );
+
+  const wildcardHit = matchExit({ phases: TABLE, current: 'plan', toolName: 'team_task_create', value: { id: 'task-18' } });
+  check(
+    '[matchExit equals 为 * 时字段存在即完成]',
+    wildcardHit.completed === true && wildcardHit.matchedValue === 'task-18',
+    `实际：${JSON.stringify(wildcardHit)}`,
+  );
+
+  const wildcardMiss = matchExit({ phases: TABLE, current: 'plan', toolName: 'team_task_create', value: { other: 'task-18' } });
+  check(
+    '[matchExit equals 为 * 时字段缺失即不完成]',
+    wildcardMiss.completed === false,
+    `实际：${JSON.stringify(wildcardMiss)}`,
+  );
+
+  const badValues = [null, 'ok', ['ok'], 42, undefined];
+  const badHits = badValues.filter(
+    (value) => matchExit({ phases: TABLE, current: 'build', toolName: 'codekg_workflow', value }).completed !== false,
+  );
+  check(
+    '[matchExit value 为 null/字符串/数组/数字/未定义时一律不完成且不抛错]',
+    badHits.length === 0,
+    `这些值没返回未完成：${JSON.stringify(badHits)}`,
+  );
+
+  const explicit = matchExit({ phases: TABLE, current: 'ship', toolName: 'any_tool', value: { phase_complete: 'ship' } });
+  check(
+    '[matchExit 没有 tool 约束时任何工具的 phase_complete 都算显式宣告]',
+    explicit.completed === true && explicit.phaseId === 'ship',
+    `实际：${JSON.stringify(explicit)}`,
+  );
+
+  const explicitMiss = matchExit({ phases: TABLE, current: 'ship', toolName: 'any_tool', value: { phase_complete: 'other' } });
+  check(
+    '[matchExit 显式宣告的字段值不等时不完成]',
+    explicitMiss.completed === false,
+    `实际：${JSON.stringify(explicitMiss)}`,
+  );
+
+  const fallbackCurrent = matchExit({ current: '不存在的阶段', toolName: 'team_task_create', value: { id: 'task-18' } });
+  check(
+    '[matchExit current 认不出时退回默认表的 triage]',
+    fallbackCurrent.completed === true && fallbackCurrent.phaseId === 'triage',
+    `实际：${JSON.stringify(fallbackCurrent)}`,
+  );
+
+  const noTriage = matchExit({ phases: TABLE, current: '不存在的阶段', toolName: 'team_task_create', value: { id: 'task-18' } });
+  check(
+    '[matchExit 表里没有 triage 时不猜、不完成]',
+    noTriage.completed === false && noTriage.phaseId === null,
+    `实际：${JSON.stringify(noTriage)}`,
+  );
+
+  let emptyThrew = null;
+  let emptyResult = null;
+  try {
+    emptyResult = matchExit();
+  } catch (error) {
+    emptyThrew = error;
+  }
+  check(
+    '[matchExit 对空参数不抛错且返回未完成]',
+    emptyThrew === null && emptyResult && emptyResult.completed === false && emptyResult.phaseId === null,
+    emptyThrew ? `抛错：${emptyThrew.message}` : `实际：${JSON.stringify(emptyResult)}`,
+  );
+
+  const triageExit = phaseById('triage').exitWhen;
+  check(
+    '[默认表 triage 的兜底是 team_task_create.id 存在即完成]',
+    triageExit.tool === 'team_task_create' && triageExit.field === 'id' && triageExit.equals === '*',
+    `实际：${JSON.stringify(triageExit)}`,
+  );
+
+  const debugExit = phaseById('debug').exitWhen;
+  const implementExit = phaseById('implement').exitWhen;
+  check(
+    '[默认表 debug 与 implement 的兜底是 codekg_workflow.verdict == ok]',
+    debugExit.tool === 'codekg_workflow'
+      && debugExit.field === 'verdict'
+      && debugExit.equals === 'ok'
+      && implementExit.tool === 'codekg_workflow'
+      && implementExit.field === 'verdict'
+      && implementExit.equals === 'ok',
+    `debug=${JSON.stringify(debugExit)}；implement=${JSON.stringify(implementExit)}`,
+  );
+
+  const delegateExit = phaseById('delegate').exitWhen;
+  check(
+    '[默认表 delegate 的兜底是 team_task_update.status == completed]',
+    delegateExit.tool === 'team_task_update' && delegateExit.field === 'status' && delegateExit.equals === 'completed',
+    `实际：${JSON.stringify(delegateExit)}`,
+  );
+
+  const verifyExit = phaseById('verify').exitWhen;
+  check(
+    '[默认表 verify 保留 phase_complete 显式宣告]',
+    !verifyExit.tool && verifyExit.field === 'phase_complete' && verifyExit.equals === 'verify',
+    `实际：${JSON.stringify(verifyExit)}`,
+  );
+
+  const triageDone = matchExit({ current: 'triage', toolName: 'team_task_create', value: { id: 'task-19' } });
+  check(
+    '[matchExit 用默认表时 triage 的 team_task_create.id 兜底生效]',
+    triageDone.completed === true && triageDone.phaseId === 'triage',
+    `实际：${JSON.stringify(triageDone)}`,
+  );
+
+  const verifyDone = matchExit({ current: 'verify', toolName: 'codekg_workflow', value: { verdict: 'ok' } });
+  check(
+    '[matchExit 用默认表时 verify 只认 phase_complete 不认 codekg_workflow.verdict]',
+    verifyDone.completed === false,
+    `实际：${JSON.stringify(verifyDone)}`,
+  );
+
+  // 兜底信号不能被 normalizePhases 抹掉：抹掉就退化成「任何工具都算」，门控会误推进。
+  const normalized = normalizePhases([
+    { id: 'plan', allows: ['read'], exitWhen: { tool: 'team_task_create', field: 'id', equals: '*' } },
+  ]);
+  const normalizedExit = normalized.phases[0].exitWhen;
+  check(
+    '[normalizePhases 不会把 exitWhen 里的 tool 约束抹掉]',
+    normalizedExit.tool === 'team_task_create' && normalizedExit.field === 'id' && normalizedExit.equals === '*',
+    `实际：${JSON.stringify(normalizedExit)}`,
   );
 }
 
