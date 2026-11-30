@@ -2,7 +2,8 @@
 #
 # 这个 patch 只做一件事：把插件插进 profile 的配置树。
 # 「哪些工具常驻、哪些按需」不进这里 —— 那是统计数据算出来的，落在
-# <DSH_HOME>/storages/dsh-dynamic-tools/<profile>/policy.json（由 scripts/audit-tools.mjs 生成）。
+# <DSH_HOME>/storages/dsh-dynamic-tools/policy.json（由 scripts/audit-tools.mjs 生成；
+# 不带 profile 子目录 —— 宿主进程里 DSH_PROFILE 不可靠，两边各拼一份会互相读不到）。
 # 这里只放粗粒度开关，方便一行旁路。
 - insert:
     - id: dsh-dynamic-tools
@@ -25,5 +26,5 @@
         resident: []
         # 强制按需名单（优先级高于自动推导），写进来的工具一定会被收起来。
         dynamic: []
-        # 数据目录：留空 = <DSH_HOME>/storages/dsh-dynamic-tools/<profile>
+        # 数据目录：留空 = <DSH_HOME>/storages/dsh-dynamic-tools（不带 profile 子目录）
         dataDir: ''

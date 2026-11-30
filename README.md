@@ -46,7 +46,7 @@ plugin_manager install_bundle --target <本插件目录绝对路径>
 | `orderHints` | `true` | 是否给顺序提示 |
 | `resident` | `[]` | 额外常驻名单（支持结尾 `*` 通配） |
 | `dynamic` | `[]` | 强制按需名单（优先级高于自动推导，但压不过保护名单） |
-| `dataDir` | `''` | 留空 = `<DSH_HOME>/storages/dsh-dynamic-tools/<profile>` |
+| `dataDir` | `''` | 留空 = `<DSH_HOME>/storages/dsh-dynamic-tools`（**不带 profile 子目录**） |
 
 ## 名单是怎么来的（按数据说话）
 
@@ -60,7 +60,9 @@ node scripts/audit-tools.mjs --dry-run       # 只看表，不写文件
 
 它统计每个工具的：**调用次数**、**出现过它的会话数**、**定义占多少字符**，据此判定「常驻 / 按需」，并在表尾直接告诉你「这次能省多少 token」。
 
-产物落在 `<DSH_HOME>/storages/dsh-dynamic-tools/<profile>/policy.json`，插件启动时读它。**建议每隔一两周重跑一次**——插件装新工具后统计会过期，状态工具会提示你。
+产物落在 `<DSH_HOME>/storages/dsh-dynamic-tools/policy.json`，插件启动时读它。**建议每隔一两周重跑一次**——插件装新工具后统计会过期，状态工具会提示你。
+
+> 为什么这里**不带** profile 子目录：宿主进程里没有可靠的 `DSH_PROFILE`，统计脚本和插件各拼一份 profile 目录就会互相读不到（本插件 v0.1.0 就踩过这个坑，表现为「统计跑完了但一个工具都没收」）。两边统一用同一个绝对路径，这类静默失配就不存在了。
 
 ## 两个工具
 

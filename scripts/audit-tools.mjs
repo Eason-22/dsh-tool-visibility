@@ -20,12 +20,20 @@
  *   - 除了 policy.json 与它的 .tmp 中间文件，不写任何别的文件；
  *   - 不联网，不引入第三方依赖（只用 node: 内置模块）。
  *
+ * **产物写到哪里（为什么没有 <profile> 子目录）**：
+ *   默认写到 `<DSH_HOME>/storages/dsh-dynamic-tools/policy.json`（**单一位置，不带 profile 层**）。
+ *   原因：宿主进程里的 `DSH_PROFILE` 环境变量并不可靠（宿主没设时会回落成 'default'），
+ *   而这个脚本是人工在命令行跑的，它的进程环境和宿主未必一致。两边各拼一份 profile 目录，
+ *   就会出现「统计写 desktop、插件读 default」这种**静默失配** —— 脚本看着成功、插件却一个工具
+ *   都没收窄，省 token 的收益完全没落地（真机已踩过：boot.json 里 learnedReady 一直是 false）。
+ *   所以这里固定用单一位置；`--profile` 保留为高级用法，显式要一个子目录时才用。
+ *
  * 用法：
  *   node scripts/audit-tools.mjs                    # 最近 7 天，写默认位置的 policy.json
  *   node scripts/audit-tools.mjs --days 30          # 换时间窗口
  *   node scripts/audit-tools.mjs --dry-run          # 只打印表，不写文件
  *   node scripts/audit-tools.mjs --out /tmp/x.json  # 写到指定路径（自检用）
- *   node scripts/audit-tools.mjs --profile web      # 换 profile（决定默认输出目录）
+ *   node scripts/audit-tools.mjs --profile web      # 高级用法：写到 <...>/web/policy.json 子目录
  */
 
 import fs from 'node:fs'
@@ -40,7 +48,9 @@ import { PROTECT_TOOLS, DEFAULTS, estimateTokens } from '../lib/policy.js'
 
 const CFG = {
   dshHome: process.env.DSH_HOME || path.join(os.homedir(), '.dsh'),
-  profile: 'desktop',
+  // 默认空 = 输出到 <DSH_HOME>/storages/dsh-dynamic-tools/policy.json（单一位置，不带 profile 层）。
+  // 非空 = 高级用法：写到 <...>/<profile>/policy.json 子目录。理由见文件头注释。
+  profile: '',
   days: 7,
   topN: 40,
   dryRun: false,
@@ -70,7 +80,11 @@ function parseArgs(argv) {
       return value
     }
     if (arg === '--days') cfg.days = Number(next())
-    else if (arg === '--profile') cfg.profile = next()
+    else if (arg === '--profile') {
+      const value = next().trim()
+      if (!value) throw new Error('--profile 不能为空（不想要子目录就别传这个参数）')
+      cfg.profile = value
+    }
     else if (arg === '--top') cfg.topN = Number(next())
     else if (arg === '--dsh-home') cfg.dshHome = next()
     else if (arg === '--out') cfg.out = next()
@@ -81,7 +95,6 @@ function parseArgs(argv) {
   }
   if (!Number.isFinite(cfg.days) || cfg.days <= 0) throw new Error('--days 必须是正数')
   if (!Number.isFinite(cfg.topN) || cfg.topN <= 0) throw new Error('--top 必须是正数')
-  if (!cfg.profile) throw new Error('--profile 不能为空')
   return cfg
 }
 
@@ -90,7 +103,7 @@ function printHelp() {
     '用法：node scripts/audit-tools.mjs [选项]',
     '',
     '  --days N        统计最近 N 天（默认 7）',
-    '  --profile NAME  profile 名，决定默认输出目录（默认 desktop）',
+    '  --profile NAME  高级用法：写到 <...>/NAME/policy.json 子目录；默认不写子目录',
     '  --top N         表里最多列 N 行（默认 40）',
     '  --out PATH      把 policy.json 写到指定路径',
     '  --dsh-home PATH 指定 DSH 状态目录（默认 $DSH_HOME 或 ~/.dsh）',
@@ -105,29 +118,44 @@ function printHelp() {
  * @param {string} file
  */
 function selfCheck(file) {
+  let raw
+  try {
+    raw = fs.readFileSync(file)
+  } catch (error) {
+    console.error('自检失败：文件读不了：' + file + ' -> ' + message(error))
+    process.exit(1)
+  }
   let data
   try {
-    data = JSON.parse(fs.readFileSync(file, 'utf8'))
+    data = JSON.parse(raw.toString('utf8'))
   } catch (error) {
-    console.error('自检失败：文件读不了或不是合法 JSON：' + file + ' -> ' + message(error))
+    console.error('自检失败：不是合法 JSON：' + file + ' -> ' + message(error))
     process.exit(1)
   }
   const tools = data && data.tools
   const problems = []
+  const first3 = Array.from(raw.subarray(0, 3)).map(b => b.toString(16).toUpperCase().padStart(2, '0')).join(' ')
+  const hasBom = first3 === 'EF BB BF'
   console.log('自检 ' + file)
   console.log('  generatedAt = ' + (data && data.generatedAt))
   console.log('  windowDays = ' + (data && data.windowDays) + '，totalSessions = ' + (data && data.totalSessions) +
     '，totalCalls = ' + (data && data.totalCalls))
+  console.log('  文件字节数 = ' + raw.length + '，首 3 字节 = ' + first3 + '（BOM = ' + (hasBom ? 'YES' : 'NO') + '）')
+  if (hasBom) problems.push('文件带 BOM（首 3 字节是 EF BB BF）——严格 JSON 解析会直接失败')
+  const totalSessions = Number(data && data.totalSessions)
+  if (!Number.isFinite(totalSessions) || totalSessions <= 100) {
+    problems.push('totalSessions 不足（实际 ' + String(data && data.totalSessions) + '，要求 > 100）')
+  }
   if (!tools || typeof tools !== 'object' || Array.isArray(tools)) {
     problems.push('tools 不是对象')
   } else {
     const names = Object.keys(tools)
     const used = names.filter(name => Number(tools[name]?.calls) > 0)
     const unused = names.filter(name => Number(tools[name]?.calls) === 0)
-    console.log('  tools 键数 = ' + names.length + '（要求 >= 50）')
+    console.log('  tools 键数 = ' + names.length + '（要求 >= 50，且 >= 150）')
     console.log('  calls 大于 0 的条目 = ' + used.length + '（要求 >= 1）')
     console.log('  calls 等于 0 的条目 = ' + unused.length + '（要求 >= 1）')
-    if (names.length < 50) problems.push('tools 键数不足 50（实际 ' + names.length + '）')
+    if (names.length < 150) problems.push('tools 键数不足 150（实际 ' + names.length + '）')
     if (used.length < 1) problems.push('没有任何 calls 大于 0 的条目')
     if (unused.length < 1) problems.push('没有任何 calls 等于 0 的条目')
   }
@@ -418,9 +446,13 @@ function main() {
     payload.tools[row.name] = { calls: row.calls, sessions: row.sessions, bytes: row.bytes }
   }
 
+  // 默认输出：<DSH_HOME>/storages/dsh-dynamic-tools/policy.json（**不带 profile 子目录**）。
+  // 理由见文件头注释：宿主进程里的 DSH_PROFILE 不可靠，两边各拼一份 profile 目录会静默失配。
+  // --profile 保留为高级用法：显式要一个子目录时才拼上去。
+  const storageDir = path.join(cfg.dshHome, 'storages', 'dsh-dynamic-tools')
   const outFile = cfg.out
     ? path.resolve(cfg.out)
-    : path.join(cfg.dshHome, 'storages', 'dsh-dynamic-tools', cfg.profile, 'policy.json')
+    : path.join(storageDir, ...(cfg.profile ? [cfg.profile] : []), 'policy.json')
 
   console.log(out.join('\n'))
   console.log('')
@@ -436,6 +468,20 @@ function main() {
   fs.renameSync(tmpFile, outFile)
   console.log('已写出：' + outFile + '（' + Object.keys(payload.tools).length + ' 个工具，totalSessions = ' +
     totalSessions + '，totalCalls = ' + scanned.totalCalls + '）')
+
+  // 旧位置（带 profile 子目录）里可能还留着上一版产物：不删它（删文件是不可逆动作），
+  // 只提示一句，免得有人接着拿旧文件当准。
+  // 分两种情况，提示的方向不一样：
+  //   ① 本次写的是默认单位置 → 旧位置 desktop/ 那份「不再更新、未删除；新位置已生效」。
+  //   ② 本次写的是子目录（--profile）→ 插件读的是默认单位置，这次没更新它，得说清楚。
+  const legacyFile = path.join(storageDir, 'desktop', 'policy.json')
+  const defaultFile = path.join(storageDir, 'policy.json')
+  if (!cfg.out && !cfg.profile && fs.existsSync(legacyFile)) {
+    console.log('提示：旧位置还有一份 ' + legacyFile + '（不再更新，未删除）；新位置已生效：' + outFile)
+  } else if (!cfg.out && cfg.profile && !fs.existsSync(defaultFile)) {
+    console.log('提示：本次写的是子目录 ' + outFile + '；插件读的是默认单位置 ' + defaultFile +
+      '（目前还不存在）——不带 --profile 重跑一次才会写到插件读的那个位置')
+  }
   process.exit(0)
 }
 
