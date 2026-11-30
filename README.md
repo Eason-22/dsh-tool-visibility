@@ -87,7 +87,7 @@ dynamic_tools_search({ query: "截图 屏幕" })
 ★ **这是「收起来还能用」的关键**：按名字直接执行一个**当前不在工具表里**的工具。
 
 ```
-dynamic_tools_invoke({ name: "cua_driver_native__click", arguments: { x: 100, y: 200 } })
+dynamic_tools_invoke({ tool: "cua_driver_native__click", arguments: { x: 100, y: 200 } })
 ```
 
 它**不是**插件自己执行工具，而是把调用交给宿主自己的管线（权限、守卫、审批一条都不少）。三种调用形状会自动兜底，但**只在「工具根本没跑成」时报错才换下一种**——工具自己报错（参数不对、权限拒绝）会立刻停下，**绝不会把同一个有副作用的工具跑两遍**。
