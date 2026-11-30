@@ -1,0 +1,29 @@
+# dsh-dynamic-tools（动态工具）· 自己的挂载行
+#
+# 这个 patch 只做一件事：把插件插进 profile 的配置树。
+# 「哪些工具常驻、哪些按需」不进这里 —— 那是统计数据算出来的，落在
+# <DSH_HOME>/storages/dsh-dynamic-tools/<profile>/policy.json（由 scripts/audit-tools.mjs 生成）。
+# 这里只放粗粒度开关，方便一行旁路。
+- insert:
+    - id: dsh-dynamic-tools
+      name: dsh-dynamic-tools
+      config:
+        # 总开关：false 时两条链都不挂，只留 dynamic_tools_status 说明自己停用了。
+        enabled: true
+        # narrow=true 才真的把「按需」工具从模型可见列表里拿掉；false = 全部常驻（只保留顺序提示）。
+        # 出问题时把它改成 false 是最快的回退手段，不用卸载插件、不用重启。
+        narrow: true
+        # 名单是否按统计数据自动推导（policy.json 里的调用次数 / 会话覆盖数）。
+        # false = 只认下面 resident / dynamic 两个显式名单。
+        autoPolicy: true
+        # 自动推导阈值：调用次数 >= minCalls 或 会话覆盖比 >= minSessionRatio 的工具算常驻。
+        minCalls: 20
+        minSessionRatio: 0.02
+        # 顺序提示：发现明显跳步时在下一步开头插一句话，**从不拦截**。
+        orderHints: true
+        # 额外常驻名单（支持结尾 * 通配）。关键工具本身已在内置保护名单里，一般不用写。
+        resident: []
+        # 强制按需名单（优先级高于自动推导），写进来的工具一定会被收起来。
+        dynamic: []
+        # 数据目录：留空 = <DSH_HOME>/storages/dsh-dynamic-tools/<profile>
+        dataDir: ''
