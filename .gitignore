@@ -1,0 +1,12 @@
+# 构建产物：由 scripts/build-settings-client.mjs 生成，不提交（发布时再构建）
+lib/client.js
+docs/settings-preview.html
+
+# 扫描原始数据：可随时重新扫出来，不提交
+scripts/usage-raw.json
+scripts/*.raw.json
+
+# 依赖与临时
+node_modules/
+*.log
+.DS_Store

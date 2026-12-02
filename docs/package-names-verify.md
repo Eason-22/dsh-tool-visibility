@@ -1,0 +1,221 @@
+# 插件包中文名：验收输出快照（task-55）
+
+> 这份文件是**验收证据快照**：下面的每一段都是真跑出来的输出（2026-12-01，Windows / Node v24.22.1），
+> 不是一个「应该会怎样」的描述。复现命令就在每段前面。
+
+## ① `node --check lib/packages.js`
+
+```
+> node --check lib/packages.js
+（无输出，exit 0）
+
+> node --check lib/client.js
+（无输出，exit 0）
+
+> node --check scripts/verify-package-names.mjs
+（无输出，exit 0）
+```
+
+## ② `node scripts/build-settings-client.mjs` / `--check`
+
+```
+> node scripts/build-settings-client.mjs
+[build-settings-client] 官方组合包名单：@deepseek-ai/dsh-official-bundles@0.2.2-rc.5（抓取于 2026-12-01，OPTIONAL_BUNDLES（16 条）+ ON_DEMAND_BUNDLES（2 条），共 18 条）
+[build-settings-client] 已带上包判定表：319 个包
+[build-settings-client] 判定表指纹：acaaa7b1861e58a533df52259481c3801c40fd3a53a076eeba92f1e73beaa89a
+[build-settings-client] 判定表扫描时刻：2026-12-01T05:55:06.173Z
+[build-settings-client] 已带上包描述：33 个包（profile：C:\Users\Administrator\.dsh\profiles\desktop）
+[build-settings-client] 已写入：lib\client.js（275924 字符）
+[build-settings-client] 已写入：docs\settings-preview.html（308638 字符）
+（exit 0）
+
+> node scripts/build-settings-client.mjs --check
+[build-settings-client] 未变化：lib\client.js
+[build-settings-client] 未变化：docs\settings-preview.html
+（exit 0）
+```
+
+## ③ 全部自检（现有 15 + 新增 1，零 FAIL）
+
+```
+> for f in scripts/verify-*.mjs; do node "$f" >/dev/null 2>&1 || echo "FAIL: $f"; done
+（无输出 ⇒ 零 FAIL）
+
+scripts/verify-artifact-freshness.mjs          exit=0
+scripts/verify-boot.mjs                        exit=0
+scripts/verify-host-link.mjs                   exit=0
+scripts/verify-inventory.mjs                   exit=0
+scripts/verify-live-narrow.mjs                 exit=0
+scripts/verify-narrow.mjs                      exit=0
+scripts/verify-order.mjs                       exit=0
+scripts/verify-ownership-live.mjs              exit=0
+scripts/verify-package-existence.mjs           exit=0
+scripts/verify-package-names.mjs               exit=0
+scripts/verify-packages.mjs                    exit=0
+scripts/verify-phases.mjs                      exit=0
+scripts/verify-policy.mjs                      exit=0
+scripts/verify-protect.mjs                     exit=0
+scripts/verify-status-schema.mjs               exit=0
+scripts/verify-tool-ownership.mjs              exit=0
+全部自检 FAIL 数：0
+```
+
+## ④ 页面上的包逐个打印「包名 → 中文名」（0 个显示英文原文）
+
+```
+> node scripts/verify-package-names.mjs
+检查 19 个包（页面上会出现的那些）：
+  ✓ @goodandready/dsh-context-lens → 代码上下文透镜　［表｜宿主树］
+  ✓ @michengai/dsh-archive-manager → 会话归档管理　［表｜宿主树］
+  ✓ dsh-agent-teams → 智能体团队协作　［表｜宿主树］
+  ✓ dsh-autorestart → 空闲重启　［表｜宿主树］
+  ✓ dsh-before-code → 开工前检查　［表｜宿主树］
+  ✓ dsh-better-sidebar → 增强侧栏　［表｜宿主树］
+  ✓ dsh-codekg → 代码知识图谱　［表｜宿主树］
+  ✓ dsh-connect-workbuddy → WorkBuddy 接入　［表｜宿主树］
+  ✓ dsh-cua-driver-indicator → 电脑控制标识　［表｜宿主树］
+  ✓ dsh-dynamic-tools → 动态工具　［表｜宿主树］
+  ✓ dsh-goal-contract → 目标契约　［表｜宿主树］
+  ✓ dsh-intake-gate → 需求质询门　［表｜宿主树］
+  ✓ dsh-mnemon → 记忆　［表｜宿主树］
+  ✓ dsh-native-team-shell → 智能体团队协作　［表｜宿主树］
+  ✓ dsh-ops → 系统运维　［表｜有工具指向］
+  ✓ dsh-plugin-feishu-im → 飞书 IM 通道　［表｜宿主树］
+  ✓ dsh-secret-vault → 密钥保险箱　［表｜宿主树］
+  ✓ dsh-wsl-workspace → WSL 工作区　［表｜宿主树］
+  ✓ dshmarket → 可视化插件市场　［降级（description 算出）｜宿主树］
+
+结论：通过（19 个包全部有中文名，0 个显示英文包名原文）。
+（exit 0）
+```
+
+**走的是页面真正那条路**（宿主实时清单 → buildRows → 包行标题）：
+
+```
+> node -e "…buildRows(usage, inventory, null)…"
+页面包行数 = 19
+  ✓ @goodandready/dsh-context-lens → 代码上下文透镜
+  ✓ @michengai/dsh-archive-manager → 会话归档管理
+  ✓ dsh-agent-teams → 智能体团队协作
+  ✓ dsh-autorestart → 空闲重启
+  ✓ dsh-before-code → 开工前检查
+  ✓ dsh-better-sidebar → 增强侧栏
+  ✓ dsh-codekg → 代码知识图谱
+  ✓ dsh-connect-workbuddy → WorkBuddy 接入
+  ✓ dsh-cua-driver-indicator → 电脑控制标识
+  ✓ dsh-dynamic-tools → 动态工具
+  ✓ dsh-goal-contract → 目标契约
+  ✓ dsh-intake-gate → 需求质询门
+  ✓ dsh-mnemon → 记忆
+  ✓ dsh-native-team-shell → 智能体团队协作
+  ✓ dsh-ops → 系统运维
+  ✓ dsh-plugin-feishu-im → 飞书 IM 通道
+  ✓ dsh-secret-vault → 密钥保险箱
+  ✓ dsh-wsl-workspace → WSL 工作区
+  ✓ dshmarket → 可视化插件市场
+显示英文包名原文的行数 = 0
+```
+
+**浏览器半侧（产物）也真的渲染出中文名**（预览 HTML 由同一套 buildRows 渲染）：
+
+```
+> grep -c "空闲重启" docs/settings-preview.html   → 命中
+  ✓ 空闲重启 / ✓ 开工前检查 / ✓ 记忆 / ✓ 需求质询门 / ✓ 密钥保险箱 / ✓ 增强侧栏
+  ✓ 电脑控制标识 / ✓ 飞书 IM 通道 / ✓ WSL 工作区 / ✓ WorkBuddy 接入
+  ✓ 会话归档管理 / ✓ 代码上下文透镜
+
+> lib/client.js 里烘进去的东西
+  __DT_PKG_DESCRIPTIONS__ 条数 = 33
+  含 setPackageDescriptions 调用 = true
+  含 nameFromDescription 实现 = true
+```
+
+## ⑤ 降级和自检**真的**能发现问题（造一个假包）
+
+### 用例 A：表里没有、description 也没中文 ⇒ 必须被报出来并 exit 非 0
+
+```
+> node scripts/verify-package-names.mjs --fake dsh-fake-nameless
+检查 20 个包（页面上会出现的那些）：
+  …
+  ✗ dsh-fake-nameless → **没有中文名**　［假包（命令行）］
+  …
+结论：不通过（1/20 个包两边都没有名字）：
+  - dsh-fake-nameless
+    请把这个包的中文名补进 lib/packages.js 的 PACKAGE_INFO（形如 '包名': { zh: '中文名' }），或者让它的 package.json 的 description 开头是中文（降级会自动取名）。
+（exit 1）
+```
+
+### 用例 B：同一个假包，给它中文 description ⇒ 必须自动取到名字并 exit 0
+
+```
+> node scripts/verify-package-names.mjs --fake-with-desc dsh-fake-named "这是一个假包：它的描述是中文的"
+  ✓ dsh-fake-named → 这是一个假包　［降级（description 算出）｜假包（命令行）］
+结论：通过（20 个包全部有中文名，0 个显示英文包名原文）。
+（exit 0）
+```
+
+### 用例 C：磁盘上真的造一个假包（读它的 package.json）
+
+```
+假包目录：C:\Users\Administrator\AppData\Local\Temp\dsh-fake-pkg
+{
+  "name": "dsh-fake-from-disk",
+  "version": "0.0.1",
+  "description": "A fake plugin created on disk, its description has no Chinese at all."
+}
+
+> node scripts/verify-package-names.mjs --fake <那个目录>
+  ✗ dsh-fake-from-disk → **没有中文名**　［假包（C:\Users\...\dsh-fake-pkg）］
+结论：不通过（1/20 个包两边都没有名字）：
+  - dsh-fake-from-disk
+    请把这个包的中文名补进 lib/packages.js 的 PACKAGE_INFO…
+（exit 1）
+```
+
+### 自证模式（一条命令证明上面两个用例都成立）
+
+```
+> node scripts/verify-package-names.mjs --selftest
+① 用例 A：表里没有、description 也没中文的假包 ⇒ 必须被报出来
+  [过] 假包在检查清单里
+  [过] 假包被判成「没有中文名」
+  [过] 假包被列进「缺名字」清单
+
+② 用例 B：同一个假包，给它中文 description ⇒ 必须能自动算出名字
+  [过] 假包自动取到了中文名
+  [过] 假包不在「缺名字」清单里
+
+结论：通过（5 条断言全部通过 —— 降级和自检都真的能发现问题）。
+（exit 0）
+```
+
+## ⑥ 受保护的文件一个都没动（按 mtime 证明）
+
+本单开工时间是 **2026-12-01T12:09Z**（12:09 本地）。下面这些 mtime **全部早于**开工时间 ⇒ 没被本单碰过：
+
+```
+lib/settings-page.js  2026-12-01T11:39:17.018Z   ← 受保护（不许改）
+lib/policy.js         2026-12-01T04:01:41.764Z   ← 受保护
+lib/phases.js         2026-12-01T04:01:41.763Z   ← 受保护
+lib/index.js          2026-12-01T12:02:41.650Z   ← 另一条线的改动（早于本单开工）
+lib/order.js          2026-12-01T04:01:41.761Z
+lib/search.js         2026-12-01T04:01:41.764Z
+lib/artifact-freshness.js  2026-12-01T12:00:16.706Z
+lib/tool-ownership.js 2026-12-01T05:08:41.583Z
+lib/tool-scan.js      2026-12-01T05:02:08.108Z
+scripts/verify-packages.mjs        2026-12-01T11:05:06.637Z
+scripts/verify-package-existence.mjs 2026-12-01T11:44:13.405Z
+scripts/verify-artifact-freshness.mjs 2026-12-01T11:52:21.868Z
+```
+
+**本单动过的文件**（mtime 全部晚于开工时间）：
+
+```
+lib/packages.js                 2026-12-01T12:14:12.117Z
+lib/client.js                   2026-12-01T12:15:16.292Z   ← 重新生成的产物
+scripts/build-settings-client.mjs 2026-12-01T12:14:44.687Z
+scripts/verify-package-names.mjs   2026-12-01T12:18:00.172Z   ← 新增的自检
+scripts/verify-inventory.mjs       2026-12-01T12:16:22.066Z   ← 两条写死「6 条」的旧断言改成现算
+README.md                                     （自检清单里加了新脚本）
+```

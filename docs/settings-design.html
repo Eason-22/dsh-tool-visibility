@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>动态工具 · 常驻选择（三方案对比）</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+<style>
+  :root {
+    --bg: oklch(0.985 0.002 260);
+    --fg: oklch(0.18 0.01 260);
+    --card: oklch(1 0 0);
+    --border: oklch(0.92 0.005 260);
+    --muted: oklch(0.96 0.004 260);
+    --muted-fg: oklch(0.55 0.01 260);
+    --primary: oklch(0.55 0.18 265);
+    --primary-fg: oklch(0.99 0 0);
+    --ok: oklch(0.62 0.14 150);
+    --warn: oklch(0.70 0.15 75);
+    --danger: oklch(0.60 0.19 25);
+    --radius: 0.75rem;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 0;
+    font-family: "Inter", -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    background: var(--bg); color: var(--fg);
+    line-height: 1.6;
+  }
+  .sticky-nav {
+    position: sticky; top: 0; z-index: 100;
+    background: oklch(0.985 0.002 260 / 0.92);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+    padding: 0.75rem 1rem;
+  }
+  .nav-inner { max-width: 1100px; margin: 0 auto; display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+  .nav-link {
+    padding: 0.4rem 0.9rem; border-radius: 999px;
+    font-size: 0.85rem; font-weight: 500;
+    background: var(--muted); color: var(--muted-fg);
+    text-decoration: none; transition: all 150ms ease-out;
+  }
+  .nav-link:hover { background: var(--primary); color: var(--primary-fg); }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 1rem; }
+  @media (min-width: 768px) { .wrap { padding: 2rem; } }
+
+  .variant { margin-bottom: 4rem; scroll-margin-top: 5rem; }
+  .variant-head {
+    display: flex; align-items: baseline; gap: 0.75rem;
+    margin-bottom: 0.5rem; flex-wrap: wrap;
+  }
+  .variant-letter {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 2rem; height: 2rem; border-radius: 0.5rem;
+    background: var(--primary); color: var(--primary-fg);
+    font-weight: 700; font-size: 0.95rem; flex-shrink: 0;
+  }
+  .variant-title { font-size: 1.25rem; font-weight: 650; margin: 0; }
+  .variant-desc { color: var(--muted-fg); font-size: 0.9rem; margin: 0 0 1.25rem 0; }
+  .variant-fact {
+    display: inline-block; background: oklch(0.96 0.03 265);
+    color: oklch(0.42 0.15 265);
+    padding: 0.2rem 0.6rem; border-radius: 0.35rem;
+    font-size: 0.78rem; font-weight: 500; margin-bottom: 1rem;
+  }
+
+  .panel {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: var(--radius); overflow: hidden;
+    box-shadow: 0 1px 2px oklch(0 0 0 / 0.04), 0 4px 12px oklch(0 0 0 / 0.03);
+  }
+  .panel-head { padding: 1.25rem 1.25rem 0.75rem; border-bottom: 1px solid var(--border); }
+  .panel-body { padding: 1rem 1.25rem; }
+  .panel-foot {
+    padding: 0.875rem 1.25rem; border-top: 1px solid var(--border);
+    background: var(--muted); display: flex; justify-content: space-between;
+    align-items: center; gap: 1rem; flex-wrap: wrap;
+  }
+
+  .search-box {
+    width: 100%; padding: 0.65rem 0.9rem 0.65rem 2.4rem;
+    border: 1px solid var(--border); border-radius: 0.5rem;
+    font-size: 0.9rem; background: var(--card); color: var(--fg);
+    transition: border-color 150ms ease-out, box-shadow 150ms ease-out;
+  }
+  .search-box:focus {
+    outline: none; border-color: var(--primary);
+    box-shadow: 0 0 0 3px oklch(0.55 0.18 265 / 0.12);
+  }
+  .search-wrap { position: relative; }
+  .search-icon {
+    position: absolute; left: 0.75rem; top: 50%; transform: translateY(-50%);
+    width: 1rem; height: 1rem; color: var(--muted-fg); pointer-events: none;
+  }
+
+  .row {
+    display: flex; align-items: flex-start; gap: 0.75rem;
+    padding: 0.875rem 0; border-bottom: 1px solid var(--border);
+    transition: background 150ms ease-out;
+  }
+  .row:last-child { border-bottom: none; }
+  .row:hover { background: oklch(0.98 0.005 260); }
+  .row input[type="checkbox"] {
+    width: 1.1rem; height: 1.1rem; margin-top: 0.2rem;
+    accent-color: var(--primary); cursor: pointer; flex-shrink: 0;
+  }
+  .row-main { flex: 1; min-width: 0; }
+  .row-title { font-weight: 550; font-size: 0.92rem; display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+  .row-meta { color: var(--muted-fg); font-size: 0.78rem; margin-top: 0.15rem; }
+  .row-tools {
+    margin-top: 0.35rem; font-size: 0.74rem; color: var(--muted-fg);
+    font-family: "JetBrains Mono", ui-monospace, monospace;
+    display: flex; flex-wrap: wrap; gap: 0.3rem;
+  }
+  .tool-chip {
+    background: var(--muted); padding: 0.05rem 0.4rem;
+    border-radius: 0.25rem; white-space: nowrap;
+  }
+
+  .badge {
+    display: inline-block; font-size: 0.68rem; font-weight: 600;
+    padding: 0.08rem 0.42rem; border-radius: 0.25rem;
+    letter-spacing: 0.01em;
+  }
+  .badge-official { background: oklch(0.93 0.04 265); color: oklch(0.42 0.15 265); }
+  .badge-third { background: oklch(0.94 0.05 150); color: oklch(0.38 0.12 150); }
+  .badge-solid { background: oklch(0.93 0.06 75); color: oklch(0.42 0.13 75); }
+  .badge-standalone { background: oklch(0.94 0.005 260); color: oklch(0.45 0.01 260); }
+
+  .count-pill {
+    display: inline-block; background: var(--primary); color: var(--primary-fg);
+    font-size: 0.78rem; font-weight: 600; padding: 0.15rem 0.6rem;
+    border-radius: 999px;
+  }
+
+  .btn {
+    padding: 0.5rem 1.1rem; border-radius: 0.5rem; font-size: 0.875rem;
+    font-weight: 550; border: 1px solid transparent; cursor: pointer;
+    transition: all 150ms ease-out;
+  }
+  .btn-primary { background: var(--primary); color: var(--primary-fg); }
+  .btn-primary:hover { filter: brightness(1.08); }
+  .btn-primary:active { transform: scale(0.98); }
+  .btn-ghost { background: transparent; color: var(--muted-fg); border-color: var(--border); }
+  .btn-ghost:hover { background: var(--muted); }
+
+  .section-label {
+    font-size: 0.72rem; font-weight: 700; letter-spacing: 0.06em;
+    text-transform: uppercase; color: var(--muted-fg);
+    padding: 0.75rem 0 0.35rem; display: flex; align-items: center; gap: 0.5rem;
+  }
+  .section-label::after {
+    content: ''; flex: 1; height: 1px; background: var(--border);
+  }
+
+  .summary-bar {
+    display: flex; gap: 1.25rem; align-items: center;
+    padding: 0.75rem 1.25rem; background: oklch(0.97 0.02 265);
+    border-bottom: 1px solid var(--border); font-size: 0.82rem; flex-wrap: wrap;
+  }
+  .summary-num { font-weight: 700; color: var(--primary); font-size: 1rem; }
+
+  details.group { margin-top: 0.5rem; }
+  details.group > summary {
+    cursor: pointer; font-size: 0.82rem; color: var(--muted-fg);
+    padding: 0.35rem 0; list-style: none; user-select: none;
+  }
+  details.group > summary::-webkit-details-marker { display: none; }
+  details.group > summary::before { content: '▸ '; display: inline-block; transition: transform 150ms; }
+  details.group[open] > summary::before { transform: rotate(90deg); }
+
+  .empty { text-align: center; padding: 2rem; color: var(--muted-fg); font-size: 0.85rem; }
+  .compare-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; margin-top: 1.5rem; }
+  .compare-table th, .compare-table td { padding: 0.65rem 0.8rem; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+  .compare-table th { background: var(--muted); font-weight: 600; font-size: 0.8rem; }
+  .compare-table td:first-child { font-weight: 600; white-space: nowrap; }
+</style>
+</head>
+<body>
+
+<nav class="sticky-nav">
+  <div class="nav-inner">
+    <span style="font-weight:650;margin-right:0.5rem;font-size:0.9rem;">常驻选择方案</span>
+    <a class="nav-link" href="#a">A 混排列表</a>
+    <a class="nav-link" href="#b">B 包/工具分区</a>
+    <a class="nav-link" href="#c">C 先包后细</a>
+  </div>
+</nav>
+
+<div class="wrap">
+
+  <header style="margin-bottom:2rem;">
+    <h1 style="font-size:1.6rem;margin:0 0 0.4rem;">哪些工具常驻？</h1>
+    <p style="color:var(--muted-fg);margin:0;font-size:0.9rem;">
+      常驻的每轮都占上下文；没勾的收起来，要用时通过代理调用。
+      本插件（动态工具）自动常驻，不可取消。
+    </p>
+  </header>
+
+  <!-- ============ 方案 A ============ -->
+  <section class="variant" id="a">
+    <div class="variant-head">
+      <span class="variant-letter">A</span>
+      <h2 class="variant-title">混排列表 · 包和独立工具并排</h2>
+    </div>
+    <p class="variant-desc">一个列表里，插件包和独立工具都是条目，各带一个勾选框。搜什么就筛什么。</p>
+    <span class="variant-fact">真实数据：7 个包 + 66 个独立工具，工具数从 3 个到 66 个不等</span>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;margin-bottom:0.75rem;flex-wrap:wrap;">
+          <h3 style="margin:0;font-size:1rem;">常驻工具选择</h3>
+          <span class="count-pill" id="a-count">已选 6 个包</span>
+        </div>
+        <div class="search-wrap">
+          <i data-lucide="search" class="search-icon"></i>
+          <input type="search" class="search-box" id="a-search" placeholder="搜插件名或工具名，例如 ops_bash、目标、团队">
+        </div>
+      </div>
+
+      <div class="summary-bar">
+        <span>常驻覆盖 <span class="summary-num">78.3%</span> 的调用</span>
+        <span>每轮约 <span class="summary-num">46</span> 个工具</span>
+        <span>隐藏 <span class="summary-num">156</span> 个</span>
+      </div>
+
+      <div class="panel-body" id="a-list">
+        <!-- 由 JS 渲染 -->
+      </div>
+
+      <div class="panel-foot">
+        <span style="font-size:0.8rem;color:var(--muted-fg);">改完点保存，下个回合生效</span>
+        <div style="display:flex;gap:0.5rem;">
+          <button class="btn btn-ghost" onclick="alert('已恢复默认')">恢复默认</button>
+          <button class="btn btn-primary" onclick="alert('已保存')">保存</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 方案 B ============ -->
+  <section class="variant" id="b">
+    <div class="variant-head">
+      <span class="variant-letter">B</span>
+      <h2 class="variant-title">分区 · 上面按包勾，下面独立工具折叠</h2>
+    </div>
+    <p class="variant-desc">上下两块：上面是插件包（粗粒度，一眼勾完）；下面 66 个独立工具默认折叠，展开才看到。</p>
+    <span class="variant-fact">真实数据：66 个独立工具占 60% 的工具数，但没人想一次看 66 行</span>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;margin-bottom:0.75rem;flex-wrap:wrap;">
+          <h3 style="margin:0;font-size:1rem;">常驻工具选择</h3>
+          <span class="count-pill">已选 6 个包 + 3 个独立</span>
+        </div>
+        <div class="search-wrap">
+          <i data-lucide="search" class="search-icon"></i>
+          <input type="search" class="search-box" id="b-search" placeholder="搜插件名或工具名">
+        </div>
+      </div>
+
+      <div class="summary-bar">
+        <span>常驻覆盖 <span class="summary-num">78.3%</span> 的调用</span>
+        <span>每轮约 <span class="summary-num">46</span> 个工具</span>
+        <span>隐藏 <span class="summary-num">156</span> 个</span>
+      </div>
+
+      <div class="panel-body">
+        <!-- 包区 -->
+        <div class="section-label">插件包（按包整体勾选）</div>
+        <div id="b-pkgs"></div>
+
+        <!-- 独立工具区 -->
+        <div class="section-label">独立工具（不属于任何插件）</div>
+        <details class="group" open>
+          <summary>展开 66 个独立工具 <span id="b-standalone-sel" style="color:var(--primary);font-weight:600;">（已选 3 个）</span></summary>
+          <div id="b-standalone" style="max-height:340px;overflow-y:auto;"></div>
+        </details>
+      </div>
+
+      <div class="panel-foot">
+        <span style="font-size:0.8rem;color:var(--muted-fg);">改完点保存，下个回合生效</span>
+        <div style="display:flex;gap:0.5rem;">
+          <button class="btn btn-ghost" onclick="alert('已恢复默认')">恢复默认</button>
+          <button class="btn btn-primary" onclick="alert('已保存')">保存</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 方案 C ============ -->
+  <section class="variant" id="c">
+    <div class="variant-head">
+      <span class="variant-letter">C</span>
+      <h2 class="variant-title">先包后细 · 逐包推进</h2>
+    </div>
+    <p class="variant-desc">一条一条走：先勾包，每个包展开看它下面的工具，可以单独关掉某个工具。</p>
+    <span class="variant-fact">真实数据：dsh-ops 7 个工具里只有 3 个高频；包内工具其实不均匀</span>
+
+    <div class="panel">
+      <div class="panel-head">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;">
+          <h3 style="margin:0;font-size:1rem;">常驻工具选择</h3>
+          <span class="count-pill">第 1 / 7 个包</span>
+        </div>
+      </div>
+
+      <div class="summary-bar">
+        <span>已勾 <span class="summary-num">6</span> 个包</span>
+        <span>包内细调：可单独关掉某个工具</span>
+      </div>
+
+      <div class="panel-body">
+        <div style="display:flex;gap:0.5rem;margin-bottom:1rem;overflow-x:auto;padding-bottom:0.5rem;">
+          <span style="font-size:0.78rem;padding:0.3rem 0.7rem;border-radius:999px;background:var(--primary);color:var(--primary-fg);white-space:nowrap;font-weight:600;">dsh-ops</span>
+          <span style="font-size:0.78rem;padding:0.3rem 0.7rem;border-radius:999px;background:var(--muted);color:var(--muted-fg);white-space:nowrap;">dsh-tool-goal</span>
+          <span style="font-size:0.78rem;padding:0.3rem 0.7rem;border-radius:999px;background:var(--muted);color:var(--muted-fg);white-space:nowrap;">agent-team</span>
+          <span style="font-size:0.78rem;padding:0.3rem 0.7rem;border-radius:999px;background:var(--muted);color:var(--muted-fg);white-space:nowrap;">subagent</span>
+          <span style="font-size:0.78rem;padding:0.3rem 0.7rem;border-radius:999px;background:var(--muted);color:var(--muted-fg);white-space:nowrap;">codekg</span>
+        </div>
+
+        <div style="background:oklch(0.97 0.02 265);border-radius:0.5rem;padding:0.875rem;margin-bottom:1rem;">
+          <label style="display:flex;align-items:flex-start;gap:0.6rem;cursor:pointer;">
+            <input type="checkbox" checked style="width:1.1rem;height:1.1rem;accent-color:var(--primary);margin-top:0.2rem;">
+            <span>
+              <strong style="font-size:0.95rem;">dsh-ops</strong>
+              <span class="badge badge-third">第三方</span>
+              <div style="font-size:0.78rem;color:var(--muted-fg);margin-top:0.2rem;">
+                系统运维 · 7 个工具 · 13,160 次调用
+              </div>
+            </span>
+          </label>
+        </div>
+
+        <div style="font-size:0.75rem;color:var(--muted-fg);margin-bottom:0.5rem;">已经勾上这个包了；下面单独关掉不想常驻的：</div>
+
+        <div id="c-tools">
+          <div class="row">
+            <input type="checkbox" checked>
+            <div class="row-main">
+              <div class="row-title">ops_bash <span class="badge badge-solid">常驻</span></div>
+              <div class="row-meta">跑命令 · 9,802 次（占全部 39.5%）</div>
+            </div>
+          </div>
+          <div class="row">
+            <input type="checkbox" checked>
+            <div class="row-main">
+              <div class="row-title">ops_inspect_local_file <span class="badge badge-solid">常驻</span></div>
+              <div class="row-meta">读文件 · 2,222 次</div>
+            </div>
+          </div>
+          <div class="row">
+            <input type="checkbox" checked>
+            <div class="row-main">
+              <div class="row-title">ops_grep <span class="badge badge-solid">常驻</span></div>
+              <div class="row-meta">搜内容 · 1,078 次</div>
+            </div>
+          </div>
+          <div class="row">
+            <input type="checkbox">
+            <div class="row-main">
+              <div class="row-title">ops_glob</div>
+              <div class="row-meta">找文件 · 54 次 · <span style="color:var(--warn);">低频，可以关掉</span></div>
+            </div>
+          </div>
+          <div class="row">
+            <input type="checkbox">
+            <div class="row-main">
+              <div class="row-title">ops_discover_tools</div>
+              <div class="row-meta">发现工具 · 极少用 · <span style="color:var(--warn);">低频，可以关掉</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-foot">
+        <div style="display:flex;gap:0.5rem;">
+          <button class="btn btn-ghost">← 上一个包</button>
+          <button class="btn btn-ghost">下一个包 →</button>
+        </div>
+        <button class="btn btn-primary" onclick="alert('已保存')">保存</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 对比表 ============ -->
+  <section>
+    <h2 style="font-size:1.15rem;margin-bottom:0.5rem;">三个方案怎么选</h2>
+    <table class="compare-table">
+      <thead>
+        <tr>
+          <th>方案</th>
+          <th>长什么样</th>
+          <th>它回答的代码事实</th>
+          <th>好处</th>
+          <th>代价</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>A 混排列表</td>
+          <td>包和独立工具都在一个列表里，搜什么筛什么</td>
+          <td>7 个包 + 66 个独立工具，两种粒度必须同屏</td>
+          <td>最简单；搜索一框通吃</td>
+          <td>66 个独立工具会把列表拉很长</td>
+        </tr>
+        <tr>
+          <td><strong>B 分区折叠</strong> ⭐</td>
+          <td>上面包、下面独立工具默认折叠</td>
+          <td>66 个独立工具占 60% 数量，但不该一次全看</td>
+          <td>打开就看得清；要细看再展开</td>
+          <td>多一次点击展开</td>
+        </tr>
+        <tr>
+          <td>C 先包后细</td>
+          <td>一次看一个包，包内工具可单独关</td>
+          <td>dsh-ops 7 个工具里只有 3 个高频，包内不均匀</td>
+          <td>最精细；能关掉包里的低频工具</td>
+          <td>7 个包要点 7 次，慢</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div style="background:oklch(0.97 0.02 265);border-left:3px solid var(--primary);padding:1rem 1.25rem;border-radius:0.5rem;margin-top:1.5rem;">
+      <strong style="font-size:0.9rem;">我推荐 B</strong>
+      <p style="margin:0.4rem 0 0;font-size:0.85rem;color:var(--muted-fg);">
+        理由：真实数据里 66 个独立工具占了 60% 的数量，全摊在列表里要让用户滚很久；
+        但按包勾选又漏掉了 edit / write / ask_user_question 这些高频独立工具。
+        分区折叠两头都照顾到了——想快就勾包，想细就展开。
+      </p>
+      <p style="margin:0.6rem 0 0;font-size:0.85rem;color:var(--muted-fg);">
+        如果选 A：清单更短，但 66 个独立工具会淹没包；
+        如果选 C：能关掉包里的低频工具（比如 ops_glob 只调了 54 次），但要一个包一个包点过去。
+      </p>
+    </div>
+  </section>
+
+</div>
+
+<script>
+// 真实数据（来自最近 5 天 464 个会话的统计）
+const PKGS = [
+  { id:'dsh-ops', zh:'系统运维', official:false, calls:13160, solid:true,
+    tools:['ops_bash','ops_inspect_local_file','ops_grep','ops_glob','ops_discover_tools','ops_present','ops_stat'],
+    note:'工具少但调用极高频，必须常驻' },
+  { id:'dsh-tool-goal', zh:'目标契约', official:true, calls:3993, solid:false,
+    tools:['goal_declare','goal_amend','goal_accept','goal_route','goal_complete','goal_status','goal_history','goal_debts','goal_owe','goal_settle','goal_settle_queue','goal_milestone','goal_round','goal_ack','goal_contract_claim','create_goal','get_goal','update_goal'],
+    note:'18 个工具，覆盖会话生命周期管理' },
+  { id:'dsh-tool-agent-team', zh:'智能体团队协作', official:true, calls:1216, solid:false,
+    tools:['subagent','subagent_fork','team_task_create','team_task_get','team_task_list','team_task_update'],
+    note:'派活主路径' },
+  { id:'dsh-tool-subagent', zh:'智能体团队协作', official:true, calls:353, solid:false,
+    tools:['send_message','wait_agent','list_agents'],
+    note:'团队协作的另一半' },
+  { id:'dsh-codekg', zh:'代码知识图谱', official:false, calls:671, solid:false,
+    tools:['codekg_build','codekg_diff','codekg_impact','codekg_rebuild','codekg_status','codekg_workflow','codekg_query','codekg_doc'],
+    note:'改代码时查影响面用' },
+  { id:'dsh-dynamic-tools', zh:'动态工具', official:false, calls:33, solid:true,
+    tools:['dynamic_tools_status','dynamic_tools_invoke','dynamic_tools_phase','dynamic_tools_search'],
+    note:'本插件，不可取消' }
+];
+
+const STANDALONE = [
+  { n:'edit', zh:'改文件', official:true, calls:1861, hot:true, note:'已从主代理隐藏，要走代理' },
+  { n:'write', zh:'写文件', official:true, calls:774, hot:true, note:'已从主代理隐藏，要走代理' },
+  { n:'ask_user_question', zh:'问你问题', official:true, calls:140, hot:true, note:'跟你对话的通道，建议常驻' },
+  { n:'defer_execute_tool', zh:'延迟执行', official:true, calls:514, hot:false },
+  { n:'tool_search', zh:'找工具', official:true, calls:265, hot:false },
+  { n:'intake_confirm', zh:'需求确认', official:false, calls:195, hot:false },
+  { n:'intake_verify', zh:'验收证据', official:false, calls:173, hot:false },
+  { n:'continuum_restart', zh:'重启DSH', official:false, calls:138, hot:false },
+  { n:'vault_run', zh:'密钥执行', official:false, calls:110, hot:false },
+  { n:'job_output', zh:'读任务输出', official:true, calls:95, hot:false },
+  { n:'web_fetch', zh:'抓网页', official:true, calls:74, hot:false },
+  { n:'mnemon_document_search', zh:'查项目文档', official:false, calls:73, hot:false },
+  { n:'vault_approve', zh:'密钥批准', official:false, calls:71, hot:false },
+  { n:'list_agents', zh:'列团队', official:true, calls:66, hot:false },
+  { n:'todo_write', zh:'待办', official:true, calls:63, hot:false },
+  { n:'skill', zh:'加载技能', official:true, calls:54, hot:false },
+  { n:'read', zh:'读文件', official:true, calls:43, hot:false },
+  { n:'present', zh:'交付文件', official:true, calls:30, hot:false }
+];
+
+const checked = new Set(['dsh-ops','dsh-tool-goal','dsh-tool-agent-team','dsh-tool-subagent','dsh-codekg','dsh-dynamic-tools','ask_user_question']);
+
+function fmt(n){ return n.toLocaleString('zh-CN'); }
+
+function pkgRow(p, compact){
+  const on = checked.has(p.id);
+  const isSelf = p.id === 'dsh-dynamic-tools';
+  return `
+    <div class="row">
+      <input type="checkbox" ${on?'checked':''} ${isSelf?'disabled':''} data-id="${p.id}">
+      <div class="row-main">
+        <div class="row-title">
+          <strong>${p.zh}</strong>
+          <span style="font-family:'JetBrains Mono',monospace;font-size:0.8rem;color:var(--muted-fg);">${p.id}</span>
+          <span class="badge ${p.official?'badge-official':'badge-third'}">${p.official?'官方':'第三方'}</span>
+          ${isSelf?'<span class="badge badge-solid">不可取消</span>':''}
+        </div>
+        <div class="row-meta">${p.tools.length} 个工具 · ${fmt(p.calls)} 次调用${p.note?' · '+p.note:''}</div>
+        <div class="row-tools">${p.tools.slice(0,6).map(t=>`<span class="tool-chip">${t}</span>`).join('')}${p.tools.length>6?`<span class="tool-chip">+${p.tools.length-6}</span>`:''}</div>
+      </div>
+    </div>`;
+}
+
+function saRow(s){
+  const on = checked.has(s.n);
+  return `
+    <div class="row">
+      <input type="checkbox" ${on?'checked':''} data-id="${s.n}">
+      <div class="row-main">
+        <div class="row-title">
+          <span style="font-family:'JetBrains Mono',monospace;font-size:0.85rem;">${s.n}</span>
+          <span style="font-size:0.78rem;color:var(--muted-fg);">${s.zh}</span>
+          <span class="badge badge-standalone">独立工具</span>
+          <span class="badge ${s.official?'badge-official':'badge-third'}">${s.official?'官方':'第三方'}</span>
+        </div>
+        <div class="row-meta">${fmt(s.calls)} 次${s.note?' · '+s.note:''}</div>
+      </div>
+    </div>`;
+}
+
+// ==== 方案 A ====
+function renderA(q=''){
+  const kw = q.trim().toLowerCase();
+  const pk = PKGS.filter(p => !kw || p.id.toLowerCase().includes(kw) || p.zh.includes(kw) || p.tools.some(t=>t.toLowerCase().includes(kw)));
+  const sa = STANDALONE.filter(s => !kw || s.n.toLowerCase().includes(kw) || s.zh.includes(kw));
+  let html = '';
+  if(pk.length){ html += `<div class="section-label">插件包（${pk.length}）</div>` + pk.map(p=>pkgRow(p)).join(''); }
+  if(sa.length){ html += `<div class="section-label">独立工具（${sa.length}）</div>` + sa.map(saRow).join(''); }
+  if(!pk.length && !sa.length) html = '<div class="empty">没找到匹配的插件或工具</div>';
+  document.getElementById('a-list').innerHTML = html;
+  bindChecks('a-list');
+}
+
+// ==== 方案 B ====
+function renderB(q=''){
+  const kw = q.trim().toLowerCase();
+  const pk = PKGS.filter(p => !kw || p.id.toLowerCase().includes(kw) || p.zh.includes(kw) || p.tools.some(t=>t.toLowerCase().includes(kw)));
+  const sa = STANDALONE.filter(s => !kw || s.n.toLowerCase().includes(kw) || s.zh.includes(kw));
+  document.getElementById('b-pkgs').innerHTML = pk.length ? pk.map(p=>pkgRow(p)).join('') : '<div class="empty">没匹配的包</div>';
+  document.getElementById('b-standalone').innerHTML = sa.length ? sa.map(saRow).join('') : '<div class="empty">没匹配的独立工具</div>';
+  const selN = sa.filter(s=>checked.has(s.n)).length;
+  document.getElementById('b-standalone-sel').textContent = `（已选 ${selN} 个）`;
+  bindChecks('b-pkgs'); bindChecks('b-standalone');
+}
+
+function bindChecks(containerId){
+  document.getElementById(containerId).querySelectorAll('input[type=checkbox]').forEach(cb=>{
+    cb.addEventListener('change', e=>{
+      const id = e.target.dataset.id;
+      if(e.target.checked) checked.add(id); else checked.delete(id);
+      const n = [...checked].filter(x=>x.startsWith('dsh-')).length;
+      const c = document.getElementById('a-count');
+      if(c) c.textContent = `已选 ${n} 个包`;
+      renderA(document.getElementById('a-search').value);
+      renderB(document.getElementById('b-search').value);
+    });
+  });
+}
+
+document.getElementById('a-search').addEventListener('input', e=>renderA(e.target.value));
+document.getElementById('b-search').addEventListener('input', e=>renderB(e.target.value));
+
+renderA(); renderB();
+lucide.createIcons();
+</script>
+</body>
+</html>

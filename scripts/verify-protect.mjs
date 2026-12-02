@@ -21,7 +21,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { PROTECT_TOOLS } from '../lib/policy.js';
+import { PROTECT_TOOLS, PROTECT_HOST_TOOLS, protectedToolsFrom } from '../lib/policy.js';
+import { setRuntimeOwnership } from '../lib/packages.js';
 
 const PROFILE = 'verify-protect';
 
@@ -123,9 +124,59 @@ function createFakeCtx() {
 
 console.log('== verify-protect：保护名单自检 ==');
 
+// ★ 本脚本把 DSH_HOME 指到临时目录（**绝不用真机 profile**），所以这里不能去扫真机：
+//   归属用**合成的**一份（工具 → 包），然后走**同一套**保护机制算受保护集合。
+//   断言测的是机制本身：按包 ⇒ 受保护；宿主原生名单/族前缀 ⇒ 受保护；
+//   别的包的工具 ⇒ 不受保护。
+const OWNERS = new Map([
+  // 派活与团队
+  ['subagent', 'dsh-native-team-shell'],
+  ['subagent_fork', 'dsh-native-team-shell'],
+  ['team_task_create', 'dsh-native-team-shell'],
+  ['team_task_update', 'dsh-native-team-shell'],
+  ['team_task_get', 'dsh-native-team-shell'],
+  ['team_task_list', 'dsh-native-team-shell'],
+  ['send_message', 'dsh-native-team-shell'],
+  ['wait_agent', 'dsh-native-team-shell'],
+  ['list_agents', 'dsh-native-team-shell'],
+  // 本插件自己的元工具（**就这三个**：list / invoke / status）
+  ['dynamic_tools_list', 'dsh-dynamic-tools'],
+  ['dynamic_tools_status', 'dsh-dynamic-tools'],
+  ['dynamic_tools_invoke', 'dsh-dynamic-tools'],
+  // 改码前后的复核闸
+  ['codekg_workflow', 'dsh-codekg'],
+  // 自愈
+  ['continuum_restart', 'dsh-autorestart'],
+  ['continuum_status', 'dsh-autorestart'],
+  ['continuum_recover_now', 'dsh-autorestart'],
+  ['continuum_handoff', 'dsh-autorestart'],
+  ['continuum_park_goal', 'dsh-autorestart'],
+  // 目标契约（**只写归属包，不写工具名进名单**）
+  ['goal_claim', 'dsh-goal-contract'],
+  ['goal_contract', 'dsh-goal-contract'],
+  ['goal_item', 'dsh-goal-contract'],
+  ['goal_lifecycle', 'dsh-goal-contract'],
+  ['goal_query', 'dsh-goal-contract'],
+  ['goal_todo', 'dsh-goal-contract'],
+  // ★ 这三个**不许**受保护（低频工具）
+  ['cua_driver_native__click', 'dsh-cua-driver-indicator'],
+  ['context_lens_code', '@goodandready/dsh-context-lens'],
+  ['mnemon_recall', 'dsh-mnemon'],
+]);
+// ★ 宿主原生挂载的那一族（没有包归属）—— 靠**前缀规则**受保护，不写进包名单。
+const HOST_MOUNTED = ['ops_bash', 'ops_glob', 'ops_grep', 'ops_inspect_local_file', 'ops_discover_tools'];
+const ALL_TOOLS = [...OWNERS.keys(), ...HOST_MOUNTED, ...PROTECT_HOST_TOOLS];
+const PROTECTED = [...protectedToolsFrom({ owners: OWNERS, toolNames: ALL_TOOLS }).tools];
 const plugin = await import(new URL('../lib/index.js', import.meta.url).href);
 const fake = createFakeCtx();
 plugin.apply(fake.ctx, {});
+// ★ 归属必须**在 apply 之后**再设：apply() 内部会算一遍归属并写进全局槽位
+//   （本脚本 DSH_HOME 指向临时目录 ⇒ 那一遍算不到真机，会把槽位清空）。
+setRuntimeOwnership({
+  tools: Object.fromEntries(OWNERS),
+  hostPackageTools: {},
+  hostToolNames: ALL_TOOLS,
+});
 
 const hit = fake.events.find((item) => item.event === 'system-prompt/assemble');
 check('0.1 apply 之后能取到 system-prompt/assemble 的 handler', Boolean(hit && typeof hit.handler === 'function'));
@@ -136,7 +187,7 @@ if (hit && typeof hit.handler === 'function') {
   const COLD = 'cold_tool';
   const assembly = {
     tools: [
-      ...PROTECT_TOOLS.map((name) => ({ name, description: `保护工具 ${name}`, parameters: { type: 'object', properties: {} } })),
+      ...PROTECTED.map((name) => ({ name, description: `保护工具 ${name}`, parameters: { type: 'object', properties: {} } })),
       { name: COLD, description: '从没被调用过的冷工具', parameters: { type: 'object', properties: {} } },
     ],
   };
@@ -153,9 +204,9 @@ if (hit && typeof hit.handler === 'function') {
 
   if (!threw && result) {
     const names = Array.isArray(result.tools) ? result.tools.map((t) => t?.name) : [];
-    const lost = PROTECT_TOOLS.filter((name) => !names.includes(name));
+    const lost = PROTECTED.filter((name) => !names.includes(name));
     check(
-      `1.2 保护名单里的 ${PROTECT_TOOLS.length} 个工具一个都没被收掉`,
+      `1.2 保护集合里的 ${PROTECTED.length} 个工具一个都没被收掉`,
       lost.length === 0,
       lost.length > 0 ? `被收掉了：${lost.join(', ')}` : '',
     );
@@ -178,12 +229,12 @@ if (hit && typeof hit.handler === 'function') {
     'subagent',
     'team_task_create',
     'ask_user_question',
-    'tool_search',
+    'dynamic_tools_list',
     'dynamic_tools_status',
     'codekg_workflow',
     'continuum_restart',
   ];
-  const missing = required.filter((name) => !PROTECT_TOOLS.includes(name));
+  const missing = required.filter((name) => !PROTECTED.includes(name));
   check(
     `3.1 保护名单至少含这 ${required.length} 个关键工具（${required.join(', ')}）`,
     missing.length === 0,
@@ -195,7 +246,7 @@ if (hit && typeof hit.handler === 'function') {
 
 {
   const mustNotProtect = ['cua_driver_native__click', 'context_lens_code', 'mnemon_recall'];
-  const wronglyProtected = mustNotProtect.filter((name) => PROTECT_TOOLS.includes(name));
+  const wronglyProtected = mustNotProtect.filter((name) => PROTECTED.includes(name));
   check(
     `4.1 这 ${mustNotProtect.length} 个低频工具不在保护名单里（${mustNotProtect.join(', ')}）`,
     wronglyProtected.length === 0,
@@ -203,6 +254,33 @@ if (hit && typeof hit.handler === 'function') {
   );
 }
 
-console.log(`  [信息] PROTECT_TOOLS 共 ${PROTECT_TOOLS.length} 条`);
+console.log(`  [信息] 展开后的保护集合共 ${PROTECTED.length} 个工具（按 ${PROTECT_TOOLS.length} 条宿主原生 + 按包展开）`);
+
+/* ---------- 5. 日志里不许藏着异常（2026-12-02 task-83） ---------- */
+
+// ★ 为什么要有这条（真机事故）：
+//   task-82 交付后，本脚本的「cold_tool 没被收掉」红了 ——
+//   但**真正的原因**是代码里一个标识符拼错（ReferenceError），
+//   那个异常被插件的 fail-open catch 收进了 logger.warn，
+//   而**全脚本对 logs 一条断言都没有** ⇒ 人看到那条红只会去查策略，
+//   想不到是「某个变量名写错了」。
+//   ⇒ 这条断言把「被 catch 掉的异常」从日志里**拎出来当失败**。
+//
+// ★ 判据：日志里出现「看起来是程序错误」的字样就算失败。
+//   正常的降级告警（「定位不到 profile/node_modules」之类）不算 ——
+//   那些消息里说的是「环境缺东西」，不是「代码崩了」。
+const ERROR_SIGNATURE = /ReferenceError|TypeError|SyntaxError|RangeError|is not defined|is not a function|Cannot read|undefined is not|堆栈|at Object\.|at Module\.|at file:\/|\.js:\d+:\d+/;
+const errorLogs = fake.logs.filter(([, message]) => ERROR_SIGNATURE.test(message));
+check(
+  `日志里没有藏着程序错误（ReferenceError / TypeError 之类被 catch 掉的异常）—— ${fake.logs.length} 条日志全查`,
+  errorLogs.length === 0,
+  '没有一条日志含程序错误',
+  errorLogs.length
+    ? `${errorLogs.length} 条：` + errorLogs.map(([, m]) => m.slice(0, 120)).join(' ｜ ')
+    : `（日志共 ${fake.logs.length} 条：` + fake.logs.map(([l, m]) => l + ':' + m.slice(0, 60)).join(' ｜ ') + '）',
+);
+if (errorLogs.length) {
+  console.log('  [提醒] 上面那条红只是**现象**（收窄没生效）；真正的原因在这些日志里。');
+}
 
 finish('verify-protect');

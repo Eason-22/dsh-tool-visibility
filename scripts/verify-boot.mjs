@@ -5,8 +5,8 @@
  *   1. lib/index.js 能被 import，导出的 name / inject / apply 形状正是宿主要的；
  *   2. package.json 的 main 与 dsh.bundle.patch 指向的文件真实存在（宿主按这两个字段加载插件）；
  *   3. cordis.patch.yml 里写着 id: dsh-dynamic-tools 与 name: dsh-dynamic-tools（宿主按 id 认插件）；
- *   4. DEFAULTS 含 enabled/narrow/autoPolicy/orderHints/minCalls/minSessionRatio 六个键（宿主用它渲染配置项）；
- *   5. 用假 ctx 跑一次 apply()，确认三个事件钩子与两个工具都注册上了。
+ *   4. DEFAULTS 含 enabled/narrow/autoPolicy/minCalls/minSessionRatio 五个键（宿主用它渲染配置项）；
+ *   5. 用假 ctx 跑一次 apply()，确认三个事件钩子与三个工具都注册上了。
  *
  * 失败意味着什么：
  *   宿主根本加载不了这个插件（功能完全不生效），或者配置项缺失导致设置页渲染不出来。
@@ -174,17 +174,17 @@ if (patchText) {
   );
 }
 
-/* ---------- 4. DEFAULTS 的六个键 ---------- */
+/* ---------- 4. DEFAULTS 的五个键 ---------- */
 
 if (plugin) {
-  const requiredKeys = ['enabled', 'narrow', 'autoPolicy', 'orderHints', 'minCalls', 'minSessionRatio'];
+  const requiredKeys = ['enabled', 'narrow', 'autoPolicy', 'minCalls', 'minSessionRatio'];
   const defaults = plugin.DEFAULTS;
   const isObject = defaults && typeof defaults === 'object';
   check('4.1 DEFAULTS 是对象', isObject, `实际是 ${typeof defaults}`);
   if (isObject) {
     const missing = requiredKeys.filter((key) => !(key in defaults));
     check(
-      '4.2 DEFAULTS 含 enabled/narrow/autoPolicy/orderHints/minCalls/minSessionRatio 六个键',
+      '4.2 DEFAULTS 含 enabled/narrow/autoPolicy/minCalls/minSessionRatio 五个键',
       missing.length === 0,
       `缺：${missing.join(', ')}`,
     );
@@ -212,7 +212,16 @@ if (plugin && typeof plugin.apply === 'function') {
   }
 
   const toolNames = fake.tools.map((item) => item?.name).filter(Boolean);
-  for (const wanted of ['tool_search', 'dynamic_tools_status']) {
+  // ★ 2026-12-02 task-88：搜索工具整个删掉了（用户拍板「只留 3 个工具，一个搜索都不要」）。
+  //   这里跟着改成新的期望集合：**恰好**这三个，多一个少一个都要报出来。
+  const expectedTools = ['dynamic_tools_status', 'dynamic_tools_list', 'dynamic_tools_invoke'];
+  const extraTools = toolNames.filter((name) => !expectedTools.includes(name));
+  check(
+    `5.3 注册的工具恰好是这 ${expectedTools.length} 个（${expectedTools.join(', ')}）`,
+    extraTools.length === 0 && expectedTools.every((name) => toolNames.includes(name)),
+    `实际注册的是：${toolNames.join(', ') || '(一个都没有)'}${extraTools.length ? `；多出来的：${extraTools.join(', ')}` : ''}`,
+  );
+  for (const wanted of expectedTools) {
     check(
       `5.3 注册了工具 ${wanted}`,
       toolNames.includes(wanted),

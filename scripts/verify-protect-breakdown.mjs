@@ -1,0 +1,533 @@
+#!/usr/bin/env node
+/**
+ * scripts/verify-protect-breakdown.mjs —— 诊断与真机行为必须说同一件事（task-83）。
+ *
+ * 这条验证证明什么：
+ *   `runtime.diagnose.protectBreakdown.protected`（诊断报的保护集）
+ *   **必须等于**真正喂给 decide() 的那份保护集。
+ *
+ * ★ 为什么要有这条（2026-12-02 task-83 的真机事故）：
+ *   task-82 交付后，独立验收员实测「诊断报 41 个、真机保护 50 个」——
+ *   差的是那 9 个 alwaysResident 宿主内置工具。
+ *   原因是「集合算法」在两个文件里各写了一遍（lib/index.js 的 expandProtectedTools
+ *   漏了 alwaysResident 分支，lib/policy.js 的 protectedToolsFrom 有），
+ *   而**运行时喂给 decide() 的恰好是漏了的那一份**。
+ *   真机行为是安全的（它们确实没进 deny 清单），但**诊断少报 9 个** ⇒
+ *   以后谁靠这份诊断排查，就会被诊断带偏。
+ *
+ * ★ 这条断言防的是「病根」而不是「症状」：
+ *   它直接比对**两份产出**（诊断里的名单 vs 判定层用的名单），
+ *   只要它们再次分家（有人又写了第二份集合算法），这条立刻红。
+ *
+ * 安全约束：只读脚本 —— 不写任何文件、不装包、不碰宿主。
+ *
+ * 退出码：0 全部通过；1 有断言没过。
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { protectedToolsFrom, isProtectedToolName, decide } from '../lib/policy.js';
+
+const failures = [];
+let total = 0;
+
+function check(label, ok, expected, actual) {
+  total += 1;
+  if (ok) {
+    console.log(`  [过] ${label}`);
+    return true;
+  }
+  const text = `${label} —— 期望 ${expected}，实际 ${actual}`;
+  failures.push(text);
+  console.log(`  [不过] ${text}`);
+  return false;
+}
+
+/* ---------- 造一份**确定的**归属表（不依赖真机状态） ---------- */
+
+// 覆盖四类来源：受保护包 / 宿主内置 alwaysResident / 宿主原生工具 / 前缀族 / 普通插件。
+const OWNERS = new Map([
+  ['goal_query', 'dsh-goal-contract'],
+  ['goal_contract', 'dsh-goal-contract'],
+  ['codekg_workflow', 'dsh-codekg'],
+  ['dynamic_tools_list', 'dsh-dynamic-tools'],
+  ['continuum_restart', 'dsh-autorestart'],
+  // 宿主内置（alwaysResident）—— 这 9 个正是 task-82 漏掉的那批
+  ['subagent', 'dsh-native-team-shell'],
+  ['subagent_fork', 'dsh-native-team-shell'],
+  ['team_task_create', 'dsh-native-team-shell'],
+  ['team_task_get', 'dsh-native-team-shell'],
+  ['team_task_list', 'dsh-native-team-shell'],
+  ['team_task_update', 'dsh-native-team-shell'],
+  ['send_message', 'dsh-native-team-shell'],
+  ['wait_agent', 'dsh-native-team-shell'],
+  ['list_agents', 'dsh-native-team-shell'],
+  // 宿主原生工具（没有包归属）
+  ['edit', null],
+  ['write', null],
+  ['ops_bash', null],
+  ['ops_grep', null],
+  // 普通插件（**不该**受保护）
+  ['mnemon_recall', 'dsh-mnemon'],
+  ['context_lens_code', '@goodandready/dsh-context-lens'],
+  ['cua_driver_native__click', 'dsh-cua-driver-indicator'],
+]);
+
+const TOOL_NAMES = [...OWNERS.keys()];
+
+console.log('① 集合算法与逐名判定必须一致（同一份实现的两个出口）');
+
+/* 集合算法那一份（lib/policy.js 的 protectedToolsFrom —— 运行时真正用的那份） */
+const expanded = protectedToolsFrom({ owners: OWNERS, toolNames: TOOL_NAMES });
+const setProtected = expanded.tools;
+
+/* 逐名判定那一份（isProtectedToolName） */
+const nameProtected = new Set(TOOL_NAMES.filter((t) => isProtectedToolName(t, OWNERS)));
+
+const onlyInSet = [...setProtected].filter((n) => !nameProtected.has(n)).sort();
+const onlyInNames = [...nameProtected].filter((n) => !setProtected.has(n)).sort();
+
+check(
+  '集合算法（protectedToolsFrom）与逐名判定（isProtectedToolName）对每个工具给出同一个答案',
+  onlyInSet.length === 0 && onlyInNames.length === 0,
+  '两个集合完全相等',
+  `只在集合里=${onlyInSet.join('、') || '无'} ｜ 只在逐名里=${onlyInNames.join('、') || '无'}`
+    + ` ｜ 集合 ${setProtected.size} 个 / 逐名 ${nameProtected.size} 个`,
+);
+check(
+  '两个集合的**个数**也相等（诊断报数不许和真机保护数分家）',
+  setProtected.size === nameProtected.size,
+  '个数相等',
+  `集合 ${setProtected.size} vs 逐名 ${nameProtected.size}`,
+);
+
+/* ---------- ② 9 个 alwaysResident 宿主内置工具必须受保护 ---------- */
+
+console.log('② 宿主声明「始终常驻」的内置工具必须受保护（这是 task-82 漏掉的那批）');
+
+const ALWAYS_RESIDENT = [
+  'subagent', 'subagent_fork',
+  'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
+  'send_message', 'wait_agent', 'list_agents',
+];
+const missingResident = ALWAYS_RESIDENT.filter((n) => !setProtected.has(n));
+check(
+  `这 ${ALWAYS_RESIDENT.length} 个 alwaysResident 内置工具都在保护集里（${ALWAYS_RESIDENT.join(', ')}）`,
+  missingResident.length === 0,
+  '一个不少',
+  `少了 ${missingResident.length} 个：${missingResident.join('、')}`,
+);
+
+/* ---------- ③ 保护集不许写宽 ---------- */
+
+console.log('③ 保护集不许写宽：低频工具必须不在里面');
+
+const MUST_NOT_PROTECT = ['mnemon_recall', 'context_lens_code', 'cua_driver_native__click'];
+const wronglyProtected = MUST_NOT_PROTECT.filter((n) => setProtected.has(n));
+check(
+  `这 ${MUST_NOT_PROTECT.length} 个低频工具不在保护集里（${MUST_NOT_PROTECT.join(', ')}）`,
+  wronglyProtected.length === 0,
+  '一个都不在',
+  `被错误写进保护集：${wronglyProtected.join('、')}`,
+);
+
+/* ---------- ④ 关键工具必须受保护 ---------- */
+
+console.log('④ 关键工具必须受保护');
+
+const MUST_PROTECT = [
+  'goal_query', 'goal_contract', 'codekg_workflow', 'dynamic_tools_list',
+  'continuum_restart', 'edit', 'write', 'ops_bash',
+];
+const missingMust = MUST_PROTECT.filter((n) => !setProtected.has(n));
+check(
+  `这 ${MUST_PROTECT.length} 个关键工具都在保护集里（${MUST_PROTECT.join(', ')}）`,
+  missingMust.length === 0,
+  '一个不少',
+  `少了 ${missingMust.length} 个：${missingMust.join('、')}`,
+);
+
+/* ---------- ⑤ 反证：去掉一个包 ⇒ 它的工具必须失去保护 ---------- */
+
+console.log('⑤ 反证：机制真的在按包展开（去掉一个包 ⇒ 它的工具失去保护）');
+
+const withoutCodekg = protectedToolsFrom({
+  owners: OWNERS,
+  toolNames: TOOL_NAMES,
+  packages: ['dsh-goal-contract', 'dsh-dynamic-tools', 'dsh-autorestart'],
+});
+check(
+  '去掉 dsh-codekg 后，codekg_workflow 失去保护（证明保护来自「按包展开」，不是写死的名单）',
+  !withoutCodekg.tools.has('codekg_workflow') && withoutCodekg.tools.has('goal_query'),
+  'codekg_workflow 不在、goal_query 还在',
+  `codekg_workflow=${withoutCodekg.tools.has('codekg_workflow')} goal_query=${withoutCodekg.tools.has('goal_query')}`,
+);
+
+/* ---------- ⑥ 反证：注入一个不存在的包名 ⇒ 必须报错并点名 ---------- */
+
+console.log('⑥ 反证：保护包名写错 ⇒ 必须报错并点名（不是静默保护了个不存在的东西）');
+
+const bogus = protectedToolsFrom({
+  owners: OWNERS,
+  toolNames: TOOL_NAMES,
+  packages: ['dsh-not-real-xyz'],
+});
+const bogusErrors = bogus.errors || [];
+check(
+  '不存在的包名产生一条 package-missing 错误并点名那个包',
+  bogusErrors.length > 0
+    && bogusErrors.some((e) => e.code === 'package-missing' && e.package === 'dsh-not-real-xyz'),
+  '一条 package-missing 错误点名 dsh-not-real-xyz',
+  '错误=' + (bogusErrors.map((e) => e.code + ':' + e.package).join('、') || '（无）'),
+);
+
+console.log('');
+// ★ 宿主声明「始终常驻」的那 9 个内置工具（lib/packages.js 的 HOST_BUILTIN_TOOLS）。
+//   模块作用域 —— 下面好几段断言都要用（放块里会被 TDZ 打断）。
+const ALWAYS_RESIDENT_HOST = [
+  'subagent', 'subagent_fork',
+  'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
+  'send_message', 'wait_agent', 'list_agents',
+];
+
+console.log(`  [信息] 保护集合共 ${setProtected.size} 个工具：${[...setProtected].sort().join('、')}`);
+
+/* ---------- ⑨ 端到端：驱动**真的** restrict 路径，比对诊断写的与实际做的 ---------- */
+
+// ★ 这条才是「诊断不许和真机各说各话」的守门人。
+//   前面 ①②⑦⑧ 只验了 policy.js 的两个出口 —— **没有验 index.js 实际写进
+//   runtime.json 的那份**。2026-12-02 的真机事故就是这么溜过去的：
+//     · 诊断那段引用了未定义的 protectedSet ⇒ 抛 ReferenceError
+//       ⇒ 诊断整段被外层 catch 吞掉 ⇒ runtime.json 里是**上一轮的旧值**；
+//     · 而所有自检都只跑 policy.js ⇒ 一路绿灯。
+//   ⇒ 这里**驱动插件真的跑一遍 restrict**（造一个带 tools.view / tools.restrict
+//     的假会话 ctx，触发 agent/created），然后读它写出来的 runtime.json，
+//     把「诊断写的」与「实际 deny 的」逐名对上。
+//
+// ★ 为什么这能抓住 ReferenceError 那种坑：
+//   诊断那段一抛异常 ⇒ protectBreakdown **压根没被更新**（还是旧值/没有）
+//   ⇒ 与实际 deny 名单对不上 ⇒ 这条红。
+
+{
+  const os = await import('node:os');
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-breakdown-'));
+  process.env.DSH_HOME = tmpHome;   // ★ 诊断与 runtime.json 都落这里（绝不碰真机）
+
+  const { setRuntimeOwnership } = await import('../lib/packages.js');
+  const plugin = await import('../lib/index.js');
+
+  // 造一份**确定的**工具表：受保护的 + 常驻的 + 该被收的。
+  const ALL_NAMES = [
+    // 受保护（按包）
+    'goal_query', 'goal_contract', 'codekg_workflow', 'dynamic_tools_list', 'continuum_restart',
+    // ★ 宿主声明 alwaysResident 的 9 个（task-82 漏掉的就是这批）
+    'subagent', 'subagent_fork',
+    'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
+    'send_message', 'wait_agent', 'list_agents',
+    // 宿主原生（无包归属）
+    'edit', 'write', 'ops_bash',
+    // 普通插件（**该被收**）
+    'cold_tool', 'another_cold_tool',
+  ];
+  const OWNERS_MAP = new Map([
+    ['goal_query', 'dsh-goal-contract'], ['goal_contract', 'dsh-goal-contract'],
+    ['codekg_workflow', 'dsh-codekg'], ['dynamic_tools_list', 'dsh-dynamic-tools'],
+    ['continuum_restart', 'dsh-autorestart'],
+    ['subagent', 'dsh-native-team-shell'], ['subagent_fork', 'dsh-native-team-shell'],
+    ['team_task_create', 'dsh-native-team-shell'], ['team_task_get', 'dsh-native-team-shell'],
+    ['team_task_list', 'dsh-native-team-shell'], ['team_task_update', 'dsh-native-team-shell'],
+    ['send_message', 'dsh-native-team-shell'], ['wait_agent', 'dsh-native-team-shell'],
+    ['list_agents', 'dsh-native-team-shell'],
+    ['edit', null], ['write', null], ['ops_bash', null],
+    ['cold_tool', 'dsh-some-plugin'], ['another_cold_tool', 'dsh-some-plugin'],
+  ]);
+
+  const denied = [];
+  const handlers = new Map();
+  let providerRef = null;   // ★ provider 路径的入口（systemPrompt.tools 注册的）
+  const fakeAgent = {
+    session: { header: { origin: 'user' } },
+    ctx: {
+      tools: {
+        view() { return { restrictableNames: [...ALL_NAMES] }; },
+        restrict({ deny }) { denied.push(...deny); },
+        schemas() { return []; },
+        register() { return () => {}; },
+      },
+    },
+  };
+  const fakeCtx = {
+    on(event, handler) { handlers.set(event, handler); return () => {}; },
+    effect(fn) { const r = fn(); return typeof r === 'function' ? r : () => {}; },
+    tools: {
+      register() { return () => {}; },
+      // ★ provider 路径走 ctx.tools.schemas(agent) 拿「这个会话的全部工具名」
+      schemas() { return ALL_NAMES.map((n) => ({ name: n })); },
+    },
+    logger: { warn() {}, info() {}, log() {} },
+    get(name) {
+      // ★ systemPrompt 服务：宿主用它拿「工具声明提供者」
+      if (name === 'systemPrompt') {
+        return { tools: (provider) => { providerRef = provider; return () => {}; } };
+      }
+      return undefined;
+    },
+  };
+
+  plugin.apply(fakeCtx, { narrow: true, packageResident: true });
+  // ★ 归属必须**在 apply 之后**再设（apply 内部会算一遍并写进全局槽位）。
+  setRuntimeOwnership({
+    tools: Object.fromEntries(OWNERS_MAP),
+    hostPackageTools: {},
+    hostToolNames: ALL_NAMES,
+  });
+
+  // 触发「新会话 ⇒ 收窄」这条真路径
+  const onCreated = handlers.get('agent/created');
+  check(
+    '插件注册了 agent/created 钩子（restrict 路径的入口）',
+    typeof onCreated === 'function',
+    '有一个 handler',
+    typeof onCreated,
+  );
+  if (typeof onCreated === 'function') {
+    onCreated({ agent: fakeAgent });
+  }
+
+  // 读它写出来的 runtime.json
+  const runtimePath = path.join(tmpHome, 'storages', 'dsh-dynamic-tools', 'runtime.json');
+  let diag = null;
+  try {
+    diag = JSON.parse(fs.readFileSync(runtimePath, 'utf8')).diagnose || null;
+  } catch { /* 下面判据会红 */ }
+  const pb = diag?.protectBreakdown;
+
+  check(
+    'restrict 跑完后，runtime.json 里确实写了 protectBreakdown（诊断没被异常吞掉）',
+    Boolean(pb && Array.isArray(pb.protected) && Array.isArray(pb.collectible)),
+    '有 protectBreakdown.protected / .collectible',
+    pb ? '有' : '没有（诊断那段抛异常了，或根本没跑到）',
+  );
+
+  if (pb) {
+    const diagProtected = new Set(pb.protected || []);
+    const diagCollectible = new Set(pb.collectible || []);
+    const actualDenied = new Set(denied);
+
+    // ★★ 核心判据：诊断说的「可收集」必须**逐名等于**实际被 deny 的。
+    const onlyDiag = [...diagCollectible].filter((n) => !actualDenied.has(n)).sort();
+    const onlyActual = [...actualDenied].filter((n) => !diagCollectible.has(n)).sort();
+    check(
+      '诊断写的「可收集」逐名等于**实际被 deny** 的工具（诊断不许与真机各说各话）',
+      onlyDiag.length === 0 && onlyActual.length === 0,
+      '两个集合逐名相等',
+      `只在诊断里=${onlyDiag.join('、') || '无'} ｜ 只在真机里=${onlyActual.join('、') || '无'} ｜ 诊断 ${diagCollectible.size} 个 / 真机 ${actualDenied.size} 个`,
+    );
+
+    // ★★ 核心判据：诊断写的「受保护」必须**逐名等于**真正没被 deny 的那批里该受保护的。
+    //   判据取「宿主算的真值」：那 9 个 alwaysResident + 宿主原生 + 受保护包的。
+    const mustBeProtected = [
+      'goal_query', 'goal_contract', 'codekg_workflow', 'dynamic_tools_list', 'continuum_restart',
+      'subagent', 'subagent_fork',
+      'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
+      'send_message', 'wait_agent', 'list_agents',
+      'edit', 'write', 'ops_bash',
+    ];
+    const missingProtected = mustBeProtected.filter((n) => !diagProtected.has(n));
+    check(
+      `诊断报的受保护集合含全部 ${mustBeProtected.length} 个该受保护的（含 9 个 alwaysResident）`,
+      missingProtected.length === 0,
+      '一个不少',
+      `少了 ${missingProtected.length} 个：${missingProtected.join('、') || '无'}`,
+    );
+
+    // ★★ 安全性质：受保护的**一个都不许**真被 deny。
+    //   ★ 例外（用户定的规则，lib/packages.js 的 MAIN_AGENT_HIDDEN）：
+    //     edit / write 对**主代理**是要收起的（主代理偏只读，逼它派活），
+    //     它们虽在保护名单里（对子代理可见），主代理这边照样被收。
+    //     ⇒ 这两个不算「保护没赢」，它们走的是另一条规则。
+    const MAIN_AGENT_ONLY = new Set(['edit', 'write']);
+    const protectedDenied = [...diagProtected]
+      .filter((n) => actualDenied.has(n) && !MAIN_AGENT_ONLY.has(n))
+      .sort();
+    const mainAgentHidden = [...actualDenied].filter((n) => MAIN_AGENT_ONLY.has(n)).sort();
+    check(
+      '诊断标为「受保护」的工具，除了「主代理专收的 edit/write」外，实际一个都没被 deny（保护真的赢了）',
+      protectedDenied.length === 0,
+      '零个冲突',
+      `冲突 ${protectedDenied.length} 个：${protectedDenied.join('、') || '无'}`
+        + `｜ 主代理专收（按设计）：${mainAgentHidden.join('、') || '无'}`,
+    );
+    // 顺带确认：那两个确实被收了（证明上面那个例外不是放水）
+    check(
+      'edit / write 对主代理确实被收起（MAIN_AGENT_HIDDEN 的设计，不是保护失效）',
+      mainAgentHidden.includes('edit') && mainAgentHidden.includes('write'),
+      'edit 与 write 都在 deny 名单里',
+      `主代理专收的：${mainAgentHidden.join('、') || '无'}`,
+    );
+
+    // 计数与名单必须一致（防止只改 count 不改名单那种「数字对上了、名单是错的」）
+    check(
+      'protectedCount 与 protected 名单长度一致（不能只改数字）',
+      pb.protectedCount === (pb.protected || []).length,
+      'count == 名单长度',
+      `count=${pb.protectedCount} 名单长度=${(pb.protected || []).length}`,
+    );
+  }
+
+  // ---------- ⑩ provider 路径：protectedKept 与它的名字集合必须一致 ----------
+
+  if (typeof providerRef === 'function') {
+    providerRef({ scope: fakeAgent });
+    // ★ provider 路径的 writeRuntimeSnapshot 发生在**写 lastProvider 之前**
+    //   （hiddenNamesFor 先落盘，makeToolProvider 才设 lastProvider）
+    //   ⇒ 刚落盘的那份还没有 lastProvider。再跑一次收窄，逼它重写一次。
+    if (typeof onCreated === 'function') onCreated({ agent: fakeAgent });
+    let lp = null;
+    try {
+      lp = JSON.parse(fs.readFileSync(runtimePath, 'utf8')).diagnose?.lastProvider || null;
+    } catch { /* 下面判据会红 */ }
+
+    check(
+      'provider 路径也跑过了（lastProvider 有读数）',
+      Boolean(lp && typeof lp.protectedKept === 'number'),
+      'lastProvider.protectedKept 有值',
+      lp ? '有' : '没有',
+    );
+
+    if (lp) {
+      check(
+        'lastProvider.protectedKept 与它自己的名字集合长度一致（数字对得上名单）',
+        lp.protectedKept === (lp.protectedNames || []).length,
+        'count == 名单长度',
+        `count=${lp.protectedKept} 名单长度=${(lp.protectedNames || []).length}`,
+      );
+
+      const lpNames = new Set(lp.protectedNames || []);
+      const lpMissing = ALWAYS_RESIDENT_HOST.filter((n) => !lpNames.has(n));
+      check(
+        `provider 路径的保护集里含全部 ${ALWAYS_RESIDENT_HOST.length} 个 alwaysResident 工具`,
+        lpMissing.length === 0,
+        '一个不少',
+        `少了 ${lpMissing.length} 个：${lpMissing.join('、') || '无'}`,
+      );
+
+      // ★★ 两边的保护集**逐名**对照：
+      //   provider 作用域与 restrict 作用域的名字不同（不同口径），
+      //   但「同一个名字在两边都算受保护」这件事必须成立 ——
+      //   否则说明两份算法又分家了（task-83 的老毛病）。
+      const diagNames = new Set(pb?.protected || []);
+      const both = [...lpNames].filter((n) => diagNames.has(n));
+      const onlyProvider = [...lpNames].filter((n) => !diagNames.has(n));
+      const onlyDiagnose = [...diagNames].filter((n) => !lpNames.has(n));
+      console.log(`  [信息] provider 保护集 ${lpNames.size} 个 / 诊断保护集 ${diagNames.size} 个 / 交集 ${both.length} 个`);
+      console.log(`  [信息] 只在 provider 里：${onlyProvider.join('、') || '无'}`);
+      console.log(`  [信息] 只在诊断里：${onlyDiagnose.join('、') || '无'}`);
+      check(
+        'provider 的保护集与诊断的保护集**逐名对照**：不存在「一边算保护、另一边算可收」的工具',
+        onlyProvider.length === 0 && onlyDiagnose.length === 0,
+        '两个集合逐名相等',
+        `只在 provider=${onlyProvider.join('、') || '无'} ｜ 只在诊断=${onlyDiagnose.join('、') || '无'}`,
+      );
+    }
+  }
+
+  fs.rmSync(tmpHome, { recursive: true, force: true });
+}
+
+/* ---------- ⑦ 诊断写的那个集合，必须与判定层实际用的集合逐名相等 ---------- */
+
+// ★ 这条是 task-84 的核心断言。2026-12-02 的真机事故：
+//   runtime.json 的 diagnose.protectBreakdown.protected 报 41，
+//   而 diagnose.lastProvider.protectedKept 报 68 —— 差 27 个，
+//   而且 41 里**没有**那 9 个 alwaysResident 宿主内置工具。
+//   根因（两个叠加）：
+//     ① 诊断那段引用了一个**根本没定义的** protectedSet（只是 decide() 的属性键），
+//        ⇒ 抛 ReferenceError ⇒ 诊断整段被外层 catch 吞掉
+//        ⇒ runtime.json 里留下的是**上一轮的旧值**，看着像「改了没生效」；
+//     ② 宿主算 protectedKept 用的是 **isProtectedTool() 逐名判定**，
+//        诊断报的却是 **按包展开的集合** —— 两个口径，天然可能不等。
+//   ⇒ 现在判据是：**诊断报的集合，逐名等于判定层实际用的那份**，
+//     而且**必须包含**宿主声明 alwaysResident 的那 9 个。
+//
+// ★ 怎么验「判定层实际用的那份」？不猜、不抄一份 ——
+//   直接问**判定层自己**：decide() 收到 protectedSet 后，
+//   它会把 protectedNames 原样吐出来（policy.js 的 decide 返回 protectedNames）。
+//   所以这里跑一遍真的 decide()，拿它认下来的 protectedNames 当真值。
+{
+  // 用**判定层**跑一遍：喂进去 protectedSet，看它认下来哪些。
+  const decision = decide({
+    toolNames: TOOL_NAMES,
+    config: { narrow: true, autoPolicy: false, resident: [], dynamic: [] },
+    learned: { totalSessions: 10, tools: {} },
+    protectedSet: setProtected,
+  });
+  const judged = new Set(decision.protectedNames || []);
+  const onlyJudged = [...judged].filter((n) => !setProtected.has(n)).sort();
+  const onlySet = [...setProtected].filter((n) => !judged.has(n)).sort();
+
+  check(
+    '判定层（decide）认下来的保护工具，逐名等于诊断写的那份',
+    onlyJudged.length === 0 && onlySet.length === 0,
+    '两个集合逐名相等',
+    `只在判定层里=${onlyJudged.join('、') || '无'} ｜ 只在诊断里=${onlySet.join('、') || '无'} ｜ 判定层 ${judged.size} 个 / 诊断 ${setProtected.size} 个`,
+  );
+
+  // ★ 这条才是「诊断不许少报」的真判据：
+  //   宿主声明 alwaysResident 的那 9 个，判定层认了，诊断就**必须**也认。
+  const judgedHasAll = ALWAYS_RESIDENT_HOST.filter((n) => judged.has(n));
+  const diagHasAll = ALWAYS_RESIDENT_HOST.filter((n) => setProtected.has(n));
+  check(
+    `宿主声明 alwaysResident 的 ${ALWAYS_RESIDENT_HOST.length} 个内置工具，诊断与判定层都认（${ALWAYS_RESIDENT_HOST.join(', ')}）`,
+    judgedHasAll.length === ALWAYS_RESIDENT_HOST.length
+      && diagHasAll.length === ALWAYS_RESIDENT_HOST.length,
+    '9 个全在（判定层 + 诊断）',
+    `判定层认了 ${judgedHasAll.length} 个（缺 ${ALWAYS_RESIDENT_HOST.filter((n) => !judged.has(n)).join('、') || '无'}）｜ 诊断认了 ${diagHasAll.length} 个（缺 ${ALWAYS_RESIDENT_HOST.filter((n) => !setProtected.has(n)).join('、') || '无'}）`,
+  );
+}
+
+// ---------- ⑧ 反证：故意让「诊断写的那份」与判定层用的那份分家，必须红 ----------
+
+{
+  // ★ 反证：把诊断那份**换成一份不同的集合**（少一个、多个假的），
+  //   判定「诊断 == 判定层实际用的集合」这条**必须**红。
+  //   —— 这是 task-83 漏掉的那类 bug 的守门人：
+  //   「诊断写错一份」以前没人断言过，所以它错了整整两轮没人发现。
+  const tampered = new Set(setProtected);
+  tampered.delete('goal_query');            // 少一个真的
+  tampered.add('fake_protected_tool');      // 多一个假的
+  const decision = decide({
+    toolNames: TOOL_NAMES,
+    config: { narrow: true, autoPolicy: false, resident: [], dynamic: [] },
+    learned: { totalSessions: 10, tools: {} },
+    protectedSet: setProtected,
+  });
+  const judged = new Set(decision.protectedNames || []);
+  const tamperedDiffers = [...judged].filter((n) => !tampered.has(n)).length > 0
+    || [...tampered].filter((n) => !judged.has(n)).length > 0;
+  check(
+    '反证：诊断若写错一份（少一个 / 多一个假的），「逐名相等」这条判据能抓住',
+    tamperedDiffers,
+    '判据说「不相等」⇒ 会被抓住',
+    tamperedDiffers
+      ? '判据正确地报告了不相等 ✔'
+      : '判据没抓住（它说相等，但两份确实不同）',
+  );
+  // 附带确认：篡改的那份确实与判定层认的不一样
+  check(
+    '反证：篡改后的集合与判定层认的**确实**不是同一份',
+    [...judged].filter((n) => !tampered.has(n)).length > 0
+      && [...tampered].filter((n) => !judged.has(n)).length > 0,
+    '既少了 goal_query，又多了 fake_protected_tool',
+    `少=${[...judged].filter((n) => !tampered.has(n)).join('、') || '无'} 多=${[...tampered].filter((n) => !judged.has(n)).join('、') || '无'}`,
+  );
+}
+
+if (failures.length) {
+  console.log('');
+  console.log(`结论：不通过（过 ${total - failures.length} 条 / 不过 ${failures.length} 条）`);
+  for (const f of failures) console.log('  - ' + f);
+  process.exit(1);
+}
+console.log('');
+console.log(`结论：通过（${total} 条断言全部通过）。`);

@@ -24,6 +24,7 @@ import {
   normalizeLearned,
   decide,
   estimateTokens,
+  expandProtectPackages,
 } from '../lib/policy.js';
 
 /* ---------- 断言小工具：失败时必须点名是哪一条没过 ---------- */
@@ -144,10 +145,18 @@ const learnedFixture = { totalSessions: 100, tools: { hot: { calls: 500, session
 /* ---------- 5. 显式 dynamic 收得动普通工具，收不动保护名单 ---------- */
 
 {
+  // ★ ops_bash 现在是**按包**受保护的（dsh-ops）—— 这里走同一条路展开，
+  //   断言的意图不变：受保护的工具，即使被显式写成 dynamic，也收不动。
+  const opsProtected = expandProtectPackages({
+    packages: ['dsh-ops'],
+    owners: new Map([['ops_bash', 'dsh-ops']]),
+    knownPackages: ['dsh-ops'],
+  }).tools;
   const result = decide({
     toolNames: ['ops_bash', 'exotic'],
     config: normalizeConfig({ dynamic: ['ops_bash', 'exotic'] }),
     learned: null,
+    protectedSet: opsProtected,
   });
   check(
     '5.1 普通工具 exotic 被显式 dynamic 收掉',
