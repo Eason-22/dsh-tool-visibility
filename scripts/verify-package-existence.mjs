@@ -150,8 +150,12 @@ if (!fs.existsSync(USAGE_PATH)) {
     rows.packages.every((p) => p.extra === false || (p.tools || []).length > 0),
     '补出来的包行都有工具',
     '补出来的=' + rows.packages.filter((p) => p.extra).map((p) => p.id + '(' + (p.tools || []).length + ')').join('、'));
-  check('dsh-ops 的 verdict 是 unknown（扫描器读不动它的入口）',
-    ownership.verdicts?.['dsh-ops'] === 'unknown', 'unknown', ownership.verdicts?.['dsh-ops']);
+  // ★ 2026-12-04：判据**反过来了**，这是用户拍板后的新口径。
+  //   以前 dsh-ops 只能是 unknown（扫描器读不动它）—— 那是**症状**，不是应该的样子。
+  //   现在只要宿主工具表里见到它的工具，就把 verdict 定成 owner（KNOWN_RUNTIME_PUBLISHERS）。
+  //   这条自检就是那个行为的看门人：**必须是 owner**，退回 unknown 就说明修好的事又坏了。
+  check('dsh-ops 的 verdict 是 owner（已知运行时发布者，不再报「可能不全」）',
+    ownership.verdicts?.['dsh-ops'] === 'owner', 'owner', ownership.verdicts?.['dsh-ops']);
   // ★ 2026-12-02（task-73）：ops_* 现在**认得出来了**（运行时记账 / 磁盘缓存 / 扫源码），
   //   所以判据从「必须在 unmapped 里」改成「要么有真归属，要么如实进 unmapped —— 不许凭空认领」。
   const opsTools = ['ops_bash', 'ops_discover_tools', 'ops_glob', 'ops_grep', 'ops_inspect_local_file'];

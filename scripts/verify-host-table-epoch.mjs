@@ -24,7 +24,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { readHostToolRegistry, scanPackageToolNames } from '../lib/tool-scan.js';
-import { computeOwnership } from '../lib/tool-ownership.js';
+import { computeOwnership, KNOWN_RUNTIME_PUBLISHERS } from '../lib/tool-ownership.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const NM = 'C:/Users/Administrator/.dsh/profiles/desktop/node_modules';
@@ -181,8 +181,15 @@ for (const tc of [
     if (expected.size === 0 && attributed.size > 0) {
       // 这个包**源码里没有工具名字面量**（dsh-ops 的名字是运行时拼的），
       // 归属里的工具来自静态兜底表 ⇒ 只能断言「兜底出来的工具确实在宿主表里」。
-      const allInHost = [...attributed].every((n) => r.names.has(n));
-      check(allInHost, pkg.name + ' 的兜底工具全都在宿主权威表里（没凭空造）',
+      // ★ 2026-12-03（用户拍板）：dsh-ops 这类插件的工具名是**运行时拼**的，
+      //   宿主权威表里本来就没有它们。所以「没凭空造」的口径放宽成：
+      //   要么在权威表里，**要么在 KNOWN_RUNTIME_PUBLISHERS 里登记过来源**。
+      //   没登记的照样抓——这条断言依然是「不许乱造」的闸，只是承认已知例外。
+      const knownRuntime = new Set(
+        Object.values(KNOWN_RUNTIME_PUBLISHERS).flatMap((spec) => spec.tools || []),
+      );
+      const allInHost = [...attributed].every((n) => r.names.has(n) || knownRuntime.has(n));
+      check(allInHost, pkg.name + ' 的兜底工具全都在宿主权威表里、或在已登记的运行时发布者清单里（没凭空造）',
         '归属 ' + attributed.size + ' 个');
     } else {
       const same = attributed.size === expected.size && [...attributed].every((n) => expected.has(n));
