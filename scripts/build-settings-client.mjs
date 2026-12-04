@@ -185,6 +185,12 @@ async function main() {
   console.log('[build-settings-client] 提醒：官方组合包名单是硬编码的，随 DSH 升级可能过期 —— 需要时重新核对 lib/official-bundles.js');
   const { PAGE_CSS, buildRows, buildViewModel, renderToHtml, selectionFromConfig } =
     await import(pathToFileURL(path.join(LIB, 'settings-page.js')).href);
+  // ★ 运行时归属（宿主实时工具表 + 包归属表）：**装进模块级槽位**，
+  //   否则构建进程里的 buildRows 拿不到它 —— 页面的名单就会退回老口径
+  //   （历史调用记录），预览页的初始 HTML 与浏览器里那一版对不上。
+  //   ★ 与 lib/settings-page.js 里 import './packages.js' 指向**同一个模块实例**
+  //   （ESM 按解析后的文件 URL 缓存）⇒ 槽位是共享的。
+  const { setRuntimeOwnership } = await import(pathToFileURL(path.join(LIB, 'packages.js')).href);
 
   let snapshot = null;
   if (fs.existsSync(usagePath)) {
@@ -246,6 +252,10 @@ async function main() {
   // ★ 包描述（包名 → package.json 的 description）：**降级取中文名**的原料。
   //   浏览器半侧拿不到文件系统 ⇒ 跟 __DT_VERDICTS__ 一样在构建时烘进去。
   const packageDescriptions = collectPackageDescriptions();
+
+  // ★ 把运行时归属装进模块级槽位（构建进程里也要有实时工具表 —— 见上面那句说明）。
+  //   放在这里是因为 ownershipPayload 在上面才算出来。
+  setRuntimeOwnership(ownershipPayload);
 
   // 顺序很重要：official-bundles.js 必须排在 packages.js / settings-page.js **前面** ——
   // 这两个文件的 import 语句会被剥掉，靠的是同一个作用域里的同名变量。
@@ -313,6 +323,12 @@ async function main() {
     banner,
     '(function () {',
     "'use strict';",
+    // ★ DEFAULTS 必须**在这里也定义一遍**（2026-12-04 修）：
+    //   下面有一行 'const DEFAULTS = __DT_DEFAULTS__;'，而 __DT_DEFAULTS__
+    //   只在客户端产物里定义过 —— 预览页没有 ⇒ 脚本在第一行就抛
+    //   ReferenceError ⇒ **整个预览页的交互全死**（搜索、统计、勾选框，一个都不动）。
+    //   症状看着像「勾选框点不动」，真因是脚本压根没跑起来。
+    `const __DT_DEFAULTS__ = ${jsonLiteral(DEFAULTS)};`,
     `const __DT_SNAPSHOT__ = ${jsonLiteral(snapshot)};`,
     `const __DT_VERDICTS__ = ${jsonLiteral(verdicts)};`,
     `const __DT_VERDICTS_META__ = ${jsonLiteral(verdictsMeta)};`,
@@ -369,9 +385,16 @@ async function main() {
     '    const box = event.target;',
     "    const id = box.getAttribute('data-id');",
     "    const kind = box.getAttribute('data-kind');",
-    '    const row = (kind === \'package\' ? __rows.packages : __rows.tools).find((r) => r.id === id);',
+    '    // ★ 行有四种：package / tool / group（组行）/ group-tool（组里那一行）。',
+    '    //   以前这里只认 package / tool ⇒ **组勾选框点了没反应**（找不到行就 return）。',
+    '    //   口径与真实设置页（registerSettingsSection 的 handlers.toggle）保持一致。',
+    "    const row = kind === 'group'",
+    "      ? (__rows.groups || []).find((g) => g.id === id)",
+    "      : kind === 'group-tool'",
+    "        ? { kind: 'group-tool', id }",
+    '        : (kind === \'package\' ? __rows.packages : __rows.tools).find((r) => r.id === id);',
     '    if (!row) return;',
-    '    __selection = toggleSelection(__selection, row, box.checked);',
+    '    __selection = toggleSelection(__selection, row, box.checked, __rows);',
     '    __render();',
     '  }',
     '});',

@@ -31,6 +31,10 @@
  * 退出码：0 全部通过；1 有断言没过。
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import {
   buildGroups,
   buildRows,
@@ -39,6 +43,7 @@ import {
   renderToHtml,
   selectionToConfig,
   toggleSelection,
+  SELF_META_TOOLS,
   SELF_TOOL_PREFIX,
 } from '../lib/settings-page.js';
 import { setRuntimeOwnership } from '../lib/packages.js';
@@ -653,6 +658,127 @@ check(
   typeof hostIndex.groupToolNames === 'function'
     ? JSON.stringify(hostIndex.groupToolNames(driftSample))
     : 'lib/index.js 没有导出这个函数',
+);
+
+/* ═══════════════ ⑤ 名单来源：宿主实时工具表（2026-12-04 task-8） ═══════════════ */
+
+console.log('');
+console.log('⑤ 名单来源：宿主实时全量工具表（历史调用记录只用来显示次数）');
+
+/**
+ * 假「宿主实时工具表」：宿主每轮探一次工具表，签名变了就重算并落盘
+ * （tool-ownership.json 的 hostToolNames）。页面上的名单**以它为准**。
+ *
+ * 这里的四个名字各代表一件事：
+ *   live_a_one / live_a_two  真实存在、也调用过、还归同一个包
+ *   live_b_one               真实存在、调用过、但没有任何归属（独立工具）
+ *   never_called_tool        **真实存在、但窗口期一次都没调用过** ⇒ 必须出现在页面上
+ *   deleted_tool             **已经删掉了**，只在历史调用记录里还留着 ⇒ 必须不在页面上
+ */
+const LIVE_TABLE = ['live_a_one', 'live_a_two', 'live_b_one', 'never_called_tool'];
+setRuntimeOwnership({
+  degraded: false,
+  tools: { live_a_one: 'fa-pkg-live', live_a_two: 'fa-pkg-live' },
+  hostPackageTools: {},
+  hostToolNames: LIVE_TABLE,
+  verdicts: { 'fa-pkg-live': 'owner' },
+});
+const liveRows = buildRows(
+  {
+    merged: {
+      live_a_one: 5, live_a_two: 3, live_b_one: 2,
+      deleted_tool: 9,          // ← 已删的工具：历史记录里有，实时表里没有
+      never_called_tool: 0,     // ← 真实存在，但没调用过
+    },
+  },
+  ['fa-pkg-live'],
+  { 'fa-pkg-live': 'owner' },
+);
+setRuntimeOwnership(null);   // 还原：不留残留给后面的断言
+
+const liveNames = new Set(allToolNames(liveRows));
+const livePrefixGroups = prefixGroups(liveRows.groups);
+
+check(
+  '⑤.1 实时表里有的、窗口期没调用过的工具出现在页面上（never_called_tool）',
+  liveNames.has('never_called_tool'),
+  '在页面上',
+  liveNames.has('never_called_tool') ? '在页面上' : '不在页面上',
+);
+check(
+  '⑤.2 已删掉的工具不在页面上（deleted_tool：历史记录里有、实时表里没有）',
+  !liveNames.has('deleted_tool'),
+  '不在页面上',
+  liveNames.has('deleted_tool') ? '还在页面上（错）' : '不在页面上',
+);
+check(
+  '⑤.3 本插件自己的两个元工具在页面上（宿主工具表里可能没有它们）',
+  SELF_META_TOOLS.every((name) => liveNames.has(name)),
+  JSON.stringify(SELF_META_TOOLS),
+  JSON.stringify(SELF_META_TOOLS.filter((name) => liveNames.has(name))),
+);
+check(
+  '⑤.4 实时表里同前缀的工具成组（live_ 一组；前缀 = 到第一个下划线为止）',
+  JSON.stringify(livePrefixGroups.map((g) => g.prefix)) === JSON.stringify(['dynamic_', 'live_']),
+  '["dynamic_","live_"]',
+  JSON.stringify(livePrefixGroups.map((g) => g.prefix)),
+);
+check(
+  '⑤.5 组数是现算的（宿主表 + 两个元工具 ⇒ 6 个工具、2 个前缀组 + 独立工具组）',
+  liveRows.groups.length === 3 && liveRows.balance.totalTools === 6,
+  '3 组（2 前缀组 + 独立工具组）/ 全量 6 个工具',
+  `${liveRows.groups.length} 组 / 全量 ${liveRows.balance.totalTools} 个工具`,
+);
+check(
+  '⑤.6 平衡校验成立（包内 + 异常 + 独立 === 全量）',
+  liveRows.balance.ok === true && liveRows.balance.diff === 0,
+  'ok=true diff=0',
+  `ok=${liveRows.balance.ok} diff=${liveRows.balance.diff}`,
+);
+check(
+  '⑤.7 「窗口期调用过几个」按**名单**算（已删的工具不计入）',
+  liveRows.balance.usedTools === 3,
+  3,
+  liveRows.balance.usedTools,
+);
+const liveDynamic = liveRows.groups.find((g) => g.prefix === 'dynamic_');
+check(
+  '⑤.8 本插件自己那组是锁定的（勾选框禁用，取消不了）',
+  !!liveDynamic && liveDynamic.locked === true,
+  'locked=true',
+  liveDynamic ? `locked=${liveDynamic.locked}` : '没有这一组',
+);
+
+/* ═══════════════ ⑥ 自检条数：钉住「一共多少条」 ═══════════════ */
+
+console.log('');
+console.log('⑥ 自检条数：钉住条数（基线就红的那一条是 verify-live-narrow）');
+
+/**
+ * 自检脚本条数 —— 与 scripts/run-all-checks.mjs 的枚举口径**逐字一致**：
+ *   /^verify-.*\.mjs$/ 或 verify-client-load.cjs（run-all-checks 自己也这么数）。
+ *
+ * ★ 为什么要有这条：
+ *   「30 条自检：29 过 / 1 败」这句话，**没有自检钉着就会悄悄变** ——
+ *   有人加一条、删一条，数字就漂了，而报告里引用的还是旧数字。
+ *   这里把条数钉死，并且把**基线就红的那一条**点名（verify-live-narrow），
+ *   以后有人说「自检 30 条」时，这里能当场核。
+ */
+const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+const checkFiles = fs.readdirSync(scriptDir)
+  .filter((name) => /^verify-.*\.mjs$/.test(name) || name === 'verify-client-load.cjs')
+  .sort();
+check(
+  '⑥.1 自检脚本一共 30 条（run-all-checks 的枚举口径）',
+  checkFiles.length === 30,
+  30,
+  checkFiles.length,
+);
+check(
+  '⑥.2 基线就红的那一条在名单里：verify-live-narrow.mjs（其余全过）',
+  checkFiles.includes('verify-live-narrow.mjs'),
+  '在名单里',
+  checkFiles.includes('verify-live-narrow.mjs') ? '在名单里' : '不在名单里（名单变了）',
 );
 
 finish('verify-settings-groups');
