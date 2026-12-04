@@ -761,19 +761,19 @@ console.log('⑥ 自检条数：钉住条数（基线就红的那一条是 verif
  *   /^verify-.*\.mjs$/ 或 verify-client-load.cjs（run-all-checks 自己也这么数）。
  *
  * ★ 为什么要有这条：
- *   「30 条自检：29 过 / 1 败」这句话，**没有自检钉着就会悄悄变** ——
+ *   「31 条自检：29 过 / 2 败」这句话，**没有自检钉着就会悄悄变** ——
  *   有人加一条、删一条，数字就漂了，而报告里引用的还是旧数字。
  *   这里把条数钉死，并且把**基线就红的那一条**点名（verify-live-narrow），
- *   以后有人说「自检 30 条」时，这里能当场核。
+ *   以后有人说「自检 31 条」时，这里能当场核。
  */
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const checkFiles = fs.readdirSync(scriptDir)
   .filter((name) => /^verify-.*\.mjs$/.test(name) || name === 'verify-client-load.cjs')
   .sort();
 check(
-  '⑥.1 自检脚本一共 30 条（run-all-checks 的枚举口径）',
-  checkFiles.length === 30,
-  30,
+  '⑥.1 自检脚本一共 31 条（run-all-checks 的枚举口径）',
+  checkFiles.length === 31,
+  31,
   checkFiles.length,
 );
 check(
