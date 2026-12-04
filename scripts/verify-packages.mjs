@@ -95,14 +95,37 @@ eq('5. isResident("codekg_workflow") 为 true（dsh-codekg 包常驻）', isResi
 eq('6. isResident("dynamic_tools_invoke") 为 true（本插件自身常驻）', isResident('dynamic_tools_invoke', { runtime: RT }), true);
 eq('7. isResident("ask_user_question") 为 true（独立工具白名单）', isResident('ask_user_question'), true);
 
+/* ---------- ⑧⑨ 独立工具（不属于任何常驻包）在**两档口径**下的常驻判定 ----------
+ * ★ 口径分两档（2026-12-04 task-109，用户拍板的新口径「默认把所有插件打开」）：
+ *   ① **用户没存过勾选配置** ⇒ 默认口径 ⇒ **全部常驻**（一个都不收）。
+ *      ⇒ edit / write / vault_run 在这一档**都常驻**（true）。
+ *   ② **用户存过勾选配置** ⇒ 严格按名单字面来 ⇒ 这三个不属于任何被勾的包
+ *      ⇒ 在这一档**都不常驻**（false）。
+ *
+ * ★ 为什么两档都要断言（别只断言一档）：
+ *   只断言 ① ⇒ 锁住了新默认，但**再也拦不住**「用户存了配置却被默认值覆盖」这种回归；
+ *   只断言 ② ⇒ 锁住了「存过的配置不被覆盖」，但**拦不住**新默认哪天被改回「默认一个都不开」。
+ *   两档都断言 ⇒ 两条回归路都堵死。
+ *   ⚠️ ②这一档必须**显式存一份选择**（照第 15 条的形状：residentPackages 给 ['dsh-ops']），
+ *     不能靠「不传配置」——不传配置落在 ① 那一档（默认全开），测不到 ②。
+ */
+const SAVED_CFG = { residentPackages: ['dsh-ops'], residentTools: [], runtime: RT };
+
 check(
-  '8. isResident("edit") 与 isResident("write") 都为 false（不属于任何常驻包）',
-  isResident('edit') === false && isResident('write') === false,
-  'edit=false, write=false',
-  `edit=${isResident('edit')}, write=${isResident('write')}`,
+  '8. edit 与 write：没存过配置时默认常驻（true），存过配置时不常驻（false）',
+  isResident('edit') === true && isResident('write') === true
+    && isResident('edit', SAVED_CFG) === false && isResident('write', SAVED_CFG) === false,
+  '默认 edit=true, write=true；存过 edit=false, write=false',
+  `默认 edit=${isResident('edit')}, write=${isResident('write')}；`
+    + `存过 edit=${isResident('edit', SAVED_CFG)}, write=${isResident('write', SAVED_CFG)}`,
 );
 
-eq('9. isResident("vault_run") 为 false（不在任何常驻包）', isResident('vault_run'), false);
+check(
+  '9. vault_run：没存过配置时默认常驻（true），存过配置时不常驻（false）',
+  isResident('vault_run') === true && isResident('vault_run', SAVED_CFG) === false,
+  '默认 vault_run=true；存过 vault_run=false',
+  `默认 vault_run=${isResident('vault_run')}；存过 vault_run=${isResident('vault_run', SAVED_CFG)}`,
+);
 
 /* ---------- ⑩ 工具名 → 包名归类 ---------- */
 
@@ -161,6 +184,32 @@ check(
   STILL_PLACEHOLDER.length === 0,
   '0 个工具仍返回占位名',
   `${STILL_PLACEHOLDER.length} 个仍返回占位名${STILL_PLACEHOLDER.length ? '：' + STILL_PLACEHOLDER.join(', ') : ''}`,
+);
+
+/* ---------- ⑲「没给的那一类 = 一个都不留」 ---------- */
+
+/* ---------- ⑲ 存过配置时，没给的那一类**不回落成默认值** ----------
+ * ★ 它守的是用户那句「**你就不要改我的目前配好的值了**」。
+ *
+ * ★ 为什么第 8/9 条替不了它（两条互补，谁也替不了谁）：
+ *   - 第 8/9 条守的是**没有归属包**的工具（edit / write / vault_run）——
+ *     它们的 packageOf() 返回 null ⇒ 永远走 `if (!pkg)` 那条分支 ⇒ 只读 tools.mode。
+ *   - 第 19 条守的是**有归属包**的工具（ops_bash）——
+ *     它走 packages.mode 那一分支；「存过配置被默认值覆盖」这条回归**只发生在这条分支上**。
+ *   ⇒ 两条都留着，才把「默认口径」和「存过的配置不被覆盖」两头都锁死。
+ *
+ * ★ 为什么 residentTools 要给一个**非空**内容（['ask_user_question']）：
+ *   「存过没有」是**全局**信号（两个名单任一非空 = 存过）。
+ *   若两个名单都空 ⇒ 落在「没存过」那一档（默认全开）⇒ 测不到这一档。
+ *   两类给**不同内容**才能测出「包里那一类没给 ⇒ 那一个都不留」。
+ */
+const TOOLS_ONLY_CFG = { residentPackages: [], residentTools: ['ask_user_question'], runtime: RT };
+
+check(
+  '19. 存过配置时，没给的那一类 = 一个都不留（不回落成默认全开）',
+  isResident('ops_bash', TOOLS_ONLY_CFG) === false,
+  'ops_bash=false（包那一类没给 ⇒ dsh-ops 里的工具也不常驻）',
+  `ops_bash=${isResident('ops_bash', TOOLS_ONLY_CFG)}`,
 );
 
 /* ---------- ⑪⑫ 包的中文名 ---------- */

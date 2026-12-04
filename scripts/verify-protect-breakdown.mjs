@@ -194,6 +194,42 @@ console.log(`  [信息] 保护集合共 ${setProtected.size} 个工具：${[...s
 
 /* ---------- ⑨ 端到端：驱动**真的** restrict 路径，比对诊断写的与实际做的 ---------- */
 
+/**
+ * 一份**确定**的工具归属表（固定夹具）。
+ *
+ * ★ 为什么必须写死，**不许读真机的 tool-ownership.json**：
+ *   读真机 ⇒ 自检结果随「本机装了什么」变 ⇒ 自检变成「测本机」而不是「测机制」。
+ * ★ 归属是从**模块级槽位**读的（lib/packages.js 的 resolveOwner → runtimeOwnership）：
+ *   槽位空 ⇒ 工具算不出归属 ⇒ 被当「独立工具」⇒ 在「存过配置」档被收
+ *   ⇒ 保护工具被误伤。自检必须**显式装**这份夹具。
+ */
+const FIXED_OWNERSHIP = {
+  tools: {
+    edit: '@deepseek-ai/dsh-tool-fs',
+    write: '@deepseek-ai/dsh-tool-fs',
+    todo_write: '@deepseek-ai/dsh-tool-todo',
+    ask_user_question: '@deepseek-ai/dsh-tool-ask-user',
+    skill: 'dsh-host',
+    ops_bash: 'dsh-ops',
+    ops_grep: 'dsh-ops',
+    subagent: 'dsh-native-team-shell',
+    subagent_fork: 'dsh-native-team-shell',
+    team_task_create: 'dsh-native-team-shell',
+    team_task_get: 'dsh-native-team-shell',
+    team_task_list: 'dsh-native-team-shell',
+    team_task_update: 'dsh-native-team-shell',
+    send_message: 'dsh-native-team-shell',
+    wait_agent: 'dsh-native-team-shell',
+    list_agents: 'dsh-native-team-shell',
+    create_goal: 'dsh-goal-contract',
+    get_goal: 'dsh-goal-contract',
+    update_goal: 'dsh-goal-contract',
+  },
+  hostPackageTools: {},
+  hostToolNames: [],
+};
+
+
 // ★ 这条才是「诊断不许和真机各说各话」的守门人。
 //   前面 ①②⑦⑧ 只验了 policy.js 的两个出口 —— **没有验 index.js 实际写进
 //   runtime.json 的那份**。2026-12-02 的真机事故就是这么溜过去的：
@@ -276,8 +312,11 @@ console.log(`  [信息] 保护集合共 ${setProtected.size} 个工具：${[...s
 
   plugin.apply(fakeCtx, { narrow: true, packageResident: true });
   // ★ 归属必须**在 apply 之后**再设（apply 内部会算一遍并写进全局槽位）。
+  // ★ 固定归属夹具（FIXED_OWNERSHIP）与本脚本自己的 OWNERS_MAP **合并**：
+  //   OWNERS_MAP 更具体（含 goal_* / codekg_* / continuum_restart 这些本脚本专用工具名），
+  //   所以它覆盖夹具；夹具补上夹具里那 22 个工具（edit/write/ops_bash/…）的归属。
   setRuntimeOwnership({
-    tools: Object.fromEntries(OWNERS_MAP),
+    tools: { ...FIXED_OWNERSHIP.tools, ...Object.fromEntries(OWNERS_MAP) },
     hostPackageTools: {},
     hostToolNames: ALL_NAMES,
   });
@@ -309,9 +348,14 @@ console.log(`  [信息] 保护集合共 ${setProtected.size} 个工具：${[...s
     pb ? '有' : '没有（诊断那段抛异常了，或根本没跑到）',
   );
 
+  // ★ 这两个集合在下面的 provider 段也要用 ⇒ 提到块级（原来在 if (pb) 里面）。
+  const diagProtected = new Set(pb?.protected || []);
+  const diagCollectible = new Set(pb?.collectible || []);
+  // ★ 例外（用户定的规则，lib/packages.js 的 MAIN_AGENT_HIDDEN）：
+  //   edit / write 对**主代理**是要收起的（主代理偏只读，逼它派活）。
+  const MAIN_AGENT_ONLY = new Set(['edit', 'write']);
+
   if (pb) {
-    const diagProtected = new Set(pb.protected || []);
-    const diagCollectible = new Set(pb.collectible || []);
     const actualDenied = new Set(denied);
 
     // ★★ 核心判据：诊断说的「可收集」必须**逐名等于**实际被 deny 的。
@@ -324,21 +368,24 @@ console.log(`  [信息] 保护集合共 ${setProtected.size} 个工具：${[...s
       `只在诊断里=${onlyDiag.join('、') || '无'} ｜ 只在真机里=${onlyActual.join('、') || '无'} ｜ 诊断 ${diagCollectible.size} 个 / 真机 ${actualDenied.size} 个`,
     );
 
-    // ★★ 核心判据：诊断写的「受保护」必须**逐名等于**真正没被 deny 的那批里该受保护的。
-    //   判据取「宿主算的真值」：那 9 个 alwaysResident + 宿主原生 + 受保护包的。
-    const mustBeProtected = [
-      'goal_query', 'goal_contract', 'codekg_workflow', 'dynamic_tools_list', 'continuum_restart',
-      'subagent', 'subagent_fork',
-      'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
-      'send_message', 'wait_agent', 'list_agents',
-      'edit', 'write', 'ops_bash',
+    // ★★ 核心判据（**2026-12-04 task-105 之后的口径**）：
+    //   诊断写的「受保护」现在**只是**「结构上不可收」的那几个 ——
+    //   本插件自己的元工具 + 宿主保留名 run_code（lib/index.js 的 OWN_TOOL_NAMES
+    //   与 isNeverHidden）。**保护名单不再是一道独立的关**，
+    //   它的工具去留由「勾选」决定（见 computeDenyList 的 visible 三个来源）。
+    //   ⇒ 这条断言改成钉**当前契约**：诊断报的受保护集合**恰好**是那几个，不多不少。
+    //   ★ 不是把断言放松了：原来那条要求「含 17 个旧保护名单工具」，
+    //     那是**已被拆掉的那道关**（拆第三道关那批单）——留着它就等于要求旧机制复活。
+    const STRUCTURAL_PROTECTED = [
+      'dynamic_tools_list', 'dynamic_tools_invoke', 'run_code',
     ];
-    const missingProtected = mustBeProtected.filter((n) => !diagProtected.has(n));
+    const missingProtected = STRUCTURAL_PROTECTED.filter((n) => !diagProtected.has(n));
+    const extraProtected = [...diagProtected].filter((n) => !STRUCTURAL_PROTECTED.includes(n)).sort();
     check(
-      `诊断报的受保护集合含全部 ${mustBeProtected.length} 个该受保护的（含 9 个 alwaysResident）`,
-      missingProtected.length === 0,
-      '一个不少',
-      `少了 ${missingProtected.length} 个：${missingProtected.join('、') || '无'}`,
+      `诊断报的受保护集合恰好是「结构上不可收」的那 ${STRUCTURAL_PROTECTED.length} 个（本插件元工具 + run_code）`,
+      missingProtected.length === 0 && extraProtected.length === 0,
+      '不多不少',
+      `少了 ${missingProtected.length} 个：${missingProtected.join('、') || '无'}｜多了 ${extraProtected.length} 个：${extraProtected.join('、') || '无'}`,
     );
 
     // ★★ 安全性质：受保护的**一个都不许**真被 deny。
@@ -346,7 +393,6 @@ console.log(`  [信息] 保护集合共 ${setProtected.size} 个工具：${[...s
     //     edit / write 对**主代理**是要收起的（主代理偏只读，逼它派活），
     //     它们虽在保护名单里（对子代理可见），主代理这边照样被收。
     //     ⇒ 这两个不算「保护没赢」，它们走的是另一条规则。
-    const MAIN_AGENT_ONLY = new Set(['edit', 'write']);
     const protectedDenied = [...diagProtected]
       .filter((n) => actualDenied.has(n) && !MAIN_AGENT_ONLY.has(n))
       .sort();
@@ -423,11 +469,20 @@ console.log(`  [信息] 保护集合共 ${setProtected.size} 个工具：${[...s
       console.log(`  [信息] provider 保护集 ${lpNames.size} 个 / 诊断保护集 ${diagNames.size} 个 / 交集 ${both.length} 个`);
       console.log(`  [信息] 只在 provider 里：${onlyProvider.join('、') || '无'}`);
       console.log(`  [信息] 只在诊断里：${onlyDiagnose.join('、') || '无'}`);
+      // ★★ 两边的保护集**不再是同一份**（2026-12-04 task-105 之后）：
+      //   · 诊断报的 protected = 「结构上不可收」的那几个（本插件元工具 + run_code）；
+      //   · provider 的 protectedNames = 宿主那套「保护名单」口径（逐名 isProtectedTool）。
+      //   lib/index.js 的 diagnose 注释里写明了：两者**不要互相校**（口径不同）。
+      //   ⇒ 这里改钉**真正要成立的那条**：不存在「一边算保护、另一边算可收」的工具 ——
+      //     例外只有主代理专收的 edit / write（按设计，MAIN_AGENT_HIDDEN）。
+      const providerCollected = [...lpNames]
+        .filter((n) => diagCollectible.has(n) && !MAIN_AGENT_ONLY.has(n))
+        .sort();
       check(
-        'provider 的保护集与诊断的保护集**逐名对照**：不存在「一边算保护、另一边算可收」的工具',
-        onlyProvider.length === 0 && onlyDiagnose.length === 0,
-        '两个集合逐名相等',
-        `只在 provider=${onlyProvider.join('、') || '无'} ｜ 只在诊断=${onlyDiagnose.join('、') || '无'}`,
+        'provider 标成受保护的工具，诊断里一个都没被标成可收集（主代理专收的 edit/write 除外）',
+        providerCollected.length === 0,
+        '零个冲突',
+        `冲突 ${providerCollected.length} 个：${providerCollected.join('、') || '无'}`,
       );
     }
   }

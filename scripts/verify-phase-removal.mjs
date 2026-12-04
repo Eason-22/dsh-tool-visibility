@@ -4,8 +4,8 @@
  * ① **旧机制一个不剩**：lib/ 与 scripts/ 全树里，再也搜不到「阶段门控」的任何痕迹
  *    （工具名、两个配置项、五个内核导出、以及那两个字的中文说法）。
  *    ★ 注意：本文件的注释里也不许出现任何完整关键词 —— 否则它自己就会被那条 grep 命中。
- * ② **可见集只剩两个来源**：包常驻 + 统计常驻 —— 阶段那一项已经整个拿掉，
- *    「按插件包常驻」的新方案说了算。
+ * ② **可见集只有三个来源**：① 勾选的包/工具 ② 手动常驻名单 ③ 本插件元工具 + run_code
+ *    —— 阶段那一项已经整个拿掉；统计常驻（decision.resident）也**不再**参与可见性。
  *
  * 背景（为什么第 ② 条这么重要）：
  *   旧的阶段门控把每个阶段的 allows **并进**可见集（visible = packageVisible ∪
@@ -81,28 +81,48 @@ const indexPhaseHits = code.split(/\r?\n/)
 check('lib/index.js 里没有任何阶段字样（旧的注释与参数都清干净了）',
   indexPhaseHits.length === 0, indexPhaseHits.slice(0, 5).join(' | '));
 
-const visibleLine = code.split(/\r?\n/).find((line) => /const visible = new Set\(/.test(line)) ?? '';
-check('找得到可见集那一行', visibleLine.length > 0, '没找到 `const visible = new Set(`');
+// ★★ 取数方法必须换（2026-12-04 task-105 之后）：
+//   旧写法是「一行两个展开」—— new Set([...packageVisible, ...decision.resident])；
+//   现在是「空 Set + 三个 for 循环」（lib/index.js 的 computeDenyList），
+//   那一行里**一个展开项都没有** ⇒ 只看一行数展开项，恒为 0。
+//   ⇒ 这里取**整块构造区**（从 const visible = new Set( 到 const deny = [ 之前）。
+const ls = code.split(/\r?\n/);
+const start = ls.findIndex((line) => /const visible = new Set\(/.test(line));
+check('找得到可见集构造区', start >= 0, '没找到 `const visible = new Set(`');
+let end = start;
+for (let i = Math.max(start, 0); i < ls.length; i++) {
+  if (/const deny = \[\]/.test(ls[i])) { end = i - 1; break; }
+}
+const block = ls.slice(Math.max(start, 0), end + 1).join('\n');
 
-// 展开项是「...名字」或「...obj.prop」两种形态，都要抓全（`...decision.resident` 是一个来源，不是两个）。
-const spreads = [...visibleLine.matchAll(/\.\.\.([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)/g)].map((m) => m[1]);
-check('可见集恰好展开两个来源', spreads.length === 2, `实际展开：${spreads.join(', ')}`);
-check('来源之一是 packageVisible（按插件包常驻）', spreads.includes('packageVisible'), spreads.join(', '));
-check('来源之二是 decision.resident（统计常驻）', spreads.includes('decision.resident'), spreads.join(', '));
+// ★ 三个来源（2026-12-04 task-105 之后的口径）：
+//   ① packageVisible —— 勾选的包/工具（按插件包常驻）
+//   ② manualResident —— 手动常驻名单（config.resident）
+//   ③ protectNames   —— 本插件元工具 + 宿主保留名 run_code
+//   ★ decision.resident（统计常驻）**不再**参与可见性 —— 它混着统计，
+//     同一份勾选会因调用次数不同而收出不同的名单。
+const sources = ['packageVisible', 'manualResident', 'protectNames'].filter((name) => block.includes(name));
+check('可见集恰好由三个来源填充', sources.length === 3, `实际来源：${sources.join(', ')}`);
+check(
+  '来源是 packageVisible（勾选的包/工具）/ manualResident（手动常驻名单）/ protectNames（元工具 + run_code）',
+  sources.includes('packageVisible') && sources.includes('manualResident') && sources.includes('protectNames'),
+  sources.join(', '),
+);
+check('decision.resident 不再参与可见集', !block.includes('decision.resident'), '构造区里仍然出现 decision.resident');
 
 // ── ③ computeDenyList 不再收阶段参数 ─────────────────────────────────────
 const sigLine = code.split(/\r?\n/).find((line) => /function computeDenyList\(/.test(line)) ?? '';
 check('找得到 computeDenyList 的定义', sigLine.length > 0, '没找到 function computeDenyList(');
 check('computeDenyList 的签名里没有旧机制的参数', !/phase/i.test(sigLine), sigLine.trim());
 
-console.log('── 可见集那一行（证据）──');
-console.log(visibleLine.trim());
-console.log(`── 两个来源：${spreads.join(' + ')} ──`);
+console.log('── 可见集构造区（证据）──');
+console.log(block.trim());
+console.log(`── 三个来源：${sources.join(' + ')} ──`);
 
 if (fails.length) {
-  console.error('verify-phase-removal（旧机制零痕迹 + 可见集两个来源）：失败');
+  console.error('verify-phase-removal（旧机制零痕迹 + 可见集三个来源）：失败');
   for (const f of fails) console.error('  ✗ ' + f);
   process.exit(1);
 }
-console.log(`verify-phase-removal（旧机制零痕迹 + 可见集两个来源）：${pass} 条断言全部通过。`);
+console.log(`verify-phase-removal（旧机制零痕迹 + 可见集三个来源）：${pass} 条断言全部通过。`);
 process.exit(0);

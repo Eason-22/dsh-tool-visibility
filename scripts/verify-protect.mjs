@@ -1,18 +1,34 @@
+#!/usr/bin/env node
 /**
- * scripts/verify-protect.mjs —— 保护名单自检：该留的工具一个都不许被收掉。
+ * scripts/verify-protect.mjs —— 保护名单自检：「保护名单的工具一个都不许被收掉」。
  *
- * 这条验证证明什么：
- *   1. PROTECT_TOOLS 里的**每一个**工具，在真的收窄流程（system-prompt/assemble）之后都还在；
- *   2. 保护名单里没有「从没被调用过的冷工具」被误塞进去 —— 名单写宽了等于没收窄，白花 token；
- *   3. 保护名单至少覆盖了会话失去它就没法干活的关键工具。
+ * 这条验证证明什么（本插件最硬的一条底线）：
+ *   插件真正收窄工具靠的是 `computeDenyList`（lib/index.js）算出的 deny 名单，
+ *   再由宿主在**会话作用域**上执行 `tools.restrict({ deny })`。
+ *   ★ 这条路是唯一真生效的路：早先那条「组装时裁剪」的路在真机上永久降级
+ *     （宿主给过来的组装数据里没有工具清单），已于 2026-12 整条删掉。
+ *   所以「保护工具不会被收掉」这条底线**必须**在这条路上验。
+ *
+ * ★★ 核心断言（真的在算、真的在比，不是假断言）：
+ *   1. 用**假**的会话作用域 ctx 调 `computeDenyList` ⇒ 拿到真实的 deny 名单；
+ *   2. 用 lib/policy.js 的唯一判定实现 `isProtectedToolName` 把保护集合算出来；
+ *   3. **逐个名字比对**：保护集合 ∩ deny 名单 必须为空（漏了谁就点名谁）。
+ *   ⚠ 这条断言绝不能退化成「grep 一下函数名在不在文件里」那种假断言 ——
+ *     那种断言哪怕代码全错也会绿。本脚本的判定全部来自**运行时算出来的 deny 名单**。
+ *   ⚠ 为了证明它不是空转，本脚本同时带一条**控制组**：
+ *     约定的低频工具**必须**出现在 deny 名单里。
+ *     ⇒ 「往保护名单里塞一个本该被收的工具名」会让控制组变红（那个工具不再被收），
+ *       说明这条自检确实跟着 deny 名单走。
+ *
+ * ★ 为什么用假数据（硬要求）：
+ *   `scopeCtx.tools.view(agent).restrictableNames` 由本脚本自造（见 FAKE_TOOLS），
+ *   真机工具表会变 ⇒ 读真机数据的自检必然不稳定。
+ *   归属（工具属于哪个包）在自检进程里只可能来自 lib/packages.js 的**静态** HOST_BUILTIN_TOOLS：
+ *   进程内的归属缓存（ownerCache）与运行时槽位在这个进程里都是空的 —— 本脚本会断言这一点。
  *
  * 失败意味着什么：
- *   要么保护名单漏了关键工具（会话可能当场失去行动能力 —— 真机上发生过 write/edit/subagent
- *   一起消失的事故）；要么名单写得太宽（低频工具永远收不掉，token 一分没省）。
- *
- * 安全约束：
- *   本脚本把 DSH_HOME 指到 os.tmpdir() 下的 mkdtemp 唯一临时目录，
- *   **绝不写真实 profile、绝不写真实 ~/.dsh**，跑完自动清理。
+ *   保护工具被收进 deny 名单 ⇒ 宿主会把它们对模型隐藏 ⇒ 会话当场失去行动能力
+ *   （真机事故：write/edit/subagent 一起不见，会话直接废掉）。
  *
  * 退出码：0 = 全部通过；1 = 有断言没过。
  */
@@ -21,12 +37,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { PROTECT_TOOLS, PROTECT_HOST_TOOLS, protectedToolsFrom } from '../lib/policy.js';
-import { setRuntimeOwnership } from '../lib/packages.js';
+import { computeDenyList } from '../lib/index.js';
+import { normalizeConfig, normalizeLearned, isProtectedToolName } from '../lib/policy.js';
+import { ownerCacheCount, setRuntimeOwnership } from '../lib/packages.js';
 
-const PROFILE = 'verify-protect';
-
-/* ---------- 断言小工具：失败时必须点名是哪一条没过 ---------- */
+/* ── 断言小工具：失败时必须点名是哪一条没过 ─────────────────────────── */
 
 const failures = [];
 let total = 0;
@@ -44,243 +59,281 @@ function check(label, ok, detail = '') {
 }
 
 function finish(title) {
+  console.log('');
   if (failures.length === 0) {
-    console.log(`\n${title}：${total} 条断言全部通过。`);
+    console.log(`${title}：${total} 条断言全部通过。`);
     process.exit(0);
   }
-  console.log(`\n${title}：${failures.length}/${total} 条断言没过：`);
+  console.log(`${title}：${failures.length}/${total} 条断言没过：`);
   for (const item of failures) console.log(`  - ${item}`);
   process.exit(1);
 }
 
-/* ---------- 临时 DSH_HOME（绝不用真实 profile） ---------- */
+/* ── 临时目录：自检不写真机任何地方 ──────────────────────────────────── */
 
-const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-dyn-verify-protect-'));
-const prevHome = process.env.DSH_HOME;
-const prevProfile = process.env.DSH_PROFILE;
-process.env.DSH_HOME = tmpHome;
-process.env.DSH_PROFILE = PROFILE;
-
-function cleanup() {
-  if (prevHome === undefined) delete process.env.DSH_HOME;
-  else process.env.DSH_HOME = prevHome;
-  if (prevProfile === undefined) delete process.env.DSH_PROFILE;
-  else process.env.DSH_PROFILE = prevProfile;
-  try {
-    fs.rmSync(tmpHome, { recursive: true, force: true });
-  } catch { /* 清理失败不许影响结论 */ }
-}
-process.on('exit', cleanup);
-
-// 造一份「有统计、但保护名单之外的工具全是冷的」的数据：冷工具会被收掉，
-// 这样「保护名单里的还在」才是一条有区分度的断言（否则全部常驻也满足它）。
-{
-  const dir = path.join(tmpHome, 'storages', 'dsh-dynamic-tools', PROFILE);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(
-    path.join(dir, 'policy.json'),
-    `${JSON.stringify({
-      generatedAt: new Date().toISOString(),
-      windowDays: 7,
-      totalSessions: 100,
-      tools: { hot: { calls: 500, sessions: 80 } },
-    }, null, 2)}\n`,
-    'utf8',
-  );
-}
-
-/* ---------- 假 ctx ---------- */
-
-function createFakeCtx() {
-  const events = [];
-  const tools = [];
-  const logs = [];
-  const ctx = {
-    on(event, handler) {
-      events.push({ event, handler });
-      return () => {};
-    },
-    effect(fn) {
-      const result = fn();
-      return typeof result === 'function' ? result : () => {};
-    },
-    tools: {
-      register(definition) {
-        tools.push(definition);
-        return () => {};
-      },
-      schemas() {
-        return [];
-      },
-    },
-    logger: {
-      warn(message) { logs.push(['warn', String(message)]); },
-      info(message) { logs.push(['info', String(message)]); },
-      log(message) { logs.push(['log', String(message)]); },
-    },
-  };
-  return { ctx, events, tools, logs };
-}
-
-console.log('== verify-protect：保护名单自检 ==');
-
-// ★ 本脚本把 DSH_HOME 指到临时目录（**绝不用真机 profile**），所以这里不能去扫真机：
-//   归属用**合成的**一份（工具 → 包），然后走**同一套**保护机制算受保护集合。
-//   断言测的是机制本身：按包 ⇒ 受保护；宿主原生名单/族前缀 ⇒ 受保护；
-//   别的包的工具 ⇒ 不受保护。
-const OWNERS = new Map([
-  // 派活与团队
-  ['subagent', 'dsh-native-team-shell'],
-  ['subagent_fork', 'dsh-native-team-shell'],
-  ['team_task_create', 'dsh-native-team-shell'],
-  ['team_task_update', 'dsh-native-team-shell'],
-  ['team_task_get', 'dsh-native-team-shell'],
-  ['team_task_list', 'dsh-native-team-shell'],
-  ['send_message', 'dsh-native-team-shell'],
-  ['wait_agent', 'dsh-native-team-shell'],
-  ['list_agents', 'dsh-native-team-shell'],
-  // 本插件自己的元工具（**就这三个**：list / invoke / status）
-  ['dynamic_tools_list', 'dsh-dynamic-tools'],
-  ['dynamic_tools_status', 'dsh-dynamic-tools'],
-  ['dynamic_tools_invoke', 'dsh-dynamic-tools'],
-  // 改码前后的复核闸
-  ['codekg_workflow', 'dsh-codekg'],
-  // 自愈
-  ['continuum_restart', 'dsh-autorestart'],
-  ['continuum_status', 'dsh-autorestart'],
-  ['continuum_recover_now', 'dsh-autorestart'],
-  ['continuum_handoff', 'dsh-autorestart'],
-  ['continuum_park_goal', 'dsh-autorestart'],
-  // 目标契约（**只写归属包，不写工具名进名单**）
-  ['goal_claim', 'dsh-goal-contract'],
-  ['goal_contract', 'dsh-goal-contract'],
-  ['goal_item', 'dsh-goal-contract'],
-  ['goal_lifecycle', 'dsh-goal-contract'],
-  ['goal_query', 'dsh-goal-contract'],
-  ['goal_todo', 'dsh-goal-contract'],
-  // ★ 这三个**不许**受保护（低频工具）
-  ['cua_driver_native__click', 'dsh-cua-driver-indicator'],
-  ['context_lens_code', '@goodandready/dsh-context-lens'],
-  ['mnemon_recall', 'dsh-mnemon'],
-]);
-// ★ 宿主原生挂载的那一族（没有包归属）—— 靠**前缀规则**受保护，不写进包名单。
-const HOST_MOUNTED = ['ops_bash', 'ops_glob', 'ops_grep', 'ops_inspect_local_file', 'ops_discover_tools'];
-const ALL_TOOLS = [...OWNERS.keys(), ...HOST_MOUNTED, ...PROTECT_HOST_TOOLS];
-const PROTECTED = [...protectedToolsFrom({ owners: OWNERS, toolNames: ALL_TOOLS }).tools];
-const plugin = await import(new URL('../lib/index.js', import.meta.url).href);
-const fake = createFakeCtx();
-plugin.apply(fake.ctx, {});
-// ★ 归属必须**在 apply 之后**再设：apply() 内部会算一遍归属并写进全局槽位
-//   （本脚本 DSH_HOME 指向临时目录 ⇒ 那一遍算不到真机，会把槽位清空）。
-setRuntimeOwnership({
-  tools: Object.fromEntries(OWNERS),
-  hostPackageTools: {},
-  hostToolNames: ALL_TOOLS,
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-verify-protect-'));
+process.on('exit', () => {
+  try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* 清理失败不影响结论 */ }
 });
 
-const hit = fake.events.find((item) => item.event === 'system-prompt/assemble');
-check('0.1 apply 之后能取到 system-prompt/assemble 的 handler', Boolean(hit && typeof hit.handler === 'function'));
+/* ── 假数据：工具表（**不读真机**） ──────────────────────────────────── */
 
-if (hit && typeof hit.handler === 'function') {
-  /* ---------- 1 + 2. 保护名单里的每一个都还在；cold_tool 被收掉 ---------- */
+/**
+ * 假工具表：每一类都写清「它凭什么受保护 / 凭什么该被收」。
+ * 这些名字的判定来源全是**静态**规则（宿主原生名单、族前缀、宿主点名的始终常驻表、
+ * 静态包归属），与真机状态无关。
+ */
+const FAKE_TOOLS = [
+  // ① 宿主原生保护工具（PROTECT_HOST_TOOLS）
+  'edit', 'write', 'todo_write', 'ask_user_question', 'skill',
+  // ② 宿主原生工具族前缀（PROTECT_HOST_PREFIXES：ops_）
+  'ops_bash', 'ops_grep',
+  // ③ 宿主点名「始终常驻」的内置工具（HOST_BUILTIN_TOOLS.alwaysResident）
+  'subagent', 'subagent_fork', 'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
+  'send_message', 'wait_agent', 'list_agents',
+  // ④ 按包展开的保护集（归属来自 lib/packages.js 的静态表：dsh-goal-contract）
+  'create_goal', 'get_goal', 'update_goal',
+  // ⑤ 我们自己的元工具（结构上永不收：收了就再也找不回被收的工具）
+  //    ★ status 工具已整条删掉（task-113）⇒ 这里只剩 list / invoke 两个。
+  //      「元工具永不被收」这条断言**没有**被删掉 —— 由下面 OWN_META_TOOLS
+  //      里**还存在的**那两个继续守（见 P3 / P7 两条）。
+  'dynamic_tools_list', 'dynamic_tools_invoke',
+  // ⑥ 该被收的低频工具（**控制组**：deny 名单里必须真的有它们）
+  'zz_fake_cold_a', 'zz_fake_cold_b',
+];
 
-  const COLD = 'cold_tool';
-  const assembly = {
-    tools: [
-      ...PROTECTED.map((name) => ({ name, description: `保护工具 ${name}`, parameters: { type: 'object', properties: {} } })),
-      { name: COLD, description: '从没被调用过的冷工具', parameters: { type: 'object', properties: {} } },
-    ],
+/** 保护集合：按 lib/policy.js 的唯一判定实现算出来（不手抄名单）。 */
+const PROTECTED_BY_POLICY = FAKE_TOOLS.filter((name) => isProtectedToolName(name));
+
+/**
+ * 我们自己的元工具（lib/index.js 的 OWN_TOOL_NAMES：结构上永不收）。
+ * ★ 与 lib/index.js 的 OWN_TOOL_NAMES **一一对应**：那边删掉了 status 工具
+ *   （task-113），这边同步删掉 ⇒ 这条「元工具永不被收」的断言守的是
+ *   **还存在的**那两个（list / invoke），不是「没人守了」。
+ */
+const OWN_META_TOOLS = ['dynamic_tools_list', 'dynamic_tools_invoke'];
+
+/** 「永不该被收」的全集 = 保护集合 ∪ 我们的元工具。 */
+const NEVER_HIDDEN = [...new Set([...PROTECTED_BY_POLICY, ...OWN_META_TOOLS])];
+
+/** 控制组：约定的低频工具**必须**出现在 deny 名单里（否则下面的断言全是空转）。 */
+const MUST_DENY = ['zz_fake_cold_a', 'zz_fake_cold_b'];
+
+/** 关键保护工具：逐个点名，缺一个就红（防止保护名单被悄悄改窄）。 */
+const KEY_PROTECTED = [
+  'edit', 'write', 'todo_write', 'ask_user_question', 'skill',
+  'ops_bash', 'subagent', 'team_task_create', 'send_message', 'wait_agent', 'list_agents',
+];
+
+/** 保护名单不许写宽：这些低频工具**不许**被判为受保护（否则插件会保护一堆没用的东西）。 */
+const MUST_NOT_PROTECTED = [
+  'cua_driver_native__click', 'context_lens_code', 'mnemon_recall', 'zz_fake_cold_a',
+];
+
+/* ── 假数据：配置 / 统计 / 作用域 ctx / 代理 ─────────────────────────── */
+
+const BASE_CONFIG = {
+  enabled: true,
+  narrow: true,
+  autoPolicy: true,
+  minCalls: 20,
+  minSessionRatio: 0.02,
+  resident: [],
+  dynamic: [],
+  // 常驻包（**用户显式勾选的包**）：保护工具所在的包全勾上 ——
+  //   2026-12-04 task-105 之后「可见」只由勾选决定（保护名单不再是一道独立的关），
+  //   ⇒ 保护工具也要**被勾选**才常驻。夹具必须显式存一份勾选，
+  //   否则这条自检测的是「没存过配置 ⇒ 默认全开」那条分支。
+  residentPackages: [
+    '@deepseek-ai/dsh-tool-fs',       // edit / write
+    '@deepseek-ai/dsh-tool-todo',      // todo_write
+    '@deepseek-ai/dsh-tool-ask-user',  // ask_user_question
+    'dsh-host',                       // skill
+    'dsh-ops',                        // ops_bash / ops_grep
+    'dsh-goal-contract',              // create_goal / get_goal / update_goal
+    'dsh-native-team-shell',          // subagent / team_task_* / send_message / wait_agent / list_agents
+  ],
+  residentTools: [],
+  packageOverrides: {},
+  mainAgentReadOnly: true,
+  mainAgentHidden: ['edit', 'write'],
+  // 数据目录指到临时目录 ⇒ 本地退路配置也读不到真机的
+  dataDir: tempDir,
+};
+
+const FAKE_LEARNED = {
+  generatedAt: '2026-01-01T00:00:00.000Z',
+  windowDays: 7,
+  totalSessions: 100,
+  tools: {},
+};
+
+/** 造一个假的会话作用域 ctx：宿主给的就是这个形状（tools.view(agent).restrictableNames）。 */
+function makeScopeCtx(names = FAKE_TOOLS) {
+  return { tools: { view: () => ({ restrictableNames: names }) } };
+}
+
+/** 造一份假 runtime（形状照 lib/index.js 里的 runtime，只填判定要用的那几个字段）。 */
+function makeRuntime({ config = {}, learned = FAKE_LEARNED } = {}) {
+  const warnings = [];
+  const runtime = {
+    config: normalizeConfig({ ...BASE_CONFIG, ...config }, null),
+    learned: learned === null ? null : normalizeLearned(learned),
+    diagnose: {},
+    log: {
+      warn: (message) => warnings.push(String(message)),
+      info: () => {},
+      error: () => {},
+    },
   };
-
-  let result = null;
-  let threw = false;
-  try {
-    result = await hit.handler(assembly, { scope: {} });
-  } catch (error) {
-    threw = true;
-    console.log(`       抛错内容：${String(error)}`);
-  }
-  check('1.1 assemble handler 没抛错', !threw);
-
-  if (!threw && result) {
-    const names = Array.isArray(result.tools) ? result.tools.map((t) => t?.name) : [];
-    const lost = PROTECTED.filter((name) => !names.includes(name));
-    check(
-      `1.2 保护集合里的 ${PROTECTED.length} 个工具一个都没被收掉`,
-      lost.length === 0,
-      lost.length > 0 ? `被收掉了：${lost.join(', ')}` : '',
-    );
-    check(
-      `1.3 从没被调用过的 ${COLD} 被收掉了`,
-      !names.includes(COLD),
-      `返回的工具名里还有 ${COLD}：返回 ${names.length} 个工具`,
-    );
-    console.log(`  [信息] 输入 ${assembly.tools.length} 个工具，返回 ${names.length} 个（收掉 ${assembly.tools.length - names.length} 个）`);
-  }
+  return { runtime, warnings };
 }
 
-/* ---------- 3. 保护名单至少含这些关键名字 ---------- */
+/* ── 固定归属夹具（模拟「插件启动时装好了归属」那一刻） ────────────────── */
 
-{
-  const required = [
-    'ops_bash',
-    'write',
-    'edit',
-    'subagent',
-    'team_task_create',
-    'ask_user_question',
-    'dynamic_tools_list',
-    'dynamic_tools_status',
-    'codekg_workflow',
-    'continuum_restart',
-  ];
-  const missing = required.filter((name) => !PROTECTED.includes(name));
-  check(
-    `3.1 保护名单至少含这 ${required.length} 个关键工具（${required.join(', ')}）`,
-    missing.length === 0,
-    `缺：${missing.join(', ')}`,
-  );
-}
+/**
+ * 一份**确定**的工具归属表（固定夹具）。
+ *
+ * ★ 为什么必须写死，**不许读真机的 tool-ownership.json**：
+ *   读真机 ⇒ 自检结果随「本机装了什么」变 ⇒ 自检变成「测本机」而不是「测机制」，
+ *   本机一升级就红。自检要稳定，就必须自带数据。
+ *
+ * ★ 归属是从**模块级槽位**读的（lib/packages.js 的 resolveOwner → runtimeOwnership）：
+ *   槽位空 ⇒ 工具算不出归属 ⇒ 被当「独立工具」⇒ 独立工具那一类在「存过配置」档是空的
+ *   ⇒ 被收 ⇒ 保护工具被误伤（真机上真发生过：edit/write 一起不见）。
+ *   ⇒ 自检必须**显式装**这份夹具，否则它验的是「自检进程里啥都没有」的假象。
+ */
+const FIXED_OWNERSHIP = {
+  tools: {
+    edit: '@deepseek-ai/dsh-tool-fs',
+    write: '@deepseek-ai/dsh-tool-fs',
+    todo_write: '@deepseek-ai/dsh-tool-todo',
+    ask_user_question: '@deepseek-ai/dsh-tool-ask-user',
+    skill: 'dsh-host',
+    ops_bash: 'dsh-ops',
+    ops_grep: 'dsh-ops',
+    subagent: 'dsh-native-team-shell',
+    subagent_fork: 'dsh-native-team-shell',
+    team_task_create: 'dsh-native-team-shell',
+    team_task_get: 'dsh-native-team-shell',
+    team_task_list: 'dsh-native-team-shell',
+    team_task_update: 'dsh-native-team-shell',
+    send_message: 'dsh-native-team-shell',
+    wait_agent: 'dsh-native-team-shell',
+    list_agents: 'dsh-native-team-shell',
+    create_goal: 'dsh-goal-contract',
+    get_goal: 'dsh-goal-contract',
+    update_goal: 'dsh-goal-contract',
+  },
+  hostPackageTools: {},
+  hostToolNames: [],
+};
 
-/* ---------- 4. 保护名单不许写宽：这三个低频工具必须不在名单里 ---------- */
+// ★ 装夹具（**这一行是本自检唯一的归属来源**）：固定归属装进模块级槽位。
+setRuntimeOwnership(FIXED_OWNERSHIP);
 
-{
-  const mustNotProtect = ['cua_driver_native__click', 'context_lens_code', 'mnemon_recall'];
-  const wronglyProtected = mustNotProtect.filter((name) => PROTECTED.includes(name));
-  check(
-    `4.1 这 ${mustNotProtect.length} 个低频工具不在保护名单里（${mustNotProtect.join(', ')}）`,
-    wronglyProtected.length === 0,
-    `被错误写进保护名单：${wronglyProtected.join(', ')}`,
-  );
-}
+/** 假代理：子代理（委派深度 1）—— 「主代理偏只读」那条语义对它不生效。 */
+const FAKE_SUBAGENT = {
+  id: 'fake-subagent',
+  session: { header: { delegationDepth: 1, origin: 'subagent' } },
+};
 
-console.log(`  [信息] 展开后的保护集合共 ${PROTECTED.length} 个工具（按 ${PROTECT_TOOLS.length} 条宿主原生 + 按包展开）`);
+/** 假代理：主代理（委派深度 0）—— 「主代理偏只读」对它生效（另一种语义，见断言 P8）。 */
+const FAKE_MAINAGENT = {
+  id: 'fake-mainagent',
+  session: { header: { delegationDepth: 0 } },
+};
 
-/* ---------- 5. 日志里不许藏着异常（2026-12-02 task-83） ---------- */
+/* ── 断言 ────────────────────────────────────────────────────────────── */
 
-// ★ 为什么要有这条（真机事故）：
-//   task-82 交付后，本脚本的「cold_tool 没被收掉」红了 ——
-//   但**真正的原因**是代码里一个标识符拼错（ReferenceError），
-//   那个异常被插件的 fail-open catch 收进了 logger.warn，
-//   而**全脚本对 logs 一条断言都没有** ⇒ 人看到那条红只会去查策略，
-//   想不到是「某个变量名写错了」。
-//   ⇒ 这条断言把「被 catch 掉的异常」从日志里**拎出来当失败**。
-//
-// ★ 判据：日志里出现「看起来是程序错误」的字样就算失败。
-//   正常的降级告警（「定位不到 profile/node_modules」之类）不算 ——
-//   那些消息里说的是「环境缺东西」，不是「代码崩了」。
-const ERROR_SIGNATURE = /ReferenceError|TypeError|SyntaxError|RangeError|is not defined|is not a function|Cannot read|undefined is not|堆栈|at Object\.|at Module\.|at file:\/|\.js:\d+:\d+/;
-const errorLogs = fake.logs.filter(([, message]) => ERROR_SIGNATURE.test(message));
+console.log('verify-protect：保护名单工具一个都不许被收掉（在真正生效的收窄路径上验）');
+console.log('');
+
+// P1 · 自检不读真机数据：归属缓存必须是空的。
 check(
-  `日志里没有藏着程序错误（ReferenceError / TypeError 之类被 catch 掉的异常）—— ${fake.logs.length} 条日志全查`,
-  errorLogs.length === 0,
-  '没有一条日志含程序错误',
-  errorLogs.length
-    ? `${errorLogs.length} 条：` + errorLogs.map(([, m]) => m.slice(0, 120)).join(' ｜ ')
-    : `（日志共 ${fake.logs.length} 条：` + fake.logs.map(([l, m]) => l + ':' + m.slice(0, 60)).join(' ｜ ') + '）',
+  '归属缓存在自检进程里是空的（判定只可能用静态表 ⇒ 结果与真机无关）',
+  ownerCacheCount() === 0,
+  `ownerCacheCount()=${ownerCacheCount()}（不为 0 说明自检读到了真机归属，自检会不稳定）`,
 );
-if (errorLogs.length) {
-  console.log('  [提醒] 上面那条红只是**现象**（收窄没生效）；真正的原因在这些日志里。');
-}
+
+const { runtime, warnings } = makeRuntime();
+const scopeCtx = makeScopeCtx();
+const computed = computeDenyList(runtime, scopeCtx, FAKE_SUBAGENT);
+const deny = Array.isArray(computed.deny) ? computed.deny : [];
+
+// P2 · 保护集合不是空的（保护名单确实被判成了保护 —— 否则下面的断言是空转）。
+check(
+  `保护集合算出来非空（${PROTECTED_BY_POLICY.length} 个：${PROTECTED_BY_POLICY.join('、')}）`,
+  PROTECTED_BY_POLICY.length > 0,
+  '保护集合是空的 ⇒ 后面的断言什么也证明不了',
+);
+
+// P3 · ★★ 核心断言：保护集合 ∩ deny 名单 = ∅（逐个名字比对，漏了谁就点名谁）。
+const leaked = NEVER_HIDDEN.filter((name) => deny.includes(name));
+check(
+  `★★ 保护名单与元工具在 deny 名单里一个都不出现（逐个比对 ${NEVER_HIDDEN.length} 个）`,
+  leaked.length === 0,
+  leaked.length ? `被收进 deny 名单的有：${leaked.join('、')}` : '',
+);
+
+// P4 · 【控制组】约定的低频工具**必须**出现在 deny 名单里。
+//   ★ 这条是「P3 不是空转」的证据：deny 名单为空的话，P3 会假绿。
+//   ★ 也让「往保护名单里塞一个本该被收的工具名」这种改动必然让本脚本变红。
+const notDenied = MUST_DENY.filter((name) => !deny.includes(name));
+check(
+  `【控制组】该收的低频工具确实出现在 deny 名单里（${MUST_DENY.join('、')}）`,
+  notDenied.length === 0,
+  notDenied.length ? `没有出现在 deny 名单里：${notDenied.join('、')}（deny 名单可能压根没算出来）` : '',
+);
+
+// P5 · 关键保护工具逐个点名必须受保护（防止保护名单被悄悄改窄）。
+const lostProtection = KEY_PROTECTED.filter((name) => !isProtectedToolName(name));
+check(
+  `关键保护工具逐个点名都受保护（${KEY_PROTECTED.join('、')}）`,
+  lostProtection.length === 0,
+  lostProtection.length ? `已经不受保护了：${lostProtection.join('、')}` : '',
+);
+
+// P6 · 保护名单不许写宽（低频工具不许被保护）。
+const tooWide = MUST_NOT_PROTECTED.filter((name) => isProtectedToolName(name));
+check(
+  `保护名单不许写宽（${MUST_NOT_PROTECTED.join('、')} 都不许受保护）`,
+  tooWide.length === 0,
+  tooWide.length ? `被当成保护工具了：${tooWide.join('、')}` : '',
+);
+
+// P7 · 我们的元工具不许被收（收了就再也找不回被收的工具 ⇒ 插件把自己锁死）。
+const metaDenied = OWN_META_TOOLS.filter((name) => deny.includes(name));
+check(
+  '我们自己的元工具（dynamic_tools_*）不在 deny 名单里',
+  metaDenied.length === 0,
+  metaDenied.length ? `被收了：${metaDenied.join('、')}` : '',
+);
+
+// P8 · 「主代理偏只读」是**另一种**语义：主代理作用域下 edit/write 是被**专门**收起的
+//   （用户要的就是主代理少动手），但**其它**保护工具一个都不许被误伤。
+const mainComputed = computeDenyList(runtime, scopeCtx, FAKE_MAINAGENT);
+const mainDeny = Array.isArray(mainComputed.deny) ? mainComputed.deny : [];
+const mainLeaked = NEVER_HIDDEN
+  .filter((name) => name !== 'edit' && name !== 'write')
+  .filter((name) => mainDeny.includes(name));
+check(
+  '主代理作用域下，除 edit/write 外的保护工具一个都没被误伤',
+  mainLeaked.length === 0,
+  mainLeaked.length ? `被误伤了：${mainLeaked.join('、')}` : '',
+);
+check(
+  '主代理偏只读是另一种语义：edit/write 在主代理作用域下被专门收起（不是保护名单失效）',
+  mainDeny.includes('edit') && mainDeny.includes('write'),
+  `主代理 deny=${JSON.stringify(mainDeny)}`,
+);
+
+// ── 读数（给人看） ────────────────────────────────────────────────────
+console.log('');
+console.log(`读数：假工具表 ${FAKE_TOOLS.length} 个 · deny 名单 ${deny.length} 个 · 保护集合 ${PROTECTED_BY_POLICY.length} 个`);
+console.log(`  deny = ${JSON.stringify(deny)}`);
+console.log(`  保护集合 = ${JSON.stringify(PROTECTED_BY_POLICY)}`);
+console.log(`  主代理作用域 deny = ${JSON.stringify(mainDeny)}`);
+console.log(`  展开警告 ${warnings.length} 条（假工具表里没有那些包的工具，属预期）`);
 
 finish('verify-protect');

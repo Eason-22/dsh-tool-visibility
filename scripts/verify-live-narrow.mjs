@@ -284,8 +284,8 @@ if (!toolNames) {
         : `少了不该少的 ${missing.length} 个：${missing.slice(0, 6).join('、')}`);
   }
 
-  check(toolNames.includes('dynamic_tools_status') && toolNames.includes('dynamic_tools_invoke'),
-    '本插件的元工具仍在表里（不会把自己锁死）');
+  check(toolNames.includes('dynamic_tools_list') && toolNames.includes('dynamic_tools_invoke'),
+    '本插件的两个元工具仍在表里（不会把自己锁死）');
 }
 say();
 

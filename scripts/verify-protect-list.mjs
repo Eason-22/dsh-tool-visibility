@@ -35,6 +35,7 @@ import {
   PROTECT_HOST_PREFIXES,
   expandProtectPackages,
   loadProtectedTools,
+  protectedToolsFrom,
 } from '../lib/policy.js';
 import { MAIN_AGENT_HIDDEN } from '../lib/packages.js';
 
@@ -56,7 +57,69 @@ say(`  PROTECT_HOST_TOOLS = ${PROTECT_HOST_TOOLS.length} 个（宿主原生，�
 say(`  PROTECT_HOST_PREFIXES = ${PROTECT_HOST_PREFIXES.length} 个（宿主原生挂载的工具族）：${PROTECT_HOST_PREFIXES.join('、')}`);
 say();
 
-const world = await loadProtectedTools();
+/**
+ * 一份**确定**的工具归属表（固定夹具）。
+ *
+ * ★ 为什么必须写死，**不许读真机的 tool-ownership.json**：
+ *   读真机 ⇒ 自检结果随「本机装了什么」变 ⇒ 自检变成「测本机」而不是「测机制」。
+ * ★ 本脚本的归属有两个来源：
+ *   ① 磁盘扫描出来的（loadProtectedTools）—— 大头；
+ *   ② **本插件自己的两个元工具**（dynamic_tools_list / dynamic_tools_invoke）
+ *      —— 磁盘扫描器**看不见**它们（它们由工厂函数造出来，
+ *      源码里不是 register({ name: 'xxx' }) 的字面形态），
+ *      ⇒ 不补上，本插件自己这个保护包就会「展开出 0 个工具」⇒ 自检误报。
+ *      这两个名字是**本插件自己的常量**，不是真机状态 ⇒ 写死不算「用真机数据当夹具」。
+ *      ★ status 工具已整条删掉（task-113）⇒ 这里从三个缩成两个；
+ *        「本插件自己的包能展开出工具」这条断言由**还存在的**这两个继续守。
+ */
+const FIXED_OWNERSHIP = {
+  tools: {
+    edit: '@deepseek-ai/dsh-tool-fs',
+    write: '@deepseek-ai/dsh-tool-fs',
+    todo_write: '@deepseek-ai/dsh-tool-todo',
+    ask_user_question: '@deepseek-ai/dsh-tool-ask-user',
+    skill: 'dsh-host',
+    ops_bash: 'dsh-ops',
+    ops_grep: 'dsh-ops',
+    subagent: 'dsh-native-team-shell',
+    subagent_fork: 'dsh-native-team-shell',
+    team_task_create: 'dsh-native-team-shell',
+    team_task_get: 'dsh-native-team-shell',
+    team_task_list: 'dsh-native-team-shell',
+    team_task_update: 'dsh-native-team-shell',
+    send_message: 'dsh-native-team-shell',
+    wait_agent: 'dsh-native-team-shell',
+    list_agents: 'dsh-native-team-shell',
+    create_goal: 'dsh-goal-contract',
+    get_goal: 'dsh-goal-contract',
+    update_goal: 'dsh-goal-contract',
+    dynamic_tools_list: 'dsh-dynamic-tools',
+    dynamic_tools_invoke: 'dsh-dynamic-tools',
+  },
+  hostPackageTools: {},
+  hostToolNames: [],
+};
+
+/**
+ * 把固定归属夹具并进「磁盘扫出来的归属」，再按同一份算法重算保护集合。
+ * ★ 合并规则：磁盘扫出来的**优先**（它是真机事实），夹具只补磁盘没认出来的。
+ */
+function applyFixedOwnership(world) {
+  if (!world || world.error) return world;
+  const owners = new Map(world.owners ?? []);
+  for (const [name, pkg] of Object.entries(FIXED_OWNERSHIP.tools)) {
+    if (!owners.has(name)) owners.set(name, pkg);
+  }
+  const toolNames = new Set([
+    ...(world.toolNames ?? []),
+    ...Object.keys(FIXED_OWNERSHIP.tools),
+  ]);
+  const expanded = protectedToolsFrom({ owners, toolNames, knownPackages: world.knownPackages });
+  return { ...world, ...expanded, toolNames, owners };
+}
+
+// ★ 装夹具（**这一行是本自检唯一的归属来源**）：磁盘归属 + 固定夹具合并后重算。
+const world = applyFixedOwnership(await loadProtectedTools());
 if (world.error) {
   check(false, '取到当前真实工具表', world.error);
   say();
