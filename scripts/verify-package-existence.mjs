@@ -115,13 +115,16 @@ if (!fs.existsSync(USAGE_PATH)) {
   console.log(`  平衡：包内 ${b.inPackageTools} + 异常 ${b.anomalyTools} + 独立 ${b.standaloneTools} = ${b.sum} ｜ 全量 ${b.totalTools}`);
   check('平衡成立：包内 + 异常 + 独立 === 全量', b.sum === b.totalTools && b.ok === true,
     `sum === total（${b.totalTools}）`, `sum=${b.sum} total=${b.totalTools} ok=${b.ok}`);
-  const unmappedNames = (ownership.unmapped || []).map((u) => u.tool);
+  // ★ 2026-12-04（task-18）：**unmapped（未归属清单）整套机制删掉了** ——
+  //   算不出归属的工具是**独立工具**，不是「异常」，不需要清单背书。
+  //   判据改成「**不许凭空认领**」：异常栏里列出的工具，
+  //   要么 resolveOwner 真算得出归属，要么快照的 tools 里压根没认领它。
   // ★ 2026-12-02（task-70）：归属链改完以后，这一段的判据跟着事实变：
   //   - 宿主自带包（app.asar 里的 @deepseek-ai/dsh-tool-*）现在有**真包名**了；
   //     它们不在宿主清单里 ⇒ 页面把这类工具列进「归属异常」栏
   //     （那栏装的是「有归属、但那个包不在清单里」，**不是**「认错了包」）。
   //   - dsh-ops 的工具名是**运行时拼出来的**，静态认不出 ⇒ 按「认不出」处理，
-  //     逐个进 unmapped 清单（**不猜**），所以 dsh-ops 不再补包行。
+  //     当**独立工具**（**不猜**归属），所以 dsh-ops 不再补包行。
   const anomalyIds = rows.anomalies.map((r) => r.id);
   // ★ 2026-12-02（task-73）：判据要问**真正的归属函数**（resolveOwner）——
   //   归属现在可能来自「运行时记账」「磁盘缓存」「扫源码」「宿主自带包」「宿主牌子」五处，
@@ -129,8 +132,8 @@ if (!fs.existsSync(USAGE_PATH)) {
   const anomalyResolved = anomalyIds.map((id) => resolveOwner(id, undefined, ownership));
   const anomalyOk = anomalyIds.every((id, i) => {
     if (anomalyResolved[i].owner) return true;              // 有真归属
-    // 认不出归属的（owner 为空）必须**在 unmapped 清单里** ⇒ 显式报错，不是静默。
-    return unmappedNames.includes(id);
+    // 认不出归属的（owner 为空）⇒ 快照**不能**把它认给某个包（那才是凭空认领）。
+    return !(ownership.tools || {})[id];
   });
   // ★ 2026-12-02（task-83）：**空栏不算失败**。
   //   原判据写成 `anomalyIds.length > 0 && anomalyOk` —— 那一项要求「异常栏必须非空」，
@@ -141,8 +144,8 @@ if (!fs.existsSync(USAGE_PATH)) {
   //   改口径：判据只管「**列出来的**每一项都要有背书」；栏空 ⇒ 无事可判 ⇒ 记成信息，不红。
   check('归属异常栏里每个工具都有归属结果背书（记账 / 缓存 / 扫源码 / 宿主自带包 / 宿主牌子），没有凭空认领',
     anomalyOk,
-    '每个异常项都能算出归属，或如实进了 unmapped 清单',
-    '异常=' + (anomalyIds.join('、') || '（本机当前没有异常项）') + ' ｜ 层=' + anomalyResolved.map((o) => o.layer).join(','));
+    '每个异常项都能算出归属，或快照压根没认领它（没有凭空认领）',
+    '异常=' + (anomalyIds.join('、') || '（本机当前没有异常项）') + ' ｜ owner=' + anomalyResolved.map((o) => o.owner || '（独立工具）').join(','));
   if (anomalyIds.length === 0) {
     console.log('  [信息] 归属异常栏为空 —— 本机当前没有「有归属但包不在清单里」的工具，无事可判。');
   }
@@ -171,7 +174,6 @@ if (!fs.existsSync(USAGE_PATH)) {
   //   ★ 判据没放宽：仍然要求「凡是快照知道的，都必须有归属结果」；只是不再要求
   //     「快照必须知道」——那不是归属机制能管的事。
   const snapshotKnows = (t) => Object.prototype.hasOwnProperty.call(ownership.tools || {}, t)
-    || unmappedNames.includes(t)
     || (ownership.hostToolNames || []).includes(t)
     || Object.prototype.hasOwnProperty.call(ownership.hostPackageTools || {}, t);
   const opsKnown = opsTools.filter(snapshotKnows);
@@ -183,18 +185,18 @@ if (!fs.existsSync(USAGE_PATH)) {
   //   现在的判据：
   //     · 归属是 dsh-ops        ⇒ 真归属，✔
   //     · 归属是 dsh-host       ⇒ 宿主牌子（dsh-ops 是 host facet，工具挂给宿主 ⇒ 没有包归属），✔
-  //     · 没有归属              ⇒ 必须如实进了 unmapped 清单，✔
+  //     · 没有归属              ⇒ 它是**独立工具**（算不出归属不是异常），✔
   //     · 归属到**别的包**       ⇒ ★ 凭空认领 ⇒ 红
   const OPS_OK_OWNERS = new Set(['dsh-ops', 'dsh-host']);
   const opsBad = opsKnown.filter((t) => {
     const o = opsResolved[opsTools.indexOf(t)];
     if (o.owner) return !OPS_OK_OWNERS.has(o.owner);
-    return !unmappedNames.includes(t);
+    return false;   // ★ 没有归属 ⇒ 独立工具（task-18：unmapped 清单已删，不是异常）
   });
-  check('dsh-ops 的 ops_* 工具都有归属结果（记账 / 缓存 / 扫源码），或如实进 unmapped —— 不许凭空认领',
+  check('dsh-ops 的 ops_* 工具都有归属结果（记账 / 缓存 / 扫源码），或算不出归属（独立工具）—— 不许凭空认领',
     opsBad.length === 0,
-    '每个「快照知道的」ops_* 的 owner 都是 dsh-ops，或在 unmapped 清单里',
-    '快照知道 ' + opsKnown.length + ' 个 → ' + (opsKnown.map((t) => t + '→' + (opsResolved[opsTools.indexOf(t)].owner || 'unmapped') + '(' + opsResolved[opsTools.indexOf(t)].layer + ')').join('、') || '（无）')
+    '每个「快照知道的」ops_* 的 owner 都是 dsh-ops / dsh-host，或压根没有归属（独立工具）',
+    '快照知道 ' + opsKnown.length + ' 个 → ' + (opsKnown.map((t) => t + '→' + (opsResolved[opsTools.indexOf(t)].owner || '（独立工具）')).join('、') || '（无）')
       + ' ｜ 快照不知道 ' + opsUnknown.length + ' 个（本次扫描没提到，无从判起）'
       + (opsBad.length ? ' ｜ 凭空认领的=' + opsBad.join('、') : ''));
   if (opsUnknown.length) {

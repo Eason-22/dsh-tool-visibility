@@ -94,7 +94,7 @@ node scripts/audit-tools.mjs --dry-run       # 只看表，不写文件
 
 | 表 | 干什么 | 为什么错 |
 | --- | --- | --- |
-| ~~`PACKAGE_PREFIX_RULES` / `EXPLICIT_TOOL_PACKAGES` / `PACKAGE_ALIASES`~~ | **2026-12-02 已删**（task-69） | 都是**猜的**：前缀会猜错、显式表要人工同步、别名表掩盖了「本机跑的是哪个包」。归属链现在只剩「用户配置 → 扫源码 → 宿主自带包 → 宿主牌子」，算不出来的逐个列进 `tool-ownership.json` 的 `unmapped` 清单 |
+| ~~`PACKAGE_PREFIX_RULES` / `EXPLICIT_TOOL_PACKAGES` / `PACKAGE_ALIASES`~~ | **2026-12-02 已删**（task-69） | 都是**猜的**：前缀会猜错、显式表要人工同步、别名表掩盖了「本机跑的是哪个包」。归属链现在只剩「用户配置 → 运行时记账 → 磁盘缓存 → 扫源码 → 宿主自带包 → 宿主牌子」，**只留一个结论：owner（它属于哪个包）** —— 算不出来就是**独立工具**（不是异常），逐个列进设置页的独立工具组 |
 | `PACKAGE_INFO` | 包名 → 中文名 | 只影响显示，无伤；但也要跟着包增减维护 |
 
 **真正的害处不是表本身，是它的位置**：它排在「扫源码」后面当**兜底**。
@@ -104,8 +104,13 @@ node scripts/audit-tools.mjs --dry-run       # 只看表，不写文件
 **现在的原则（用户拍板，2026-12-02）：**
 
 1. **删掉上面三张判定用的表**（前缀 / 静态 / 别名），归属只认扫源码的结果；
-2. **扫不出来就报错，不许猜**：把「在宿主工具表里、但任何启用包都扫不到」的工具逐条列进未归属清单，写进 `runtime.json`、在设置页显式点名；
-3. 宁可显示「这个工具没找到归属」，也不显示一个猜出来的包名。
+2. **扫不出来就如实说扫不出来，不许猜**：算不出归属的工具按**独立工具**列进设置页（照常可勾选、照常可用），**不编一个包名**；
+3. 宁可显示「这个工具没找到归属（独立工具）」，也不显示一个猜出来的包名。
+
+> ★ 2026-12-04（task-18）：**「归属层（layer）」与「未归属清单（unmapped）」整套机制已删**。
+> 常驻判定也不再看包：改按**工具名前缀**（`codekg_` / `ops_` / …）勾选 ——
+> 勾一个前缀组 = 这一前缀的**全部**工具常驻；展开取消其中某几个 = 只去掉那一些。
+> 老配置里 `residentPackages` 写的**包名**在**读的时候**换算成前缀（不写回用户的 profile 文件）。
 
 ### 「宿主内置」是什么意思
 
@@ -171,7 +176,7 @@ dynamic_tools_invoke({ tool: "cua_driver_native__click", arguments: { x: 100, y:
 
 ## 自检
 
-`scripts/` 下现在有 **30 条**自检（29 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），一条命令跑完：
+`scripts/` 下现在有 **32 条**自检（31 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），一条命令跑完：
 
 ```bash
 node scripts/run-all-checks.mjs            # 跑全部，逐条报过/挂，末尾给总数
@@ -180,7 +185,7 @@ node scripts/run-all-checks.mjs --verbose  # 顺带把每条的输出也打出�
 
 任一脚本退出码非 0 即未通过。**规矩：`verify-host-link` 不通过时不许声称「改完生效了」**——那说明宿主跑的是另一份副本。
 
-要单跑某一条（下面 30 条是 `ls scripts/verify-*` 的真实清单，与仓库里实际存在的文件一一对应）：
+要单跑某一条（下面 32 条是 `ls scripts/verify-*` 的真实清单，与仓库里实际存在的文件一一对应）：
 
 ```bash
 node scripts/verify-artifact-freshness.mjs        # 产物 lib/client.js 里烘的包判定表过期了要能被发现

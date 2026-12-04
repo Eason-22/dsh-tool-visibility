@@ -18,6 +18,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+import { META_TOOLS } from '../lib/index.js';
 
 const QUIET = process.argv.includes('--quiet');
 const say = (line = '') => { if (!QUIET) console.log(line); };
@@ -128,19 +132,26 @@ async function snapshotSession(sessionFile) {
 function collectHeaders(text) {
   let latest = null;
   let baseline = null;
+  // ★ everSeen：这个会话里**曾经出现过**的工具名（所有请求头的并集）。
+  //   用途：判断「宿主工具表里本来就有没有它」——
+  //   宿主保留名 run_code 有时根本不出现在请求头里，那时不强求它必须留下。
+  const everSeen = new Set();
   for (const line of text.split('\n')) {
     if (!line.includes('"request/header"')) continue;
     try {
       const event = JSON.parse(line);
       const tools = event?.data?.header?.tools;
       if (!Array.isArray(tools) || tools.length === 0) continue;
+      // ★ 这一行是变异检验的靶子（见文件末尾的 --mutate）：
+      //   注释掉它 ⇒ 观测到的工具表变空 ⇒ 下面「结构上不可收的那几个」那条断言必须当场变红。
       const names = tools.map((tool) => tool.name);
+      for (const name of names) everSeen.add(name);
       latest = names;
       // 未收窄时的工具表通常有一两百个；用它当「原本存在哪些工具」的基准
       if (names.length > 150) baseline = names;
     } catch { /* 跳过坏行 */ }
   }
-  return { latest, baseline };
+  return { latest, baseline, everSeen: [...everSeen] };
 }
 
 /** 列出全部会话归档（按 mtime 从新到旧） */
@@ -254,18 +265,17 @@ if (!toolNames) {
   say(`  当前请求头工具数：${toolNames.length}${baselineNames ? `（收窄前同一会话是 ${baselineNames.length}）` : ''}`);
   check(toolNames.length < 150, '工具表已被收窄（远小于未收窄时的一百多个）', `${toolNames.length} 个`);
 
-  // 保护名单的正确判据：**原本存在的**保护工具，要分两个方向核对 ——
-  //   ① 属于「主代理隐藏」的（edit/write）→ 对主代理就该看不见（少掉是对的）；
-  //   ② 不属于隐藏的 → 一个都不能少。
-  // 不能拿 PROTECT_TOOLS 全集来比 —— 里面有些工具来自本机没启用的插件，本来就不在表里。
+  // ★ 方向一（不变）：主代理隐藏名单里的工具，对主代理就该看不见 ——
+  //   「隐藏」是**另一种语义**（只对主代理收起、子代理保留），与「勾选决定常驻」无关。
+  //   不能拿 PROTECT_TOOLS 全集来比 —— 里面有些工具来自本机没启用的插件，本来就不在表里。
   if (!baselineNames) {
-    check(true, '保护名单检查', '（归档里找不到未收窄的基准表，此项跳过）');
+    check(true, '主代理隐藏名单检查', '（归档里找不到未收窄的基准表，此项跳过）');
   } else {
     const protectSet = new Set(protectNames);
     const hiddenSet = new Set(hiddenNames);
     const existedBefore = baselineNames.filter((name) => protectSet.has(name));
 
-    // 方向一：主代理隐藏名单里的工具，对主代理就该看不见 —— 还在表里说明隐藏失效了
+    // 主代理隐藏名单里的工具，对主代理就该看不见 —— 还在表里说明隐藏失效了
     const shouldHide = existedBefore.filter((name) => hiddenSet.has(name));
     const stillVisible = shouldHide.filter((name) => toolNames.includes(name));
     check(stillVisible.length === 0,
@@ -273,19 +283,46 @@ if (!toolNames) {
       stillVisible.length === 0
         ? `${shouldHide.length} 个都不在（${shouldHide.join('、') || '名单为空'}）`
         : `这些该隐藏却还在：${stillVisible.join('、')}`);
-
-    // 方向二：保护名单里、但不属于主代理隐藏的，一个都不能少
-    const shouldStay = existedBefore.filter((name) => !hiddenSet.has(name));
-    const missing = shouldStay.filter((name) => !toolNames.includes(name));
-    check(missing.length === 0,
-      '不属主代理隐藏的保护工具，收窄后一个不少',
-      missing.length === 0
-        ? `${shouldStay.length} 个全在`
-        : `少了不该少的 ${missing.length} 个：${missing.slice(0, 6).join('、')}`);
   }
+}
 
-  check(toolNames.includes('dynamic_tools_list') && toolNames.includes('dynamic_tools_invoke'),
-    '本插件的两个元工具仍在表里（不会把自己锁死）');
+// ★★★ 方向二（2026-12-04 task-105，用户拍板的新口径）★★★
+//
+//   用户原话：「保护名单就是勾选名单，这两个是一个东西，所以只留第二道关卡就好了，
+//   **不勾的就不保护**」⇒「可见」只由三样东西组成：
+//     ① 勾选的包/工具（packageVisible）② 手动常驻名单（manualResident）
+//     ③ 本插件自己的元工具 + 宿主保留名 run_code（结构上不能收，见 isNeverHidden）
+//
+//   ★ 保护名单**不再是第二道关**：PROTECT_HOST_TOOLS 里那些宿主原生工具
+//     （edit / write / todo_write / ask_user_question / skill）**不勾就不保护** ——
+//     被收走是**正常**的，**不能拿来判红**（旧口径就是这么误判的：
+//     少了 skill、todo_write 就报「少了不该少的 2 个」）。
+//   必须一个不少的是「结构上不可收」的那几个：本插件元工具 + 宿主保留名 run_code。
+//     依据：lib/index.js 的 isNeverHidden()（OWN_TOOL_NAMES ∪ run_code）
+//           与 computeDenyList() 里的 protectNames = [...OWN_TOOL_NAMES, 'run_code']。
+//   ★ 期望集合从生产代码取（lib/index.js 导出的 META_TOOLS），不写死名字 ——
+//     生产改了元工具的名字，这条自检自动跟上。
+//   ★ 这一段**故意放在 if/else 外面**：工具表读不到时也照样判
+//     （读不到 ≠ 没问题；旧口径在这里会「跳过」，等于放过）。
+const structuralNames = [...META_TOOLS, 'run_code'];
+//   run_code 是「宿主保留的传输名」：宿主表里本来就没有它 ⇒ 不强求
+//   （不能要求宿主造一个不存在的工具）。判据：这个会话的请求头里**出现过**它。
+const everSeen = new Set(headers?.everSeen ?? []);
+const mustStay = structuralNames.filter((name) => (name === 'run_code' ? everSeen.has(name) : true));
+const observed = new Set(toolNames ?? []);
+const missingStructural = mustStay.filter((name) => !observed.has(name));
+check(missingStructural.length === 0,
+  '结构上不可收的那几个（本插件元工具 + 宿主保留名）收窄后一个不少',
+  missingStructural.length === 0
+    ? `${mustStay.length} 个全在：${mustStay.join('、')}`
+    : `少了 ${missingStructural.length} 个：${missingStructural.join('、')}`);
+
+//   保护名单里的宿主原生工具**被收走是正常的**（不勾就不保护）——
+//   这里只做记录，不判红（判红的是上面那条：结构上不可收的一个都不能少）。
+const collapsedHostTools = protectNames.filter((name) => !observed.has(name));
+if (collapsedHostTools.length) {
+  say(`  （信息）保护名单里的 ${collapsedHostTools.length} 个宿主原生工具没留在表里：`
+    + `${collapsedHostTools.join('、')} —— 新口径下这是**正常**的（不勾就不保护）`);
 }
 say();
 
@@ -294,4 +331,81 @@ check((diag.agentsInstalled ?? 0) >= 1, '至少给一个会话装上了收窄', 
 say();
 
 console.log(`结论：${fail === 0 ? '通过' : '不通过'}（过 ${pass} 条 / 不过 ${fail} 条）`);
-process.exit(fail === 0 ? 0 : 1);
+// ★ 变异自测模式（--mutate）：证明上面那些断言不是摆设。
+//   正常模式到这里收尾；--mutate 模式继续往下跑变异自测。
+if (!process.argv.includes('--mutate')) process.exit(fail === 0 ? 0 : 1);
+
+/* ═══════════════ 变异自测（--mutate）：证明上面那些断言不是摆设 ═══════════════ */
+
+/**
+ * 变异表：每一行 = 「把实现里的哪一行注释掉」+「自检应该因为哪条断言而变红」。
+ *
+ * ★ 注释文本**绝对不能出现被检查的标识符**（本仓踩过两次的坑）——
+ *   一律用「/* 变异：这一行已删 *\/」这种不含任何标识符的写法。
+ */
+const MUTATIONS = [
+  {
+    name: 'M1 观测工具表那一行（请求头 → 工具名）',
+    needle: '      const names = tools.map((tool) => tool.name);',
+    comment: '      /* 变异：这一行已删 */',
+    expect: '结构上不可收的那几个',
+  },
+];
+
+/**
+ * 变异自测：把实现**复制**一份到临时目录 → 在副本里注释掉一行 → 跑副本里的自检 →
+ * 断言它当场变红（退出码非 0 且输出里有那条不过的断言）。
+ *
+ * ★ 为什么在**副本**上做：仓库里的脚本与 lib/ 是别人已验收的代码，一个字节都不动；
+ *   在副本上做，跑完删掉临时目录，仓库文件从头到尾没被碰过。
+ *
+ * @returns {Promise<number>} 0 = 每一处变异都让自检变红；1 = 有变异没被抓到
+ */
+async function runMutationSelfTest() {
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-live-narrow-mut-'));
+  let bad = 0;
+  try {
+    fs.cpSync(path.join(repo, 'lib'), path.join(tmp, 'lib'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'scripts'), { recursive: true });
+    const scriptName = 'verify-live-narrow.mjs';
+    const target = path.join(tmp, 'scripts', scriptName);
+    fs.copyFileSync(path.join(repo, 'scripts', scriptName), target);
+    const orig = fs.readFileSync(target, 'utf8');
+    console.log('== 变异自测：在临时副本上注释掉被测的那些行，看自检会不会当场变红 ==');
+    console.log(`临时目录：${tmp}`);
+    for (const m of MUTATIONS) {
+      const idx = orig.indexOf(m.needle);
+      if (idx < 0) {
+        console.log(`  [FAIL] ${m.name} —— 没找到要注释掉的那一行（实现改了？自检该同步改）`);
+        bad += 1;
+        continue;
+      }
+      fs.writeFileSync(target, orig.slice(0, idx) + m.comment + orig.slice(idx + m.needle.length));
+      const run = spawnSync(process.execPath, [target], { encoding: 'utf8', cwd: repo });
+      const out = `${run.stdout ?? ''}${run.stderr ?? ''}`;
+      const red = run.status !== 0 && out.includes('[不过]') && out.includes(m.expect);
+      console.log(`  [${red ? '过' : '不过'}] ${m.name} —— 注释掉那一行后，自检退出码 ${run.status}`);
+      for (const line of out.split('\n').filter((l) => l.includes('[不过]'))) {
+        console.log(`      ${line.trim()}`);
+      }
+      if (!red) bad += 1;
+      fs.writeFileSync(target, orig);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log('');
+  if (bad === 0) {
+    console.log(`变异自测：${MUTATIONS.length} 处变异全部被自检抓住（每一处都当场变红）。`);
+    process.exit(0);
+  }
+  console.log(`变异自测：${bad}/${MUTATIONS.length} 处变异没被抓住 —— 断言漏了或太弱。`);
+  process.exit(1);
+}
+
+// 这个模式是「证明断言不是摆设」的旁证：把实现复制一份、注释掉一行、看自检会不会红。
+// 不带这个参数时走上面的正常自检（run-all-checks 跑的就是它）。
+if (process.argv.includes('--mutate')) {
+  await runMutationSelfTest();
+}
