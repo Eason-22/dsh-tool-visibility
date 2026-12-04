@@ -39,7 +39,7 @@ import path from 'node:path';
 
 import { computeDenyList } from '../lib/index.js';
 import { normalizeConfig, normalizeLearned, isProtectedToolName } from '../lib/policy.js';
-import { ownerCacheCount, setRuntimeOwnership } from '../lib/packages.js';
+import { ownerCacheCount, setRuntimeOwnership, NONE_SELECTED, HOST_BUILTIN_TOOLS } from '../lib/packages.js';
 
 /* ── 断言小工具：失败时必须点名是哪一条没过 ─────────────────────────── */
 
@@ -269,9 +269,14 @@ check(
 );
 
 // P3 · ★★ 核心断言：保护集合 ∩ deny 名单 = ∅（逐个名字比对，漏了谁就点名谁）。
+//   ★ 口径（2026-12-04 task-105，用户拍板）：可见性**只由勾选决定** ——
+//     保护名单**不再是第二道关卡**了，它的内容由「勾没勾」决定（勾了 ⇒ 常驻；不勾 ⇒ 收起）。
+//     ⇒ 这条断言成立的原因是「BASE_CONFIG 里的**勾选**把它们的包全勾上了」
+//     （见 BASE_CONFIG.residentPackages 的注释），**不是**「它们在保护名单里」。
+//     守「不勾的就不保护」那半的是 P9。
 const leaked = NEVER_HIDDEN.filter((name) => deny.includes(name));
 check(
-  `★★ 保护名单与元工具在 deny 名单里一个都不出现（逐个比对 ${NEVER_HIDDEN.length} 个）`,
+  `★★ 保护名单与元工具在 deny 名单里一个都不出现（逐个比对 ${NEVER_HIDDEN.length} 个：靠的是勾选，不是保护名单）`,
   leaked.length === 0,
   leaked.length ? `被收进 deny 名单的有：${leaked.join('、')}` : '',
 );
@@ -326,6 +331,34 @@ check(
   '主代理偏只读是另一种语义：edit/write 在主代理作用域下被专门收起（不是保护名单失效）',
   mainDeny.includes('edit') && mainDeny.includes('write'),
   `主代理 deny=${JSON.stringify(mainDeny)}`,
+);
+
+// P9 · ★★ 「不勾的就不保护」：保护名单**不再是第二道关卡**。
+//   ★ 口径（2026-12-04 task-105，用户拍板）：「保护名单就是勾选名单，这两个是一个东西，
+//     所以只留第二道关卡就好了，**不勾的就不保护**」⇒ 保护名单里的工具，
+//     勾了才常驻；**没勾的照样被收**。
+//   ★ 做法：把勾选换成「一个都不勾」（NONE_SELECTED 哨兵 = 明确表达「全不选」），
+//     于是除了**结构性常驻**的那些（宿主点名 alwaysResident 的内置工具 + 本插件元工具），
+//     保护名单里的工具**必须**出现在 deny 名单里。
+//   ★ 旧口径（保护名单是一道独立的关）下，它们一个都不会被收 ⇒ 这条断言当场变红。
+//   ⚠ 「必须被收」的那一批必须**非空** —— 否则这条断言会空转（成永远绿的死条款）。
+const STRUCTURAL_RESIDENT = new Set([
+  ...OWN_META_TOOLS,
+  ...Object.keys(HOST_BUILTIN_TOOLS).filter((name) => HOST_BUILTIN_TOOLS[name].alwaysResident),
+]);
+const uncheckedProtected = PROTECTED_BY_POLICY.filter((name) => !STRUCTURAL_RESIDENT.has(name));
+const noneChecked = makeRuntime({
+  config: { residentPackages: [NONE_SELECTED], residentTools: [NONE_SELECTED] },
+});
+const noneComputed = computeDenyList(noneChecked.runtime, scopeCtx, FAKE_SUBAGENT);
+const noneDeny = Array.isArray(noneComputed.deny) ? noneComputed.deny : [];
+const notDeniedWhenUnchecked = uncheckedProtected.filter((name) => !noneDeny.includes(name));
+check(
+  `保护名单里没被勾选的工具全部被收（${uncheckedProtected.length} 个：${uncheckedProtected.join('、')}）`,
+  uncheckedProtected.length > 0 && notDeniedWhenUnchecked.length === 0,
+  notDeniedWhenUnchecked.length
+    ? `没被收：${notDeniedWhenUnchecked.join('、')}（保护名单还在当第二道关卡）`
+    : (uncheckedProtected.length === 0 ? '待判定的工具一个都没有（这条断言会空转）' : ''),
 );
 
 // ── 读数（给人看） ────────────────────────────────────────────────────

@@ -102,8 +102,14 @@ const FAKE_TOOLS = [
   'zz_fake_resident_by_package',
   // ⑦ 显式常驻名单里的工具
   'zz_fake_resident_by_tool',
-  // ⑧ 统计上高频的工具
+  // ⑧ 统计上高频的**两个**工具：统计**完全一样**，**只有勾选不同** ——
+  //    这是「只有勾选决定常驻」的**配对对照**（守在 N4 / N4a 两条断言上）。
+  //      zz_fake_hot_by_stats     —— 被用户勾选 ⇒ 常驻
+  //      zz_fake_hot_not_selected —— **没被勾选** ⇒ 照样要收
+  //    ★ 光有「被勾选的那个」守不住口径（它两个条件都满足）——
+  //      除非把「没勾选的那个」也放进来，否则谁把统计接回可见性都没人发现。
   'zz_fake_hot_by_stats',
+  'zz_fake_hot_not_selected',
   // ⑨ 该被收的低频工具（**控制组**：deny 名单里必须真的有它们）
   'zz_fake_cold_a', 'zz_fake_cold_b',
 ];
@@ -155,6 +161,10 @@ const BASE_CONFIG = {
     'dsh-goal-contract',              // create_goal / get_goal / update_goal
     'dsh-native-team-shell',          // subagent / team_task_* / send_message / wait_agent / list_agents
   ],
+  // ★ 显式常驻名单（= 用户在设置页勾选的「独立工具」那一份）：
+  //   zz_fake_resident_by_tool —— 勾了 ⇒ 常驻
+  //   zz_fake_hot_by_stats     —— 勾了（**即使统计也热**）⇒ 常驻
+  //   zz_fake_hot_not_selected —— **没勾**（哪怕统计很热）⇒ 不常驻（见 N4a）
   residentTools: ['zz_fake_resident_by_tool', 'zz_fake_hot_by_stats'],
   packageOverrides: { zz_fake_resident_by_package: 'dsh-ops' },
   mainAgentReadOnly: true,
@@ -168,7 +178,11 @@ const FAKE_LEARNED = {
   windowDays: 7,
   totalSessions: 100,
   tools: {
+    // ★ 两个高频工具的统计**完全一样**（calls 500 / sessions 80，
+    //   远高于 minCalls 20 与 minSessionRatio 0.02）——
+    //   唯一的差别是「勾没勾」⇒ 可见性的差别只可能来自勾选，不可能来自统计。
     zz_fake_hot_by_stats: { calls: 500, sessions: 80 },
+    zz_fake_hot_not_selected: { calls: 500, sessions: 80 },
   },
 };
 
@@ -276,16 +290,55 @@ check(
   missingFromDeny.length ? `没被收：${missingFromDeny.join('、')}` : '',
 );
 
-// N4 · 统计上高频、**且被用户勾选**的工具不许被收。
-//   ★ 口径（2026-12-04 task-105）：可见性**只由勾选决定**，统计**完全不参与**
+// N4 · 被用户勾选的工具不许被收（它统计上热不热都一样：常驻靠的是**勾选**）。
+//   ★ 口径（2026-12-04 task-105，用户拍板）：可见性**只由勾选决定**，统计**完全不参与**
 //     （lib/index.js 的 computeDenyList 明确不再并入 decision.resident）。
-//     ⇒ 「统计上高频」本身不构成常驻理由 —— 夹具里它被勾选了（用户看到它高频就勾了），
-//     这里验的是「被勾选的高频工具不会被收掉」。
+//   ★ 这条守的是「**勾了**就常驻」；守「**没勾就不常驻**」的是 N4a，
+//     守「**统计怎么变都不影响可见性**」的是 N4b。
+//   ⚠ 光有这一条**守不住**口径：夹具里它既被勾选又统计高频 ⇒
+//     就算有人把统计偷偷接回可见性，这条照样绿（它两个条件都满足）。
 const hotDenied = ['zz_fake_hot_by_stats'].filter((name) => deny.includes(name));
 check(
-  '统计上高频、且被用户勾选的工具不在 deny 名单里',
+  '被用户勾选的工具不在 deny 名单里（常驻靠的是勾选，不是它统计上热不热）',
   hotDenied.length === 0,
   hotDenied.length ? `被收了：${hotDenied.join('、')}` : '',
+);
+
+// N4a · ★★ 统计上高频、**但没被勾选**的工具 ⇒ 必须被收。
+//   ★ 这是口径的**配对对照**：N4a 与 N4 的两个夹具**统计完全一样**
+//     （calls 500 / sessions 80，远高于 minCalls 20 与 minSessionRatio 0.02），
+//     唯一的差别是「勾没勾」⇒ 可见性的差别只可能来自勾选，**不可能来自统计**。
+//   ★ 旧口径（统计参与可见性）下，它会因为「高频」而常驻 ⇒ 这条断言当场变红。
+const hotNotSelected = ['zz_fake_hot_not_selected'].filter((name) => !deny.includes(name));
+check(
+  '统计上高频、但没被勾选的工具被收进 deny 名单（统计不参与可见性：不勾就不常驻）',
+  hotNotSelected.length === 0,
+  hotNotSelected.length ? `没被收（统计把它保住了？）：${hotNotSelected.join('、')}` : '',
+);
+
+// N4b · ★★ 同一份勾选 + 两份**完全相反**的统计 ⇒ deny 名单**逐名相同**。
+//   ★ 这是口径最直接的形式：把统计整个换掉，可见性不许动一个名字。
+//   ★ 两份统计取两个极端：全部工具都「极热」（若统计参与 ⇒ deny 应为空）
+//     与全部工具都「极冷」（若统计参与 ⇒ deny 应几乎全满）。两份必须一模一样。
+const uniformLearned = (calls, sessions) => ({
+  generatedAt: '2026-01-01T00:00:00.000Z',
+  windowDays: 7,
+  totalSessions: 100,
+  tools: Object.fromEntries(FAKE_TOOLS.map((name) => [name, { calls, sessions }])),
+});
+const denyWithLearned = (learned) => [...(computeDenyList(
+  makeRuntime({ learned }).runtime, scopeCtx, FAKE_SUBAGENT,
+).deny ?? [])].sort();
+const baseDenySorted = [...deny].sort();
+const allHotDeny = denyWithLearned(uniformLearned(9999, 99));
+const allColdDeny = denyWithLearned(uniformLearned(0, 0));
+const sameList = (a, b) => a.length === b.length && a.every((name, i) => name === b[i]);
+check(
+  '统计整个换成「每个工具都极热」或「每个工具都极冷」⇒ deny 名单逐名不变（统计完全不参与可见性）',
+  sameList(baseDenySorted, allHotDeny) && sameList(baseDenySorted, allColdDeny),
+  `基准 ${baseDenySorted.length} 个 ｜ 全热 ${allHotDeny.length} 个 ｜ 全冷 ${allColdDeny.length} 个`
+    + ` ｜ 全热与基准差=${allHotDeny.filter((n) => !baseDenySorted.includes(n)).join('、') || '无'}`
+    + ` ｜ 全冷与基准差=${allColdDeny.filter((n) => !baseDenySorted.includes(n)).join('、') || '无'}`,
 );
 
 // N5 · 常驻包的工具不许被收。
@@ -333,7 +386,7 @@ check(
 // N10 · fail-safe：**没存过勾选** ⇒ 一个都不许收（宁可少省 token，绝不误收）。
 //   ★ 口径（2026-12-04 task-109）：新默认是「没存过配置 ⇒ 全部常驻」。
 //     所以这条 fail-safe 的前提是「两个名单都是空的（= 没存过配置）」，
-//     而不是「有没有统计数据」—— 统计早已不参与可见性（见 N4 的口径说明）。
+//     而不是「有没有统计数据」—— 统计早已不参与可见性（见 N4a / N4b 的口径说明）。
 //     这里两条一起置空（勾选没存过 + 没有统计数据），验「最保守的那种情况」。
 const noSelection = makeRuntime({ config: { residentPackages: [], residentTools: [] }, learned: null });
 const noSelectionComputed = computeDenyList(noSelection.runtime, scopeCtx, FAKE_SUBAGENT);

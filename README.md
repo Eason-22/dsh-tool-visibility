@@ -45,7 +45,7 @@ plugin_manager install_bundle --target <本插件目录绝对路径>
 
 | 配置项 | 默认 | 作用 |
 | --- | --- | --- |
-| `enabled` | `true` | 总开关。`false` = 两条链都不挂，只留状态工具报「我停用了」 |
+| `enabled` | `true` | 总开关。`false` = 两条链都不挂，插件不再收窄任何工具（只留两个元工具） |
 | `narrow` | `true` | **最快回退手段**：改成 `false` = 全部常驻，不收起任何工具，不用卸载、不用重启 |
 | `autoPolicy` | `true` | 是否按统计数据自动推导名单 |
 | `minCalls` | `20` | 调用次数 ≥ 这个值的工具算常驻 |
@@ -71,7 +71,7 @@ node scripts/audit-tools.mjs --dry-run       # 只看表，不写文件
 
 它统计每个工具的：**调用次数**、**出现过它的会话数**、**定义占多少字符**，据此判定「常驻 / 按需」，并在表尾直接告诉你「这次能省多少 token」。
 
-产物落在 `<DSH_HOME>/storages/dsh-dynamic-tools/policy.json`，插件启动时读它。**建议每隔一两周重跑一次**——插件装新工具后统计会过期，状态工具会提示你。
+产物落在 `<DSH_HOME>/storages/dsh-dynamic-tools/policy.json`，插件启动时读它。**建议每隔一两周重跑一次**——插件装新工具后统计会过期，`runtime.json` 里的统计新鲜度会显示出来。
 
 > 为什么这里**不带** profile 子目录：宿主进程里没有可靠的 `DSH_PROFILE`，统计脚本和插件各拼一份 profile 目录就会互相读不到（本插件 v0.1.0 就踩过这个坑，表现为「统计跑完了但一个工具都没收」）。两边统一用同一个绝对路径，这类静默失配就不存在了。
 
@@ -128,9 +128,11 @@ node scripts/verify-tool-ownership.mjs   # 归属自检（缓存失效、控制�
 
 归属缓存落在 `<DSH_HOME>/storages/dsh-dynamic-tools/tool-ownership.json`。
 
-## 本插件注册哪些工具（三个元工具：list / invoke / status，都在保护名单里，永远不会被收起）
+## 本插件注册哪些工具（两个元工具：list / invoke，都在保护名单里，永远不会被收起）
 
-本插件注册**三个**元工具：`dynamic_tools_list`（找工具、看参数说明）、`dynamic_tools_invoke`（按名字直接调）、`dynamic_tools_status`（看状态）。
+本插件注册**两个**元工具：`dynamic_tools_list`（找工具、看参数说明）、`dynamic_tools_invoke`（按名字直接调）。
+
+> **2026-12-04 更正**：原来还有第三个「状态工具」，**已删除**。现在查状态改看磁盘上的读数文件，见下面「出问题时先看哪儿」。
 
 **没有搜索工具，也没有任何「取回工具」的动作**——被收起的工具一律用 `dynamic_tools_invoke` 直接代理执行，不需要先把它放回工具表。
 
@@ -156,29 +158,66 @@ dynamic_tools_invoke({ tool: "cua_driver_native__click", arguments: { x: 100, y:
 
 它**不是**插件自己执行工具，而是把调用交给宿主自己的管线（权限、守卫、审批一条都不少）。三种调用形状会自动兜底，但**只在「工具根本没跑成」时报错才换下一种**——工具自己报错（参数不对、权限拒绝）会立刻停下，**绝不会把同一个有副作用的工具跑两遍**。
 
-### `dynamic_tools_status`
-自报当前状态：开关、统计新鲜度、上一次收窄收掉几个、省了多少 token。**出问题时先看它。**
+### 出问题时先看哪儿
+
+状态工具已于 2026-12-04 删除，**状态改看磁盘上的读数文件**：
+
+| 文件 | 里面是什么 |
+| --- | --- |
+| `<DSH_HOME>/storages/dsh-dynamic-tools/runtime.json` | **运行读数的唯一权威**：开关、统计新鲜度、上一次收窄收掉几个、省了多少 token（都在 `diagnose` 段）。每轮收窄 / 代理调用后都会刷新 |
+| `<DSH_HOME>/storages/dsh-dynamic-tools/boot.json` | 启动快照。⚠ 它的 `diagnose` 计数全是 0（开机时还没跑过），**别拿它当运行读数** |
 
 > 收窄是**按会话一次性设定**的（新会话在创建时自动应用一次），不是每轮重算。所以：改了 `policy.json` 要重启或等新会话生效；本会话内想立刻放开某个工具，用 `dynamic_tools_invoke`，**不需要**把它放回工具表。
 
 ## 自检
 
+`scripts/` 下现在有 **29 条**自检（28 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），一条命令跑完：
+
 ```bash
-node scripts/verify-boot.mjs        # 包形状 / 导出 / 配置默认值
-node scripts/verify-policy.mjs      # 判定层：保护名单、无数据不议、显式名单
-node scripts/verify-narrow.mjs      # 收窄：按需工具真的消失、常驻工具一个不少
-node scripts/verify-protect.mjs     # 保护名单在真机上全可见
-node scripts/verify-host-link.mjs   # 宿主加载的是软链且哈希一致（改完生效的前提）
-node scripts/verify-live-narrow.mjs # 真机证据：用宿主自己的读数（runtime.json + 请求头）证明收窄真的生效
-node scripts/verify-package-names.mjs  # 每个插件包都有中文名（表里没有的靠 description 降级算）
+node scripts/run-all-checks.mjs            # 跑全部，逐条报过/挂，末尾给总数
+node scripts/run-all-checks.mjs --verbose  # 顺带把每条的输出也打出来
 ```
 
 任一脚本退出码非 0 即未通过。**规矩：`verify-host-link` 不通过时不许声称「改完生效了」**——那说明宿主跑的是另一份副本。
 
+要单跑某一条（下面 29 条是 `ls scripts/verify-*` 的真实清单，与仓库里实际存在的文件一一对应）：
+
+```bash
+node scripts/verify-artifact-freshness.mjs        # 产物 lib/client.js 里烘的包判定表过期了要能被发现
+node scripts/verify-boot.mjs                      # 启动自检：这个插件能不能被宿主加载起来
+node scripts/verify-config-schema.mjs             # 守住「插件必须向宿主声明 Config」这个坑
+node scripts/verify-host-link.mjs                 # 宿主加载的是软链、且那份与仓库哈希一致（改完生效的前提）
+node scripts/verify-host-table-epoch.mjs          # 宿主工具表「纪元口径」（不拿子代理的窄表当权威）
+node scripts/verify-inventory.mjs                 # 设置页的插件包列表走宿主实时清单，取不到时安全降级
+node scripts/verify-known-runtime-publishers.mjs  # 「已知运行时发布者」清单过期时红灯
+node scripts/verify-live-narrow.mjs               # 真机收窄证据（只读）：runtime.json + 会话归档
+node scripts/verify-narrow.mjs                    # 收窄自检：在真正生效的那条路上验
+node scripts/verify-ownership-live.mjs            # 「映射死链」自检（防映射表过期）
+node scripts/verify-package-existence.mjs         # 设置页「包存在性判据」
+node scripts/verify-package-names.mjs             # 每个插件包都有中文名（表 → description → 包名，三档降级）
+node scripts/verify-packages.mjs                  # 按插件包常驻 + 主代理隐藏名单的纯逻辑
+node scripts/verify-phase-removal.mjs             # 旧「阶段门控」机制一个痕迹都不许留
+node scripts/verify-policy.mjs                    # 判定层：谁该常驻、谁该按需，判得对不对
+node scripts/verify-protect-breakdown.mjs         # 诊断里的保护名单拆解与真机行为说同一件事
+node scripts/verify-protect-list.mjs              # 保护名单里没有死名字（改名后静默过期）
+node scripts/verify-protect.mjs                   # 保护名单的工具一个都不许被收掉
+node scripts/verify-realtime-restrict.mjs         # 运行中启停插件时，收窄判据跟得上
+node scripts/verify-removed-tools.mjs             # 已删工具（tool_search / dynamic_tools_search / dynamic_tools_inspect）真的不在注册
+node scripts/verify-save-fallback.mjs             # 本地退路 config.json 能存也能读回来
+node scripts/verify-save-reason.mjs               # 保存失败时 reason 说清断在哪一环
+node scripts/verify-settings-count.mjs            # 设置页「计数」：包行显示的工具数对不对
+node scripts/verify-settings-route.mjs            # 宿主侧设置路由真注册到 webServer
+node scripts/verify-status-schema.mjs             # 工具返回值里不许有 null（宿主严格 schema）
+node scripts/verify-syntax.mjs                    # 三个关键源文件都能被 Node 解析（node --check）
+node scripts/verify-tool-ownership.mjs            # 运行时识别工具归属
+node scripts/verify-volatile-form.mjs             # 用宿主真实的 volatileForm 验证本插件声明的 Config
+node scripts/verify-client-load.cjs               # 浏览器半侧产物 lib/client.js 能加载
+```
+
 ## 已知边界（如实写明）
 
 - **提示的措辞是「短唤起」，不是规格书**。按 `docs/model-guidance-first.md` 第 3 节的分工，注入只能装一句指向（本插件现在只剩「本次有 N 个低频工具未展示」这一句，每个会话喊一次），装不下完整判据；完整判据在各插件自己的工具 description 里。
-- **只覆盖 Host 侧**，没有 UI 面板。查状态用 `dynamic_tools_status`。
+- **只覆盖 Host 侧**，没有 UI 面板。查状态看磁盘上的 `runtime.json`（见上面「出问题时先看哪儿」）。
 - **统计口径是「最近 N 天的调用次数」**，某个工具这周没用不等于永远不用——这也正是它被收起来后还能一句话取回的原因。
 - **收窄状态跟着会话走**：新会话创建时按最新统计应用一次；重启后按最新统计重新判定。这是有意的——不把「收窄结果」写进磁盘，就不会出现「装了插件永久改变工具集」那种难以回退的状态。
 ### 有一类工具，插件**看不见**（用户拍板后的处理方式）

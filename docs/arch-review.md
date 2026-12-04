@@ -4,6 +4,10 @@
 > 所有结论后面都跟「文件:行号」或「命令 + 实际输出」。
 > 本次调查只读了 `plugins/dsh-dynamic-tools/**` 与 `~/.dsh/storages/dsh-dynamic-tools/**`，除本文件外未改动任何东西。
 
+> **2026-12-04 后续变更（本文档已同步，别照着找不到文件）**：本报告点名分析的「工具名单登记表」模块（`lib/` 下那个 479 行的）**已于 2026-12-04 整体删除**，它该产出的那份 JSON 也从来不存在。下文凡提到它，一律写成「**登记表模块**」/「**登记表产物 JSON**」，不再保留文件名 —— 那个文件已经不在库里了。
+> 唯一留用的符号 `readPersistedHostToolNames` 已挪进 `lib/tool-ownership.js:435`（`lib/index.js:129` 从那儿 import）。
+> 表里的行数、导入图、状态文件清单都是**调查当天**的读数；删掉这个模块后 `lib/` 从 11 个文件变成 10 个。
+
 ---
 
 ## 0. 一句话结论
@@ -25,7 +29,7 @@
 | `lib/official-bundles.js` | 149 | 官方「组合包」名单与分类 | `OFFICIAL_BUNDLE_SOURCE`, `OPTIONAL_BUNDLES`, `ON_DEMAND_BUNDLES`, `OFFICIAL_BUNDLES`, `isOfficialBundle`, `officialBundleKind`, `officialBundleSourceNote` | `packages.js` |
 | `lib/tool-ownership.js` | 2149 | **运行时工具归属**：扫插件源码算「工具→包」；宿主 app.asar 定位；归属缓存读写；写 JSON 原子写 | `loadOwnership`, `saveOwnerCache`, `loadOwnerCache`, `writeJsonAtomic`, `readAutorestartWatch`, `writeOwnToolWatch`, `currentOwnerEnv`, `resolveInstalledPackages`, `hostBundledPackageNames`, `packageOrigin`, … | `index.js` |
 | `lib/tool-scan.js` | 1104 | **源码扫描器**：从插件源码里抠出注册的工具名 / patch 条目 | `toHostToolSet`, `readHostToolRegistry`, `extractFromSource`, `scanPackageToolNames` + 24 个 `export {}` | `tool-ownership.js` |
-| `lib/tool-registry.js` | 479 | **工具名单登记表**（2026-12 新增，task-90/92）：现场采一份「现在有哪些工具」并落 `tool-registry.json` | `collectFromContext`, `collectRegistry`, `scheduleRegistryCapture`, `writeRegistryFile`, `readRegistryFile`, `readAutorestartRegistry`, `readPersistedHostToolNames`, `resolveDataDir`, … | `index.js`（**只 import 了 1 个符号**，见 §4） |
+| ~~登记表模块~~（原 479 行） | 479 | **工具名单登记表**（2026-12 新增，task-90/92）：现场采一份「现在有哪些工具」并落一份登记表产物 JSON | `collectFromContext`, `collectRegistry`, `scheduleRegistryCapture`, `writeRegistryFile`, `readRegistryFile`, `readAutorestartRegistry`, `readPersistedHostToolNames`, `resolveDataDir`, … | `index.js`（**只 import 了 1 个符号**，见 §4）——**该模块已于 2026-12-04 整体删除**；留下的 `readPersistedHostToolNames` 已挪进 `lib/tool-ownership.js:435` |
 | `lib/settings-page.js` | 2055 | **设置页视图模型**：包行构建、筛选、统计、保存三条路 | `buildRows`, `classifyOwnership`, `filterRows`, `filterEmptyPackages`, `summarize`, `computeStats`, `selectionFromConfig`, `selectionToConfig`, `saveResidentConfig*`, `registerSettingsSection`, `PAGE_COPY` … | **只被 `scripts/build-settings-client.mjs` 与 verify 脚本 import**（浏览器半侧走 bundle） |
 | `lib/settings-route.js` | 311 | 宿主侧 HTTP 设置路由（浏览器半侧拿不到 `configEditor`，靠宿主代劳） | `registerSettingsRoute`, `SETTINGS_ROUTE_PATH`, `SETTINGS_ROUTE_NAME`, `resolveConfigEditor`, `findOwnEntry` | `index.js` |
 | `lib/artifact-freshness.js` | 234 | **产物过期检测**：`lib/client.js` 里烘的判定表是否还新鲜 | `checkArtifactFreshness`, `evaluateFreshness`, `readArtifactFingerprint`, `formatStaleWarning`, `FRESHNESS_FIX_COMMAND` | `index.js` |
@@ -38,14 +42,14 @@
 ```
 artifact-freshness.js    -> (none)
 client.js                -> (none)
-index.js                 -> policy.js, packages.js, tool-ownership.js, artifact-freshness.js, settings-route.js, tool-registry.js
+index.js                 -> policy.js, packages.js, tool-ownership.js, artifact-freshness.js, settings-route.js, [登记表模块]
 official-bundles.js      -> (none)
 packages.js              -> official-bundles.js
 policy.js                -> packages.js
 settings-page.js         -> packages.js, policy.js
 settings-route.js        -> policy.js
 tool-ownership.js        -> tool-scan.js, packages.js
-tool-registry.js         -> (none)
+登记表模块                -> (none)     ← 该模块已于 2026-12-04 删除
 tool-scan.js             -> (none)
 
 cycles found: none
@@ -132,7 +136,7 @@ lastProvider.total/visible/hidden = 94 / 89 / 5
 | `policy.json` | `scripts/audit-tools.mjs:455`（另有 `:477-478` 写 legacy 位置） | `lib/index.js:705 loadLearned` → `lib/index.js:715-721` 按 `canonical` → `legacy-<profile>` → `legacy-desktop` 顺序找 | **只能手动**跑 `audit-tools.mjs` | 判定层唯一的统计输入。读不到 ⇒ 全部常驻（安全但一 token 不省）。本机 mtime `Nov 30 12:44`，已经 4 天没更新。 |
 | `runtime.json` | `lib/index.js:1448 writeRuntimeSnapshot` → `writeJsonAtomic`（`lib/tool-ownership.js:889`） | `scripts/verify-live-narrow.mjs`；人看 | 每次 assemble / provider / restrict / invoke 后 | **运行读数的唯一权威**。头注释 `lib/index.js:1441-1447` 专门解释了「不要拿 boot.json 当运行读数」。 |
 | `boot.json` | `lib/index.js:3226`、`:3545`、`:3552`（`writeBoot()`，全在 `apply()` 里） | 人看；`lib/index.js:26` 的注释拿它当证据 | **只在插件启动时写** | ⚠ **与 runtime.json 形状重复**（都含 `diagnose`），但 diagnose 全是 0：`assembleCalls=0, providerCalls=0, restrictApplied=0, denyCount=0, keptCount=0`。这正是 `lib/index.js:26-28` 写出「assembleCalls=0 ⇒ 一次都没被叫过」这句错话的原因。 |
-| `tool-ownership.json` | `lib/tool-ownership.js:1938 loadOwnership`（`force=true` 时重算并落盘） | ① `loadOwnership` 的缓存命中路径（`:1966-1976`，比 `fingerprint` + `hostFingerprint` 两个指纹）；② **`lib/tool-registry.js:211 readPersistedHostToolNames`**（常量 `OWNERSHIP_FILE='tool-ownership.json'`，`lib/tool-registry.js:57`） | 指纹对不上时重算（本机 `ownerRebuilt=5`） | ⚠ **同一个文件名被两个模块各自定义了一个常量**：`lib/tool-ownership.js:69 OWNERSHIP_CACHE_FILE='tool-ownership.json'` 和 `lib/tool-registry.js:57 OWNERSHIP_FILE='tool-ownership.json'`。 |
+| `tool-ownership.json` | `lib/tool-ownership.js:1938 loadOwnership`（`force=true` 时重算并落盘） | ① `loadOwnership` 的缓存命中路径（`:1966-1976`，比 `fingerprint` + `hostFingerprint` 两个指纹）；② **`readPersistedHostToolNames`**（当时在登记表模块里，常量 `OWNERSHIP_FILE='tool-ownership.json'`；该模块 **2026-12-04 已删**，这个符号现在在 `lib/tool-ownership.js:435`） | 指纹对不上时重算（本机 `ownerRebuilt=5`） | ⚠ **同一个文件名被两个模块各自定义了一个常量**：`lib/tool-ownership.js:69 OWNERSHIP_CACHE_FILE='tool-ownership.json'` 和登记表模块里的 `OWNERSHIP_FILE='tool-ownership.json'`（常量重复这个毛病随模块一起没了）。 |
 | `tool-owner-cache.json` | `lib/tool-ownership.js:787 saveOwnerCache`（经 `lib/index.js` 的 `scheduleOwnerCacheSave` 防抖 1s） | `lib/tool-ownership.js:503 loadOwnerCache` | 归属重算后防抖写 | ⚠ **与 `tool-ownership.json` 的 `tools` 映射重复**。实测：两者都有的 47 个工具，owner 值 **0 处冲突**；但 `tool-ownership.json` 多 53 个（只有它有），`tool-owner-cache.json` 多 0 个。 |
 | `config.json` | `lib/policy.js:794 writeLocalConfig` | `lib/policy.js:764 readLocalConfig` → `:825 applyLocalConfig` | 设置页保存失败时的本地退路 | 设置页三条保存路之一。 |
 | `tool-watch.json` | `lib/tool-ownership.js:403 writeOwnToolWatch` | 同上 | —— | **实际从不写**：`lib/index.js:2877` 明写「退避：用 dsh-autorestart 那份 plugin-watch.json，本插件不写重复文件」，runtime.json 里 `ownWatch.written=false`。 |
@@ -141,16 +145,16 @@ lastProvider.total/visible/hidden = 94 / 89 / 5
 
 - **`boot.json` vs `runtime.json`**：同一套字段，两个文件，一个永远是 0。头注释已经承认过这点（`lib/index.js:1441-1447`），但 `lib/index.js:26-28` 的注释仍然拿 boot.json 的 0 当「没被叫过」的证据 —— 同一个坑，踩了两次。
 - **`tool-ownership.json` vs `tool-owner-cache.json`**：两份都存「工具→归属」。当前不冲突（0 处），但**没有任何机制保证它们不冲突** —— `saveOwnerCache` 走的是「合并语义」（`lib/tool-ownership.js:813-817`：已有 ∪ 本次，本次为准，**本次没看到的一个都不许删**），而 `loadOwnership` 走的是「指纹全对才命中，否则整份重算」。两套刷新策略 + 两份数据 ⇒ 一份过期时另一份不会自动纠正它。
-- **`tool-registry.js` 读的 `tool-ownership.json` 与 `tool-ownership.js` 自己读的是同一份**，但走的是**两套解析**（一个读 `hostToolNames` 数组，一个读 `tools` 映射）。`lib/tool-registry.js:211` 的注释还说「2026-12-03 起**内部不再调用**（保留为公开 API，给诊断脚本用）」——**但 `lib/index.js:2842` 就在主链路上调它**（`const persisted = readPersistedHostToolNames({ dataDir });`）。注释与调用点直接打架。
+- **登记表模块读的 `tool-ownership.json` 与 `tool-ownership.js` 自己读的是同一份**，但走的是**两套解析**（一个读 `hostToolNames` 数组，一个读 `tools` 映射）。那个模块里的注释还说「2026-12-03 起**内部不再调用**（保留为公开 API，给诊断脚本用）」——**但 `lib/index.js:2842` 就在主链路上调它**（`const persisted = readPersistedHostToolNames({ dataDir });`）。注释与调用点直接打架。**（2026-12-04：登记表模块已整体删除，这个符号挪进 `lib/tool-ownership.js:435`，两套解析合并成一套，这条问题随之消失。）**
 
 ### 3.2 还有一处「同一个功能两套实现」
 
 读 `dsh-autorestart` 那份 `plugin-watch.json` 这件事，有**两个独立实现**：
 
 - `lib/tool-ownership.js:374 readAutorestartWatch` → 返回 `{ present, usable, tools, file, reason }`
-- `lib/tool-registry.js:157 readAutorestartRegistry` → 返回 `{ present, tools, file, reason, capturedAt }`
+- 登记表模块里的 `readAutorestartRegistry` → 返回 `{ present, tools, file, reason, capturedAt }`（**2026-12-04 随模块删除**）
 
-读同一个文件（`lib/tool-ownership.js:376` 与 `lib/tool-registry.js:100` 各自拼路径），返回形状不同，**后者的返回形状永远用不上**（`capturedAt` 在 `readAutorestartWatch` 里没有）。
+读同一个文件（`lib/tool-ownership.js:376` 与登记表模块里那套各自拼路径），返回形状不同，**后者的返回形状永远用不上**（`capturedAt` 在 `readAutorestartWatch` 里没有）。**（2026-12-04：登记表模块已删，这个「同一个功能两套实现」现在只剩一套。）**
 
 ---
 
@@ -165,42 +169,44 @@ lastProvider.total/visible/hidden = 94 / 89 / 5
 | `lib/index.js:156` | `META_TOOLS` | 元工具名单常量，代码里另有一份 `OWN_TOOL_NAMES`（`lib/index.js:1486`）在用，两份名单靠人手保持一致 |
 | `lib/settings-route.js:29` | `SETTINGS_ROUTE_NAME` | 路由名常量，0 引用 |
 | `lib/tool-ownership.js:1575` | `packageOrigin` | 异步版本，0 引用（同步版 `resolvePackageOrigin` 在用） |
-| `lib/tool-registry.js:157` | `readAutorestartRegistry` | 0 引用（`readAutorestartWatch` 才是主链路） |
-| `lib/tool-registry.js:410` | `scheduleRegistryCapture` | 只在 `lib/tool-registry.js:330` 的注释里被提到 |
-| `lib/tool-registry.js:471` | `readRegistryFile` | 只在 `lib/tool-registry.js:46` 的注释里被提到 |
+| 登记表模块 `:157` | `readAutorestartRegistry` | 0 引用（`readAutorestartWatch` 才是主链路）——**2026-12-04 随模块删除** |
+| 登记表模块 `:410` | `scheduleRegistryCapture` | 只在该模块 `:330` 的注释里被提到——**2026-12-04 随模块删除** |
+| 登记表模块 `:471` | `readRegistryFile` | 只在该模块 `:46` 的注释里被提到——**2026-12-04 随模块删除** |
 | `lib/official-bundles.js:130` | `officialBundleKind` | 0 引用 |
 | `lib/packages.js:431` | `clearRuntimeOwners` | 0 引用 |
 | `lib/packages.js:704` | `getPackageDescriptions` | 0 引用（`setPackageDescriptions` 在用） |
 
-### 4.2 `lib/tool-registry.js`：479 行里只有 1 个符号接了线
+### 4.2 登记表模块：479 行里只有 1 个符号接了线（**2026-12-04 整个模块已删除**）
 
 这是本次体检最扎眼的一处（也是任务里特别点名的「最近新加的文件」）：
 
-```
-$ grep -rn "tool-registry" lib scripts --include=*.js --include=*.mjs
-lib/index.js:134:} from './tool-registry.js';      ← 整个插件只从它 import 一次
+> 下面这段是**调查当天**的 grep 与它的输出。那个模块的文件名在 2026-12-04 删除时一并消失，所以这里用「登记表模块」代替它的文件名；命令现在照抄会跑不出同样结果（文件已经不在库里了）。
 
-$ grep -n "readPersistedHostToolNames|collectRegistry|scheduleRegistryCapture|writeRegistryFile|readRegistryFile|collectFromContext|resolveDataDir|readAutorestartRegistry|resolveAutorestartWatchPath|REGISTRY_FILE|tool-registry.json" lib/index.js
+```
+$ grep -rn "<登记表模块的文件名>" lib scripts --include=*.js --include=*.mjs
+lib/index.js:134:} from './<登记表模块的文件名>';      ← 整个插件只从它 import 一次
+
+$ grep -n "readPersistedHostToolNames|collectRegistry|scheduleRegistryCapture|writeRegistryFile|readRegistryFile|collectFromContext|resolveDataDir|readAutorestartRegistry|resolveAutorestartWatchPath|REGISTRY_FILE" lib/index.js
 133:  readPersistedHostToolNames,     ← 唯一被用的
 2842:  const persisted = readPersistedHostToolNames({ dataDir });
 ```
 
 于是下面这条链**整体不可达**（只有死掉的 `scheduleRegistryCapture` 引用它们）：
 
-- `collectFromContext` — `lib/tool-registry.js:254`（只被 `collectRegistry` 调用）
-- `collectRegistry` — `lib/tool-registry.js:344`（只被 `scheduleRegistryCapture` 调用，`:418`）
-- `writeRegistryFile` — `lib/tool-registry.js:451`（只被 `collectRegistry` 调用，`:391`）
+- `collectFromContext` — 登记表模块 `:254`（只被 `collectRegistry` 调用）
+- `collectRegistry` — 登记表模块 `:344`（只被 `scheduleRegistryCapture` 调用，`:418`）
+- `writeRegistryFile` — 登记表模块 `:451`（只被 `collectRegistry` 调用，`:391`）
 
 磁盘上也确实没有它该产出的文件：
 
 ```
-$ ls -la /c/Users/Administrator/.dsh/storages/dsh-dynamic-tools/tool-registry.json
-ls: cannot access '...tool-registry.json': No such file or directory
+$ ls -la /c/Users/Administrator/.dsh/storages/dsh-dynamic-tools/<登记表产物>.json
+ls: cannot access '...<登记表产物>.json': No such file or directory
 ```
 
 **而头注释还在说它接上了**：`lib/index.js:124-129`「工具名单登记表（task-90 造出来、task-92 接上）…… 这里把它接进采集链：**registry 有数据就用它的 tools**，没有才退回老路」。
-实际接上的只有「读 `tool-ownership.json` 的 `hostToolNames`」这一件事（`lib/index.js:2842`），**`tool-registry.json` 这条路根本没接**。
-`lib/index.js:2837` 自己也承认了：「★ 已撤掉的：读 dsh-autorestart 的 plugin-watch.json（别人装我们时它不在场）、**写 tool-registry.json（现场采每轮都跑，那份只是重复）**」。
+实际接上的只有「读 `tool-ownership.json` 的 `hostToolNames`」这一件事（`lib/index.js:2842`），**那份登记表产物 JSON 这条路根本没接**。
+`lib/index.js:2837` 自己也承认了：「★ 已撤掉的：读 dsh-autorestart 的 plugin-watch.json（别人装我们时它不在场）、**写那份登记表产物 JSON（现场采每轮都跑，那份只是重复）**」。
 
 ⇒ **同一个文件里两段注释互相矛盾**：L124 说「接进采集链」，L2837 说「已撤掉」。
 
@@ -218,14 +224,14 @@ ls: cannot access '...tool-registry.json': No such file or directory
 `lib/settings-page.js`：`:1651`
 `lib/settings-route.js`：`:53`
 `lib/tool-ownership.js`：`:321` `:1031` `:1442`
-`lib/tool-registry.js`：`:273` `:352` `:355` `:422` `:427` `:434`
+`登记表模块`：`:273` `:352` `:355` `:422` `:427` `:434`（**2026-12-04 整个模块已删**，这一整行随之作废）
 
 其中**最该修的几处**（都在关键路径上，吞掉的正好是「bug 的证据」）：
 
 | 位置 | 吞掉的是什么 | 为什么让 bug 反复出现 |
 |---|---|---|
 | `lib/index.js:1455` | `writeRuntimeSnapshot` 写 runtime.json 失败 | **读数写不下去 ⇒ 排障时看不到任何证据**。runtime.json 是唯一的运行读数，它写失败时是静默的，于是下一次同样的 bug 又只能靠猜 |
-| `lib/index.js:1474` | `recordInvoke` 记一次代理调用失败 | 同上：代理调用次数会**静默不增**，而 `dynamic_tools_status` 报的正是这个数 ⇒ 「分不清是没调用还是调用失败」这个老问题在这里被重新制造了一次 |
+| `lib/index.js:1474` | `recordInvoke` 记一次代理调用失败 | 同上：代理调用次数会**静默不增**，而当时那个状态工具报的正是这个数 ⇒ 「分不清是没调用还是调用失败」这个老问题在这里被重新制造了一次（**2026-12-04：那个状态工具已删，这个数现在没有对外出口**） |
 | `lib/index.js:1824` | `refreshOwnerFromLiveTable` 里读旧归属表失败 | 注释写「读不到旧表就只用本次的」—— 归属数据静默减半，结果是**一批工具突然没有归属 ⇒ 被当成非常驻收起来** |
 | `lib/policy.js:775` | `readLocalConfig` 读 `config.json` 失败 | 本地退路配置静默不生效 ⇒ 用户在设置页勾了、宿主表单也拒收、配置文件又读不出来 ⇒ **三重落空、零日志** |
 | `lib/settings-route.js:53` | `resolveConfigEditor` 取不到编辑器 | 返回 `null`，一路传到保存那步变成一句笼统的失败原因，**断在哪一环说不清** |
@@ -240,7 +246,7 @@ ls: cannot access '...tool-registry.json': No such file or directory
 `lib/settings-page.js:339`（`fetchInventoryPackages` 抛错 → `return null`）`:1589` `:1668`；
 `lib/settings-route.js:41` `:64` `:91` `:119`；
 `lib/tool-ownership.js:418` `:419` `:699` `:849` `:850` `:875` `:1218` `:1219` `:1220` `:1355` `:2066` `:2098`；
-`lib/tool-registry.js:372` `:459` `:460`。
+登记表模块 `:372` `:459` `:460`（**2026-12-04 整个模块已删**）。
 
 ---
 
@@ -289,7 +295,7 @@ ls: cannot access '...tool-registry.json': No such file or directory
 | **`tools.restrict` 的真实收窄行为**（唯一真干活的那条） | ⚠ 只有 `verify-realtime-restrict.mjs`（去重判据）与 `verify-live-narrow.mjs`（读读数）两条，**没有一条断言「该收的被收了、不该收的还在」**。断言这件事的两条（`verify-narrow.mjs` / `verify-protect.mjs`）测的是永久降级的 assemble 路 | §2.4 |
 | **设置页计数**（`buildRows` `lib/settings-page.js:490`、`summarize` `lib/settings-page.js:868`、`filterEmptyPackages` `lib/settings-page.js:734`） | ❌ **无自检**。`grep -rn "summarize" scripts/*.mjs` = **0 命中**。而最近三个 commit（`cf81f9d` `43c0c13` `41ef503`）**全是在修设置页计数**（「dsh-ops 显示 4 个」「包行显示 0 个工具」） | `git log --oneline` 前三条；`grep -rn "summarize" scripts/*.mjs` 空 |
 | **配置落盘**（`writeLocalConfig` `lib/policy.js:794`） | ✅ 有：`verify-save-fallback.mjs:41`（写完读回来）。**但 `config.json` 的存在没有进 runtime.json / boot.json 的 diagnose** ⇒ 用户勾了没生效时，**插件自己不知道** | `grep -n "localConfig" lib/index.js` = 0 命中 |
-| **`tool-registry.js` 的采集链** | ❌ 无自检（因为它整条链都不可达，见 §4.2） | — |
+| **登记表模块的采集链** | ❌ 无自检（因为它整条链都不可达，见 §4.2）——**2026-12-04 整个模块已删，这条洞随之消失** | — |
 | **产物 `lib/client.js` 是否存在** | ⚠ `verify-artifact-freshness.mjs` 只比**指纹**。文件**不存在**（新克隆的仓库）时，比对的是「没有指纹 vs 磁盘指纹」⇒ 要看它具体怎么处理 missing 分支 | `lib/artifact-freshness.js:127-155` |
 
 ---
@@ -300,18 +306,18 @@ ls: cannot access '...tool-registry.json': No such file or directory
 |---|---|---|---|---|
 | 1 | **三套收窄机制并存，只有 `tools.restrict` 在干活**。assemble waterfall 每轮跑 211 次但永久降级（宿主 assembly 不带 `tools` 数组），provider 只做记账。头注释、代码注释、`lastProvider.mechanism` 标签三处说法互相矛盾 | **严重** | **修** | ① 把 `narrowAssembly`（`lib/index.js:1185`）与它的两个注册点（`lib/index.js:3339` 全局 / `lib/index.js:2080` 每会话）**删掉**，只留 `applyRestrict`（`lib/index.js:1856`）；② `makeToolProvider`（`lib/index.js:1397`）保留记账但把 `lib/index.js:1424` 的 `mechanism: 'assemble-waterfall'` 改成 `'tools.restrict'`；③ 同步改 `lib/index.js:9-40`（文件头）、`lib/index.js:1391`、`lib/index.js:3403-3410` 三处注释 |
 | 2 | **自检测的是已作废的那条路**。`verify-narrow.mjs` / `verify-protect.mjs` 断言 assemble waterfall，而真机上它永不收窄 ⇒ 绿灯不代表「保护工具没被收掉」 | **严重** | **修** | `scripts/verify-narrow.mjs:151`（`handlerOf(fake,'system-prompt/assemble')`）与 `scripts/verify-protect.mjs` 改成断言 `applyRestrict` 走 `tools.restrict({deny})` 后的可见集；`computeDenyList`（`lib/index.js:1597`）要能被单独调用（现在没 export） |
-| 3 | **`lib/tool-registry.js` 479 行里只有 1 个符号接线**，采集链（`collectFromContext`→`collectRegistry`→`writeRegistryFile`）整体不可达，`tool-registry.json` 从不产生；模块头注释与 `lib/index.js:124-129` 都宣称「接进采集链」，而 `lib/index.js:2837` 又说「已撤掉」 | **严重** | **修** | 要么把 `scheduleRegistryCapture`（`lib/tool-registry.js:410`）真正接进 `installOwnerCache`（`lib/index.js:2816`），要么**整个删掉** `lib/tool-registry.js` 并把 `readPersistedHostToolNames`（`lib/tool-registry.js:211`）挪进 `lib/tool-ownership.js` |
-| 4 | **同一个文件名两个模块各定义一个常量**：`tool-ownership.json` 在 `lib/tool-ownership.js:69` 与 `lib/tool-registry.js:57` 各有一份；`plugin-watch.json` 的读取在 `lib/tool-ownership.js:374` 与 `lib/tool-registry.js:157` 各有一套实现、返回形状还不一样 | **严重** | **修** | 保留 `lib/tool-ownership.js` 那一份；删 `lib/tool-registry.js:57 OWNERSHIP_FILE` 与 `lib/tool-registry.js:157 readAutorestartRegistry`（后者本来就没引用） |
+| 3 | **登记表模块 479 行里只有 1 个符号接线**，采集链（`collectFromContext`→`collectRegistry`→`writeRegistryFile`）整体不可达，那份登记表产物 JSON 从不产生；模块头注释与 `lib/index.js:124-129` 都宣称「接进采集链」，而 `lib/index.js:2837` 又说「已撤掉」 | **严重** | **已修**（2026-12-04） | 走的是第二条路：**整个模块已删**，`readPersistedHostToolNames` 已挪进 `lib/tool-ownership.js:435`（`lib/index.js:129` 从那儿 import） |
+| 4 | **同一个文件名两个模块各定义一个常量**：`tool-ownership.json` 在 `lib/tool-ownership.js:69` 与登记表模块 `:57` 各有一份；`plugin-watch.json` 的读取在 `lib/tool-ownership.js:374` 与登记表模块 `:157` 各有一套实现、返回形状还不一样 | **严重** | **已修**（2026-12-04） | 走的是「保留 `lib/tool-ownership.js` 那一份」那条：登记表模块已整体删除，常量重复与两套读取实现一起没了 |
 | 5 | **关键路径上的 catch 把证据吞掉**：`writeRuntimeSnapshot`（`lib/index.js:1455`）与 `recordInvoke`（`lib/index.js:1474`）写失败时完全静默 ⇒ runtime.json 写不下去时排障**没有任何线索**；`lib/index.js:1824` 读旧归属表失败会静默减半归属；`lib/policy.js:775` 读 `config.json` 失败静默丢设置 | **严重** | **修** | `writeRuntimeSnapshot`（`lib/index.js:1448`）、`recordInvoke`（`lib/index.js:1467`）的 catch 里补 `runtime.log.warn`；`lib/index.js:1824`、`lib/policy.js:775`、`lib/settings-route.js:53` 补 warn 并把原因写进 `runtime.diagnose` |
 | 6 | **两个状态文件形状重复**：`boot.json` 的 `diagnose` 全是 0，`runtime.json` 的 `diagnose` 才是活的。头注释已经承认这点，但 `lib/index.js:26-28` 仍拿 boot.json 的 0 当「没被叫过」的证据 —— 这个坑踩过两轮 | **严重** | **修** | `writeBoot()`（`lib/index.js:3226`/`:3545`/`:3552`）里**不要**再写 `diagnose` 那份计数（只写配置与 ownership），或直接把 `boot.json` 改名成 `boot-config.json`；同时删掉 `lib/index.js:26-28` 那段注释 |
 | 7 | **`tool-ownership.json` 与 `tool-owner-cache.json` 各存一份「工具→归属」**（47 个工具重叠、当前 0 冲突，但**没有机制保证不冲突**）。前者指纹全对才命中、否则整份重算；后者走「合并语义、只增不减」 | 次要 | **修**（或者明确写下「谁才是权威」） | `saveOwnerCache`（`lib/tool-ownership.js:787`）与 `loadOwnership`（`lib/tool-ownership.js:1938`）之间二选一：要么 `tool-owner-cache.json` 只留「插件→工具数」这种派生量，要么让它只引用 `tool-ownership.json` |
 | 8 | **设置页计数没有任何自检**。`summarize` 在 `scripts/` 里 0 命中；最近三个 commit 全在修这一块的计数 bug | **严重** | **修** | 给 `buildRows`（`lib/settings-page.js:490`）、`summarize`（`lib/settings-page.js:868`）、`filterEmptyPackages`（`lib/settings-page.js:734`）补一条自检，断言「包行显示的工具数 == 该包实际声明的工具数」 |
 | 9 | **`computeDenyList`（`lib/index.js:1597`）没有可测出口**，既没 export、也没有自检直接断言它 | **严重** | **修** | 把 `computeDenyList` 导出（现在 `lib/index.js:1597` 是模块内私有函数），补一条自检断言：保护集 ∩ deny = ∅、非 restrictable 的名字不进 deny、统计不足时 deny 为空 |
 | 10 | **`lib/client.js` 是宿主实际加载的文件，却不在 git 里**（`.gitignore` 第 3 行）。按 README 从 git 装 → 没有这个文件 → 设置页坏，且 `verify-artifact-freshness.mjs` 只比指纹不查存在 | 次要 | **修** | 要么把 `lib/client.js` 纳入 git（去掉 `.gitignore` 那行），要么在 `apply()` 里检查文件缺失并**降级成「设置页不可用」而不是白屏**（检查点：`lib/index.js:2961 apply` 与 `checkArtifactFreshness`（`lib/artifact-freshness.js:207`）） |
-| 11 | **9 个导出彻底没人用**（`lib/index.js:156` `META_TOOLS`、`lib/settings-route.js:29` `SETTINGS_ROUTE_NAME`、`lib/tool-ownership.js:1575` `packageOrigin`、`lib/tool-registry.js:157` `:410` `:471`、`lib/official-bundles.js:130` `officialBundleKind`、`lib/packages.js:431` `clearRuntimeOwners`、`lib/packages.js:704` `getPackageDescriptions`）；另 3 个（`collectFromContext` `collectRegistry` `writeRegistryFile`）只被死代码引用 | 次要 | **修**（删） | 按 §4.1 表逐个删；`META_TOOLS`（`lib/index.js:156`）与 `OWN_TOOL_NAMES`（`lib/index.js:1486`）两份名单要合并成一份 |
-| 12 | **`lib/tool-registry.js:211 readPersistedHostToolNames` 的注释说「内部不再调用，保留给诊断脚本用」，但 `lib/index.js:2842` 就在主链路上调它** —— 注释与调用点直接打架 | 次要 | **修** | 改 `lib/tool-registry.js:211` 上方的注释（或者按问题 3 整个删掉这个模块） |
+| 11 | **9 个导出彻底没人用**（`lib/index.js:156` `META_TOOLS`、`lib/settings-route.js:29` `SETTINGS_ROUTE_NAME`、`lib/tool-ownership.js:1575` `packageOrigin`、登记表模块的 `:157` `:410` `:471`、`lib/official-bundles.js:130` `officialBundleKind`、`lib/packages.js:431` `clearRuntimeOwners`、`lib/packages.js:704` `getPackageDescriptions`）；另 3 个（`collectFromContext` `collectRegistry` `writeRegistryFile`）只被死代码引用 | 次要 | **部分已修**（2026-12-04） | 登记表模块那 3 个随模块删除一起没了；剩下的按 §4.1 表逐个删；`META_TOOLS`（`lib/index.js:156`）与 `OWN_TOOL_NAMES`（`lib/index.js:1486`）两份名单要合并成一份 |
+| 12 | **登记表模块 `:211` 的 `readPersistedHostToolNames` 注释说「内部不再调用，保留给诊断脚本用」，但 `lib/index.js:2842` 就在主链路上调它** —— 注释与调用点直接打架 | 次要 | **已修**（2026-12-04） | 随问题 3 整个模块删掉；这个符号现在在 `lib/tool-ownership.js:435`，注释与调用点的矛盾一并消失 |
 | 13 | **`lib/index.js:124-129` 的「已接进采集链」与 `lib/index.js:2837` 的「已撤掉」互相矛盾** | 次要 | **修** | 随问题 3 一起改，二选一 |
-| 14 | **`boot.json` / `runtime.json` 之外还有 `config.json`、`tool-watch.json`（从不写）、`tool-registry.json`（从不产生）** —— 状态目录里有 3 个文件在真机上没有有效写入方 | 次要 | **修** | `writeOwnToolWatch`（`lib/tool-ownership.js:403`）与 `writeRegistryFile`（`lib/tool-registry.js:451`）随问题 3 一起处理 |
+| 14 | **`boot.json` / `runtime.json` 之外还有 `config.json`、`tool-watch.json`（从不写）、那份登记表产物 JSON（从不产生）** —— 状态目录里有 3 个文件在真机上没有有效写入方 | 次要 | **部分已修**（2026-12-04） | 登记表产物 JSON 随问题 3 一起没了；`writeOwnToolWatch`（`lib/tool-ownership.js:403`）还在，仍待处理 |
 
 ---
 

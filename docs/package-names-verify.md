@@ -35,7 +35,7 @@
 （exit 0）
 ```
 
-## ③ 全部自检（现有 15 + 新增 1，零 FAIL）
+## ③ 全部自检（当时 16 条，零 FAIL；其中 2 条已于 2026-12-04 删除）
 
 ```
 > for f in scripts/verify-*.mjs; do node "$f" >/dev/null 2>&1 || echo "FAIL: $f"; done
@@ -47,18 +47,19 @@ scripts/verify-host-link.mjs                   exit=0
 scripts/verify-inventory.mjs                   exit=0
 scripts/verify-live-narrow.mjs                 exit=0
 scripts/verify-narrow.mjs                      exit=0
-scripts/verify-order.mjs                       exit=0
 scripts/verify-ownership-live.mjs              exit=0
 scripts/verify-package-existence.mjs           exit=0
 scripts/verify-package-names.mjs               exit=0
 scripts/verify-packages.mjs                    exit=0
-scripts/verify-phases.mjs                      exit=0
 scripts/verify-policy.mjs                      exit=0
 scripts/verify-protect.mjs                     exit=0
 scripts/verify-status-schema.mjs               exit=0
 scripts/verify-tool-ownership.mjs              exit=0
 全部自检 FAIL 数：0
 ```
+
+> **2026-12-04 更正**：这份快照是 2026-12-01 当时的读数，**列表里原本还有两条自检脚本（一条查「阶段门控」的阶段清单、一条查工具调用的先后顺序）已随对应机制一起删除** —— 阶段门控机制整个撤掉了（见 `README.md`「本插件现在做什么」）。上面这两行已从清单里去掉，别照着去跑。
+> 现在 `scripts/` 下实际有 **29 条**自检（28 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），跑全用一条命令：`node scripts/run-all-checks.mjs`。
 
 ## ④ 页面上的包逐个打印「包名 → 中文名」（0 个显示英文原文）
 

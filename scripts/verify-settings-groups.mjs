@@ -1,0 +1,658 @@
+#!/usr/bin/env node
+/**
+ * scripts/verify-settings-groups.mjs —— 设置页「按前缀分组 + 展开逐个取消」的自检（task-2）。
+ *
+ * 这条验证证明什么（任务单 task-2 的三件事，一条不多一条不少）：
+ *   ① 分组是**现算**的：组名、组成员、组数都由 groupToolNames 从这一页认识的工具名算出来，
+ *      **不是写死的数字**。两份形状不同的假数据 ⇒ 两套不同的分组结果（组数、组名、成员都对得上）；
+ *      真管线（buildRows）出来的组同样与 groupToolNames 现算的结果逐项一致。
+ *   ② 本插件自己的 dynamic_ 组**取消不了**：组勾选框渲染成禁用态；点它、或者取消组里的
+ *      单个工具，勾选状态都**一个都不许变**（收了就没有「把工具取回来」的通路）。
+ *   ③ 展开后能**逐个取消**：每个组都有可展开的区块，区块里每个工具一个独立勾选框；
+ *      取消其中一个 ⇒ 只有它被摘掉，同组的别的工具照旧常驻；
+ *      它靠包常驻时，那个包必须被摘出常驻包名单（否则「取消」会被包规则拉回来，取消不生效）。
+ *
+ * 顺带守住**漂移哨兵**：页面那份 groupToolNames 与 lib/index.js 那份必须逐字一致。
+ *   （页面跑在浏览器半侧，构建脚本会把 import 语句整段剥掉 ⇒ 只能各留一份副本，
+ *     靠这条守住它们不漂；lib/settings-page.js 里那份哨兵是异步的、自检要能当场判。）
+ *
+ * ★ 为什么用**假数据集**、不读真机数据：
+ *   真机数据（usage-raw.json / 归属表）每次都在变 ⇒ 自检会时红时绿，变成噪声。
+ *   这里的假数据集**答案写死在断言里**：谁把分组逻辑改坏了，这里立刻红。
+ *   （归属靠 setRuntimeOwnership 注入假表，跑完立刻还原成 null，不留残留。）
+ *
+ * ★ 为什么 dynamic_ 组只断言「禁用 + 取消不了」：
+ *   真机上这一组里到底有几个工具名，取决于窗口期用过哪些（dynamic_tools_invoke /
+ *   dynamic_tools_search / dynamic_tools_status …），真注册的可能只有其中两个。
+ *   ⇒ 断言「组里恰好是哪几个工具」会变成时红时绿；这条自检只钉**行为**（禁用、取消不了）。
+ *
+ * 安全约束：只读脚本 —— 不写任何文件、不装包、不碰宿主。
+ *
+ * 退出码：0 全部通过；1 有断言没过。
+ */
+
+import {
+  buildGroups,
+  buildRows,
+  buildViewModel,
+  groupToolNames,
+  renderToHtml,
+  selectionToConfig,
+  toggleSelection,
+  SELF_TOOL_PREFIX,
+} from '../lib/settings-page.js';
+import { setRuntimeOwnership } from '../lib/packages.js';
+
+/* ═══════════════ 可选的变异自测（--mutate）：证明上面那些断言不是摆设 ═══════════════ */
+
+/**
+ * 变异表：每一行 = 「把实现里的哪一行注释掉」+「自检应该因为哪条断言而变红」。
+ *
+ * ★ 注释文本**绝对不能出现被检查的标识符**（本仓踩过两次的坑）：
+ *   注释里写着「disabled」之类，自检里那句「标签里带 disabled」的断言就会误判成「还在」⇒ 假绿。
+ *   所以这里一律用「/* 变异：这一行已删 *\/」这种不含任何标识符的写法。
+ */
+const MUTATIONS = [
+  {
+    name: 'M1 组勾选框的禁用态（buildViewModel 渲染层）',
+    needle: '          disabled: group.locked === true,',
+    comment: '          /* 变异：这一行已删 */',
+    expect: 'dynamic_ 组的勾选框是禁用态（点不动）',
+  },
+  {
+    name: 'M2 组里单个工具的取消（toggleSelection 的 group-tool 分支）',
+    needle: '      next.tools.delete(name);',
+    comment: '      /* 变异：这一行已删 */',
+    expect: '取消 alpha_two：alpha_two 不在常驻工具名单里了',
+  },
+  {
+    name: 'M3 组整体的禁用标记（buildGroups 的 locked 计算）',
+    needle: '      locked: tools.length > 0 && tools.every((t) => t.locked),',
+    comment: '      /* 变异：这一行已删 */',
+    expect: 'dynamic_ 组整体标记为「一个都取消不了」',
+  },
+  {
+    name: 'M4 整组取消（toggleSelection 的 group 分支）',
+    needle: '      else next.tools.delete(name);',
+    comment: '      /* 变异：这一行已删 */',
+    expect: '取消整组 alpha_：两个工具都被摘掉',
+  },
+  {
+    name: 'M5 单工具前缀进「独立工具组」那一行（groupToolNames 的 else 分支）',
+    needle: '    else solo.push(names[0]);',
+    comment: '    /* 变异：这一行已删 */',
+    expect: '只有 1 个工具的前缀进「独立工具组」',
+  },
+];
+
+/**
+ * 变异自测：把实现**复制**一份到临时目录 → 在副本里注释掉一行 → 跑副本里的自检 →
+ * 断言它当场变红（退出码非 0 且报出预期的那条断言）。
+ *
+ * ★ 为什么在**副本**上做（而不是改仓库里的实现）：
+ *   仓库里的 lib/settings-page.js 是别人已验收的未提交改动，一个字节都不能动。
+ *   在副本上做，跑完删掉临时目录，仓库文件从头到尾没被碰过（sha256 可核）。
+ *
+ * @returns {Promise<number>} 0 = 每一处变异都让自检变红；1 = 有变异没被抓到
+ */
+async function runMutationSelfTest() {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const cp = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-mut-'));
+  let bad = 0;
+  try {
+    fs.cpSync(path.join(repo, 'lib'), path.join(tmp, 'lib'), { recursive: true });
+    fs.mkdirSync(path.join(tmp, 'scripts'), { recursive: true });
+    fs.copyFileSync(
+      path.join(repo, 'scripts/verify-settings-groups.mjs'),
+      path.join(tmp, 'scripts/verify-settings-groups.mjs'),
+    );
+    const target = path.join(tmp, 'lib/settings-page.js');
+    const orig = fs.readFileSync(target, 'utf8');
+    console.log(`== 变异自测：在临时副本上注释掉被测的那些行，看自检会不会当场变红 ==`);
+    console.log(`临时目录：${tmp}`);
+    for (const m of MUTATIONS) {
+      const idx = orig.indexOf(m.needle);
+      if (idx < 0) {
+        console.log(`  [FAIL] ${m.name} —— 没找到要注释掉的那一行（实现改了？自检该同步改）`);
+        bad += 1;
+        continue;
+      }
+      fs.writeFileSync(target, orig.slice(0, idx) + m.comment + orig.slice(idx + m.needle.length));
+      const run = cp.spawnSync(
+        process.execPath,
+        [path.join(tmp, 'scripts/verify-settings-groups.mjs')],
+        { encoding: 'utf8', cwd: repo },
+      );
+      const out = `${run.stdout ?? ''}${run.stderr ?? ''}`;
+      const red = run.status !== 0 && out.includes(m.expect);
+      console.log(`  [${red ? '过' : '不过'}] ${m.name} —— 注释掉那一行后，自检退出码 ${run.status}`);
+      for (const line of out.split('\n').filter((l) => l.includes('[FAIL]'))) {
+        console.log(`      ${line.trim()}`);
+      }
+      if (!red) bad += 1;
+    }
+    fs.writeFileSync(target, orig);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log('');
+  if (bad === 0) {
+    console.log(`变异自测：${MUTATIONS.length} 处变异全部被自检抓住（每一处都当场变红）。`);
+    process.exit(0);
+  }
+  console.log(`变异自测：${bad}/${MUTATIONS.length} 处变异没被抓住 —— 断言漏了或太弱。`);
+  process.exit(1);
+}
+
+// 这个模式是「证明断言不是摆设」的旁证：把实现复制一份、注释掉一行、看自检会不会红。
+// 不带这个参数时走下面的正常自检（run-all-checks 跑的就是它）。
+if (process.argv.includes('--mutate')) {
+  await runMutationSelfTest();
+}
+
+
+/* ---------- 断言小工具：失败时必须点名是哪一条没过 ---------- */
+
+const failures = [];
+let total = 0;
+
+/**
+ * 记一条断言。
+ * @param {string} label 这条断言在钉什么
+ * @param {boolean} ok 断言成立吗
+ * @param {any} expected 期望值（失败时原样打出来）
+ * @param {any} actual 实际值（失败时原样打出来）
+ */
+function check(label, ok, expected, actual) {
+  total += 1;
+  if (ok) {
+    console.log(`  [过] ${label}`);
+    return true;
+  }
+  const text = `${label} —— 期望 ${expected}，实际 ${actual}`;
+  failures.push(text);
+  console.log(`  [FAIL] ${text}`);
+  return false;
+}
+
+function finish(title) {
+  if (failures.length === 0) {
+    console.log(`\n${title}：${total} 条断言全部通过。`);
+    process.exit(0);
+  }
+  console.log(`\n${title}：${failures.length}/${total} 条断言没过：`);
+  for (const item of failures) console.log(`  - ${item}`);
+  process.exit(1);
+}
+
+/* ---------- 小工具：造假行 / 看视图模型 ---------- */
+
+/** 假包行。 */
+function pkgRow(id, tools, calls) {
+  return { kind: 'package', id, title: id, sub: id, tools, calls, locked: false };
+}
+
+/** 假独立工具行（一个工具一行）。 */
+function toolRow(id, calls) {
+  return { kind: 'tool', id, title: id, sub: '', tools: [id], calls, locked: false };
+}
+
+/** 这一页认识的全部工具名（包内 + 独立 + 归属异常）。 */
+function allToolNames(rows) {
+  const names = [];
+  for (const row of rows?.packages || []) for (const t of row.tools || []) names.push(t);
+  for (const row of rows?.tools || []) names.push(row.id);
+  for (const row of rows?.anomalies || []) names.push(row.id);
+  return names;
+}
+
+/** 非 solo 的组（前缀组）。 */
+function prefixGroups(groups) {
+  return (groups || []).filter((g) => !g.solo);
+}
+
+/** solo 组（只有 1 个工具的前缀全归到这一组）。 */
+function soloGroup(groups) {
+  return (groups || []).find((g) => g.solo) || null;
+}
+
+/** 视图模型里所有节点（按 tag 过滤）。 */
+function collectNodes(node, out = []) {
+  if (node == null || typeof node !== 'object') return out;
+  if (Array.isArray(node)) {
+    for (const child of node) collectNodes(child, out);
+    return out;
+  }
+  if (typeof node.tag === 'string') out.push(node);
+  for (const child of node.children || []) collectNodes(child, out);
+  return out;
+}
+
+/** 视图模型里所有 tag === tagName 的节点。 */
+function nodesWithTag(node, tagName) {
+  return collectNodes(node).filter((n) => n.tag === tagName);
+}
+
+/** 渲染出的 HTML 里，某个 kind + id 的勾选框标签原文。 */
+function inputTag(html, kind, id) {
+  for (const match of String(html).matchAll(/<input[^>]*>/g)) {
+    const tag = match[0];
+    if (tag.includes(`data-kind="${kind}"`) && tag.includes(`data-id="${id}"`)) return tag;
+  }
+  return null;
+}
+
+/* ═══════════════ 假数据集（答案写死在断言里） ═══════════════ */
+
+/** 数据集 A：1 个前缀组（2 个工具）+ 1 个单工具前缀。 */
+const ROWS_A = {
+  packages: [pkgRow('fa-pkg-alpha', ['alpha_one', 'alpha_two'], 40)],
+  tools: [toolRow('lonely_tool', 6)],
+  anomalies: [],
+  toolCalls: { alpha_one: 30, alpha_two: 10, lonely_tool: 6 },
+};
+
+/** 数据集 B：2 个前缀组（3 + 2 个工具）+ 1 个单工具前缀（形状与 A **不同**）。 */
+const ROWS_B = {
+  packages: [
+    pkgRow('fa-pkg-alpha', ['alpha_one', 'alpha_two', 'alpha_three'], 40),
+    pkgRow('fa-pkg-beta', ['beta_one', 'beta_two'], 9),
+  ],
+  tools: [toolRow('lonely_tool', 6)],
+  anomalies: [],
+  toolCalls: {
+    alpha_one: 30, alpha_two: 10, alpha_three: 0,
+    beta_one: 8, beta_two: 1, lonely_tool: 6,
+  },
+};
+
+/**
+ * 数据集 D：一个普通前缀组 + 本插件自己的 dynamic_ 组 + 一个单工具前缀。
+ * 归属写在自己的行上（toolOwners），不依赖全局归属表 ⇒ 判定结果确定。
+ */
+const ROWS_D = {
+  packages: [pkgRow('fa-pkg-alpha', ['alpha_one', 'alpha_two'], 40)],
+  tools: [
+    toolRow('lonely_tool', 6),
+    toolRow('dynamic_tools_list', 0),
+    toolRow('dynamic_tools_invoke', 17),
+    toolRow('dynamic_tools_search', 1),
+    toolRow('dynamic_tools_status', 7),
+  ],
+  anomalies: [],
+  toolCalls: {
+    alpha_one: 30, alpha_two: 10, lonely_tool: 6,
+    dynamic_tools_list: 0, dynamic_tools_invoke: 17,
+    dynamic_tools_search: 1, dynamic_tools_status: 7,
+  },
+  toolOwners: { alpha_one: 'fa-pkg-alpha', alpha_two: 'fa-pkg-alpha' },
+};
+
+console.log('== verify-settings-groups：设置页「按前缀分组 + 展开逐个取消」自检 ==');
+
+/* ═══════════════ ① 分组是现算的，不是写死的数字 ═══════════════ */
+
+console.log('');
+console.log('① 分组现算：组名 / 组成员 / 组数都从这一页认识的工具名算出来');
+
+const groupsA = buildGroups(ROWS_A);
+const groupsB = buildGroups(ROWS_B);
+
+check(
+  '数据集 A：前缀组只有 alpha_ 一个',
+  JSON.stringify(prefixGroups(groupsA).map((g) => g.prefix)) === JSON.stringify(['alpha_']),
+  '["alpha_"]',
+  JSON.stringify(prefixGroups(groupsA).map((g) => g.prefix)),
+);
+
+// ★ 下面取成员一律用可选链：分组结果被改坏时**报断言失败**，而不是自己先崩掉
+//   （崩掉虽然也是红，但看不出是哪一条断言坏了 —— 失败信息才是证据）。
+check(
+  '数据集 A：alpha_ 组的成员是 alpha_one + alpha_two',
+  JSON.stringify(prefixGroups(groupsA)[0]?.names) === JSON.stringify(['alpha_one', 'alpha_two']),
+  '["alpha_one","alpha_two"]',
+  JSON.stringify(prefixGroups(groupsA)[0]?.names),
+);
+
+check(
+  '数据集 A：只有 1 个工具的前缀进「独立工具组」',
+  JSON.stringify(soloGroup(groupsA)?.names) === JSON.stringify(['lonely_tool']),
+  '["lonely_tool"]',
+  JSON.stringify(soloGroup(groupsA)?.names),
+);
+
+check(
+  '数据集 B：前缀组是 alpha_ + beta_ 两个（组数跟着数据走，不是写死的）',
+  JSON.stringify(prefixGroups(groupsB).map((g) => g.prefix)) === JSON.stringify(['alpha_', 'beta_']),
+  '["alpha_","beta_"]',
+  JSON.stringify(prefixGroups(groupsB).map((g) => g.prefix)),
+);
+
+check(
+  '数据集 B：beta_ 组的成员是 beta_one + beta_two',
+  JSON.stringify(prefixGroups(groupsB)[1]?.names) === JSON.stringify(['beta_one', 'beta_two']),
+  '["beta_one","beta_two"]',
+  JSON.stringify(prefixGroups(groupsB)[1]?.names),
+);
+
+check(
+  '两份形状不同的数据 ⇒ 两套不同的分组结果（组数不写死）',
+  prefixGroups(groupsA).length !== prefixGroups(groupsB).length,
+  'A 与 B 的前缀组数不相等',
+  `A=${prefixGroups(groupsA).length} / B=${prefixGroups(groupsB).length}`,
+);
+
+// 分组结果与 groupToolNames 现算的结果逐项对上（组名 + 成员）。
+for (const [tag, rows, groups] of [['A', ROWS_A, groupsA], ['B', ROWS_B, groupsB]]) {
+  const expected = groupToolNames(allToolNames(rows));
+  const actual = {
+    groups: prefixGroups(groups).map((g) => ({ prefix: g.prefix, names: g.names })),
+    solo: soloGroup(groups)?.names || [],
+  };
+  check(
+    `数据集 ${tag}：分组结果与 groupToolNames 现算的结果逐项一致`,
+    JSON.stringify(actual) === JSON.stringify(expected),
+    JSON.stringify(expected),
+    JSON.stringify(actual),
+  );
+}
+
+// 真管线（buildRows）也要现算：两份数据 ⇒ 两套不同的组。
+setRuntimeOwnership({
+  tools: {
+    alpha_one: 'fa-pkg-alpha', alpha_two: 'fa-pkg-alpha', alpha_three: 'fa-pkg-alpha',
+    beta_one: 'fa-pkg-beta', beta_two: 'fa-pkg-beta',
+  },
+});
+const rowsBig = buildRows(
+  {
+    merged: {
+      alpha_one: 30, alpha_two: 10, alpha_three: 5,
+      beta_one: 8, beta_two: 1, lonely_tool: 6,
+      dynamic_tools_invoke: 17, dynamic_tools_search: 1, dynamic_tools_status: 7,
+    },
+  },
+  ['fa-pkg-alpha', 'fa-pkg-beta'],
+  { 'fa-pkg-alpha': 'owner', 'fa-pkg-beta': 'owner' },
+);
+
+setRuntimeOwnership({ tools: { alpha_one: 'fa-pkg-alpha', alpha_two: 'fa-pkg-alpha' } });
+const rowsSmall = buildRows(
+  { merged: { alpha_one: 30, alpha_two: 10, lonely_tool: 6 } },
+  ['fa-pkg-alpha'],
+  { 'fa-pkg-alpha': 'owner' },
+);
+// 归属表是全局槽位 ⇒ 用完立刻还原成 null，不给后面的断言留残留。
+setRuntimeOwnership(null);
+
+check(
+  '真管线（buildRows）：小数据集的前缀组只有 alpha_ 一个',
+  JSON.stringify(prefixGroups(rowsSmall.groups).map((g) => g.prefix)) === JSON.stringify(['alpha_']),
+  '["alpha_"]',
+  JSON.stringify(prefixGroups(rowsSmall.groups).map((g) => g.prefix)),
+);
+
+check(
+  '真管线（buildRows）：大数据集的前缀组是 alpha_ + beta_ + dynamic_ 三个',
+  JSON.stringify(prefixGroups(rowsBig.groups).map((g) => g.prefix)) === JSON.stringify(['alpha_', 'beta_', 'dynamic_']),
+  '["alpha_","beta_","dynamic_"]',
+  JSON.stringify(prefixGroups(rowsBig.groups).map((g) => g.prefix)),
+);
+
+check(
+  '真管线（buildRows）：两份数据 ⇒ 两套不同的组数（不是写死的）',
+  (rowsSmall.groups?.length ?? 0) !== (rowsBig.groups?.length ?? 0),
+  '小数据集与大数据集的组数不相等',
+  `小=${rowsSmall.groups?.length ?? 0} / 大=${rowsBig.groups?.length ?? 0}`,
+);
+
+check(
+  '真管线（buildRows）：alpha_ 组成员与 groupToolNames 现算结果一致',
+  JSON.stringify(
+    prefixGroups(rowsBig.groups).find((g) => g.prefix === 'alpha_')?.names,
+  ) === JSON.stringify(['alpha_one', 'alpha_three', 'alpha_two']),
+  '["alpha_one","alpha_three","alpha_two"]',
+  JSON.stringify(prefixGroups(rowsBig.groups).find((g) => g.prefix === 'alpha_')?.names),
+);
+
+/* ═══════════════ ② dynamic_ 组取消不了 ═══════════════ */
+
+console.log('');
+console.log('② 本插件自己的 dynamic_ 组：勾选框禁用，取消不了');
+
+const groupsD = buildGroups(ROWS_D);
+const dynamicGroup = groupsD.find((g) => g.prefix === 'dynamic_');
+const alphaGroup = groupsD.find((g) => g.prefix === 'alpha_');
+
+check('dynamic_ 组存在（页面上有一组本插件自己的元工具）', !!dynamicGroup, '存在', dynamicGroup ? '存在' : '没有');
+check(
+  'dynamic_ 组的成员全是本插件自己的元工具',
+  !!dynamicGroup && dynamicGroup.tools.every((t) => String(t.id).startsWith(SELF_TOOL_PREFIX)),
+  `全部以 ${SELF_TOOL_PREFIX} 开头`,
+  JSON.stringify(dynamicGroup?.tools.map((t) => t.id)),
+);
+check(
+  'dynamic_ 组整体标记为「一个都取消不了」',
+  dynamicGroup?.locked === true,
+  true,
+  dynamicGroup?.locked,
+);
+
+const selectionD = {
+  packages: [],
+  tools: ['alpha_one', 'alpha_two', 'dynamic_tools_invoke', 'dynamic_tools_search', 'dynamic_tools_status'],
+  allPackages: false,
+  allTools: false,
+};
+
+const vmD = buildViewModel({
+  rows: { ...ROWS_D, groups: groupsD, balance: null, hasStats: true },
+  selection: selectionD,
+});
+const htmlD = renderToHtml(vmD);
+
+const dynamicGroupInput = inputTag(htmlD, 'group', 'dynamic_');
+const alphaGroupInput = inputTag(htmlD, 'group', 'alpha_');
+
+check('dynamic_ 组的勾选框渲染出来了', !!dynamicGroupInput, '有', dynamicGroupInput ? '有' : '没有');
+check(
+  'dynamic_ 组的勾选框是禁用态（点不动）',
+  !!dynamicGroupInput && dynamicGroupInput.includes('disabled='),
+  '标签里带 disabled',
+  dynamicGroupInput,
+);
+check(
+  '普通组的勾选框不是禁用态（否则整页都点不动）',
+  !!alphaGroupInput && !alphaGroupInput.includes('disabled='),
+  '标签里不带 disabled',
+  alphaGroupInput,
+);
+check(
+  'dynamic_ 组里每个工具的勾选框也是禁用态',
+  ['dynamic_tools_list', 'dynamic_tools_invoke', 'dynamic_tools_search', 'dynamic_tools_status']
+    .every((name) => {
+      const tag = inputTag(htmlD, 'group-tool', name);
+      return !!tag && tag.includes('disabled=');
+    }),
+  '四个都是禁用态',
+  JSON.stringify(['dynamic_tools_list', 'dynamic_tools_invoke', 'dynamic_tools_search', 'dynamic_tools_status']
+    .map((name) => inputTag(htmlD, 'group-tool', name))),
+);
+
+const afterDynamicGroupOff = toggleSelection(selectionD, dynamicGroup, false, ROWS_D);
+check(
+  '取消 dynamic_ 组：组里的工具一个都没被摘掉（取消不了）',
+  JSON.stringify(afterDynamicGroupOff.tools) === JSON.stringify(selectionD.tools),
+  JSON.stringify(selectionD.tools),
+  JSON.stringify(afterDynamicGroupOff.tools),
+);
+
+const afterDynamicToolOff = toggleSelection(
+  selectionD,
+  { kind: 'group-tool', id: 'dynamic_tools_invoke' },
+  false,
+  ROWS_D,
+);
+check(
+  '取消 dynamic_ 组里的单个工具：那个工具没有被摘掉（取消不了）',
+  JSON.stringify(afterDynamicToolOff.tools) === JSON.stringify(selectionD.tools),
+  JSON.stringify(selectionD.tools),
+  JSON.stringify(afterDynamicToolOff.tools),
+);
+
+/* ═══════════════ ③ 展开后能逐个取消 ═══════════════ */
+
+console.log('');
+console.log('③ 展开后能逐个取消：每个工具一个独立勾选框，取消只摘掉那一个');
+
+const detailsNodes = nodesWithTag(vmD, 'details');
+check(
+  '每个组都有一个可展开区块（details）',
+  detailsNodes.length === groupsD.length,
+  `${groupsD.length} 个`,
+  `${detailsNodes.length} 个`,
+);
+check(
+  '每个可展开区块都有展开标题（summary）',
+  nodesWithTag(vmD, 'summary').length === groupsD.length,
+  `${groupsD.length} 个`,
+  `${nodesWithTag(vmD, 'summary').length} 个`,
+);
+
+const groupToolInputs = [...htmlD.matchAll(/<input[^>]*>/g)]
+  .map((m) => m[0])
+  .filter((tag) => tag.includes('data-kind="group-tool"'));
+const totalToolCount = groupsD.reduce((sum, g) => sum + (g.names?.length || 0), 0);
+check(
+  '展开后每个工具一个独立勾选框',
+  groupToolInputs.length === totalToolCount,
+  `${totalToolCount} 个`,
+  `${groupToolInputs.length} 个`,
+);
+
+check(
+  '每个可展开区块里装的正好是这一组的工具（顺序对得上）',
+  detailsNodes.every((node, index) => {
+    const ids = collectNodes(node)
+      .filter((n) => n.tag === 'input' && n.props?.['data-kind'] === 'group-tool')
+      .map((n) => n.props['data-id'])
+      .sort();
+    return JSON.stringify(ids) === JSON.stringify([...(groupsD[index]?.names || [])].sort());
+  }),
+  JSON.stringify(groupsD.map((g) => [...g.names].sort())),
+  JSON.stringify(detailsNodes.map((node) => collectNodes(node)
+    .filter((n) => n.tag === 'input' && n.props?.['data-kind'] === 'group-tool')
+    .map((n) => n.props['data-id'])
+    .sort())),
+);
+
+// 取消组里的单个工具：只有它被摘掉，同组别的工具照旧常驻。
+const selectionP = {
+  packages: ['fa-pkg-alpha'],
+  tools: ['alpha_one', 'alpha_two'],
+  allPackages: false,
+  allTools: false,
+};
+const afterOneToolOff = toggleSelection(
+  selectionP,
+  { kind: 'group-tool', id: 'alpha_two' },
+  false,
+  ROWS_D,
+);
+
+check(
+  '取消 alpha_two：alpha_two 不在常驻工具名单里了',
+  !afterOneToolOff.tools.includes('alpha_two'),
+  '不含 alpha_two',
+  JSON.stringify(afterOneToolOff.tools),
+);
+check(
+  '取消 alpha_two：同组的 alpha_one 还在常驻工具名单里（只摘掉那一个）',
+  afterOneToolOff.tools.includes('alpha_one'),
+  '含 alpha_one',
+  JSON.stringify(afterOneToolOff.tools),
+);
+check(
+  '取消 alpha_two：它靠的包 fa-pkg-alpha 被摘出常驻包名单（否则取消会被包规则拉回来）',
+  !afterOneToolOff.packages.includes('fa-pkg-alpha'),
+  '不含 fa-pkg-alpha',
+  JSON.stringify(afterOneToolOff.packages),
+);
+check(
+  '取消 alpha_two：allTools 标志变成 false（从「全选」落回具体名单）',
+  afterOneToolOff.allTools === false,
+  false,
+  afterOneToolOff.allTools,
+);
+
+// 写进配置的那两个键也要如实反映「只取消了一个」。
+const configAfter = selectionToConfig(afterOneToolOff);
+check(
+  '写进配置的 residentTools 里没有 alpha_two',
+  !configAfter.residentTools.includes('alpha_two'),
+  '不含 alpha_two',
+  JSON.stringify(configAfter.residentTools),
+);
+check(
+  '写进配置的 residentTools 里还有 alpha_one',
+  configAfter.residentTools.includes('alpha_one'),
+  '含 alpha_one',
+  JSON.stringify(configAfter.residentTools),
+);
+check(
+  '写进配置的 residentPackages 里没有 fa-pkg-alpha（取消真的落到了配置上）',
+  !configAfter.residentPackages.includes('fa-pkg-alpha'),
+  '不含 fa-pkg-alpha',
+  JSON.stringify(configAfter.residentPackages),
+);
+
+// 整组勾上 / 整组取消。
+const afterGroupOn = toggleSelection(
+  { packages: [], tools: [], allPackages: false, allTools: false },
+  alphaGroup,
+  true,
+  ROWS_D,
+);
+check(
+  '勾上整组 alpha_：两个工具都进常驻工具名单',
+  afterGroupOn.tools.includes('alpha_one') && afterGroupOn.tools.includes('alpha_two'),
+  '含 alpha_one 与 alpha_two',
+  JSON.stringify(afterGroupOn.tools),
+);
+
+const afterGroupOff = toggleSelection(
+  { packages: [], tools: ['alpha_one', 'alpha_two'], allPackages: false, allTools: false },
+  alphaGroup,
+  false,
+  ROWS_D,
+);
+check(
+  '取消整组 alpha_：两个工具都被摘掉',
+  !afterGroupOff.tools.includes('alpha_one') && !afterGroupOff.tools.includes('alpha_two'),
+  '两个都不在',
+  JSON.stringify(afterGroupOff.tools),
+);
+
+/* ═══════════════ ④ 漂移哨兵：页面那份与宿主那份必须一致 ═══════════════ */
+
+console.log('');
+console.log('④ 漂移哨兵：页面那份分组算法与 lib/index.js 那份逐字一致');
+
+const hostIndex = await import('../lib/index.js');
+const driftSample = ['ops_bash', 'ops_grep', 'web_search', 'todo_write', 'ask_user_question', 'x_y_z'];
+check(
+  '页面那份分组算法与 lib/index.js 那份结果一致（两份副本没漂移）',
+  typeof hostIndex.groupToolNames === 'function'
+    && JSON.stringify(hostIndex.groupToolNames(driftSample)) === JSON.stringify(groupToolNames(driftSample)),
+  JSON.stringify(groupToolNames(driftSample)),
+  typeof hostIndex.groupToolNames === 'function'
+    ? JSON.stringify(hostIndex.groupToolNames(driftSample))
+    : 'lib/index.js 没有导出这个函数',
+);
+
+finish('verify-settings-groups');
