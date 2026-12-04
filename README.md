@@ -206,6 +206,7 @@ node scripts/verify-removed-tools.mjs             # 已删工具（tool_search /
 node scripts/verify-save-fallback.mjs             # 本地退路 config.json 能存也能读回来
 node scripts/verify-save-reason.mjs               # 保存失败时 reason 说清断在哪一环
 node scripts/verify-settings-count.mjs            # 设置页「计数」：包行显示的工具数对不对
+node scripts/verify-settings-groups.mjs           # 设置页按前缀分组、组可展开逐个取消、名单来自宿主工具表
 node scripts/verify-settings-route.mjs            # 宿主侧设置路由真注册到 webServer
 node scripts/verify-status-schema.mjs             # 工具返回值里不许有 null（宿主严格 schema）
 node scripts/verify-syntax.mjs                    # 三个关键源文件都能被 Node 解析（node --check）
