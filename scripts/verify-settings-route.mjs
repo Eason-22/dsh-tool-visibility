@@ -20,13 +20,23 @@
 import {
   SETTINGS_ROUTE_PATH,
   WRITABLE_KEYS,
+  OWNERSHIP_FIELDS,
+  pickOwnership,
   registerSettingsRoute,
 } from '../lib/settings-route.js';
 import { LOCAL_CONFIG_KEYS } from '../lib/policy.js';
 import {
   SETTINGS_ROUTE_PATH as PAGE_ROUTE_PATH,
   saveResidentConfig,
+  fetchLiveOwnership,
+  applyLiveOwnership,
+  getOwnershipSource,
 } from '../lib/settings-page.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 let failures = 0;
 const check = (name, ok, detail) => {
@@ -307,8 +317,136 @@ check('路由回了失败时把宿主的原文带出来',
   routeErrorResult.ok === false && String(routeErrorResult.reason).includes('宿主没有提供 configEditor'),
   routeErrorResult.reason);
 
+/* ── 9. GET 里带「宿主此刻的归属表」（task-9）───────────────────────────────── */
+
+console.log('');
+console.log('⑨ GET 带实时归属表（页面打开那一刻向宿主要，而不是用构建期烘的那份）');
+
+/**
+ * 假的「宿主此刻的归属表」：三个工具、两个归属、一个宿主自带包。
+ * 与真机无关 —— 自检只钉**形状与口径**，不钉真机数字。
+ */
+const FAKE_LIVE = {
+  degraded: false,
+  tools: { live_alpha: 'fa-pkg-live', live_beta: 'fa-pkg-live' },
+  hostPackageTools: { live_gamma: '@deepseek-ai/dsh-tool-web' },
+  hostToolNames: ['live_alpha', 'live_beta', 'live_gamma'],
+  verdicts: { 'fa-pkg-live': 'owner' },
+};
+
+const liveHost = makeHost({ withWebServer: true });
+registerSettingsRoute({
+  ctx: liveHost.ctx,
+  current: { residentPackages: [], residentTools: [] },
+  packageName: 'dsh-dynamic-tools',
+  getOwnership: () => FAKE_LIVE,
+});
+const liveReq = makeReq({ method: 'GET' });
+const liveRes = makeRes();
+liveHost.registered[0].handler(liveReq, liveRes);
+const liveBody = liveRes.json();
+check('GET 返回体里带上了 ownership（宿主此刻的归属表）',
+  Boolean(liveBody && liveBody.ownership && typeof liveBody.ownership === 'object'),
+  JSON.stringify(liveBody).slice(0, 200));
+check('ownership 的形状就是那五个键（不多不少）',
+  JSON.stringify(Object.keys(liveBody.ownership || {}).sort())
+  === JSON.stringify([...OWNERSHIP_FIELDS].sort()),
+  JSON.stringify(Object.keys(liveBody.ownership || {})));
+check('ownership.hostToolNames 就是宿主此刻注册着的工具名',
+  Array.isArray(liveBody.ownership?.hostToolNames)
+  && liveBody.ownership.hostToolNames.join(',') === FAKE_LIVE.hostToolNames.join(','),
+  JSON.stringify(liveBody.ownership?.hostToolNames));
+check('ownership.tools 是「工具 → 包」的真归属',
+  liveBody.ownership?.tools?.live_alpha === 'fa-pkg-live',
+  JSON.stringify(liveBody.ownership?.tools));
+check('GET 原来那三个键一个没少（ok / value / routeRegistered）',
+  liveBody.ok === true && liveBody.routeRegistered === true && liveBody.value
+  && typeof liveBody.value === 'object',
+  JSON.stringify(liveBody).slice(0, 200));
+check('归属表只挑了那五个键（页面上用不着的字段没挂上去）',
+  JSON.stringify(Object.keys(pickOwnership(FAKE_LIVE)).sort())
+  === JSON.stringify([...OWNERSHIP_FIELDS].sort()),
+  JSON.stringify(Object.keys(pickOwnership(FAKE_LIVE))));
+
+// 宿主还没算好归属（槽位是 null）⇒ GET 给一份空表 ⇒ 浏览器据此降级。
+const emptyHost = makeHost({ withWebServer: true });
+registerSettingsRoute({
+  ctx: emptyHost.ctx,
+  current: {},
+  packageName: 'dsh-dynamic-tools',
+  getOwnership: () => null,
+});
+const emptyReq = makeReq({ method: 'GET' });
+const emptyRes = makeRes();
+emptyHost.registered[0].handler(emptyReq, emptyRes);
+const emptyBody = emptyRes.json();
+check('宿主没有归属表时 GET 仍然 200（不报错、不挡页面）',
+  emptyRes.statusCode === 200 && emptyBody.ok === true, `${emptyRes.statusCode} ${emptyRes.body}`);
+check('宿主没有归属表时 ownership 是空表（浏览器据此退回构建期那份）',
+  Boolean(emptyBody.ownership)
+  && emptyBody.ownership.hostToolNames.length === 0
+  && Object.keys(emptyBody.ownership.tools).length === 0,
+  JSON.stringify(emptyBody.ownership));
+
+/* ── 10. 浏览器侧：拿到就实时、拿不到就降级 ────────────────────────────────── */
+
+console.log('');
+console.log('⑩ 浏览器侧判定：实时 vs 降级（fetch 失败不许白屏、不许报错）');
+
+// ★ 顺序要紧：降级那几条必须**先**跑（OWNERSHIP_SOURCE 一旦变成 live 就回不去了）。
+check('页面刚打开、还没向宿主要时，判定是「构建期那份」',
+  getOwnershipSource() === 'baked', getOwnershipSource());
+
+const downLive = await fetchLiveOwnership({
+  fetch: async () => { throw new Error('connect ECONNREFUSED 127.0.0.1:63666'); },
+});
+check('fetch 连不上时返回 null（不抛错、不弹窗）',
+  downLive === null, JSON.stringify(downLive));
+check('fetch 连不上时判定仍是「降级」（来源还是构建期那份）',
+  getOwnershipSource() === 'baked', getOwnershipSource());
+
+const notFoundLive = await fetchLiveOwnership({
+  fetch: async () => ({ status: 404, json: async () => { throw new Error('not json'); } }),
+});
+check('路由 404 时返回 null（退回构建期那份）',
+  notFoundLive === null, JSON.stringify(notFoundLive));
+
+const noOwnershipLive = await fetchLiveOwnership({
+  fetch: async () => ({ status: 200, json: async () => ({ ok: true, value: {} }) }),
+});
+check('响应里没有 ownership 时返回 null（退回构建期那份）',
+  noOwnershipLive === null, JSON.stringify(noOwnershipLive));
+
+const emptyLive = await fetchLiveOwnership({
+  fetch: async () => ({
+    status: 200,
+    json: async () => ({ ok: true, ownership: { hostToolNames: [], tools: {} } }),
+  }),
+});
+check('宿主给的是空表时返回 null（别把页面清成空白）',
+  emptyLive === null, JSON.stringify(emptyLive));
+check('到这一步为止判定仍是「降级」',
+  getOwnershipSource() === 'baked', getOwnershipSource());
+
+const okLive = await fetchLiveOwnership({
+  fetch: async () => ({ status: 200, json: async () => liveBody }),
+});
+check('拿到宿主那份时返回的就是它（hostToolNames 逐项对得上）',
+  Boolean(okLive) && okLive.hostToolNames.join(',') === FAKE_LIVE.hostToolNames.join(','),
+  JSON.stringify(okLive?.hostToolNames));
+check('拿到宿主那份时判定切到「实时」',
+  applyLiveOwnership(okLive) === true && getOwnershipSource() === 'live',
+  getOwnershipSource());
+
+// 降级兜底**不许被删**：构建期那份还在产物里（fetch 失败时页面显示的就是它）。
+const clientSrc = fs.readFileSync(path.join(REPO, 'lib', 'client.js'), 'utf8');
+check('构建期烘进去那份**还在**产物里（降级兜底没被删）',
+  clientSrc.includes('const __DT_OWNERSHIP__ = {')
+  && clientSrc.includes('setRuntimeOwnership(__DT_OWNERSHIP__);'),
+  'lib/client.js 里找不到 __DT_OWNERSHIP__');
+
 console.log('');
 console.log(failures === 0
-  ? '结论：PASS（路由注册 + 重试 + configEditor 写盘 + 如实报错 全都对）'
+  ? '结论：PASS（路由注册 + 重试 + configEditor 写盘 + 如实报错 + 实时归属表 全都对）'
   : `结论：FAIL（${failures} 条断言没过）`);
 process.exit(failures === 0 ? 0 : 1);

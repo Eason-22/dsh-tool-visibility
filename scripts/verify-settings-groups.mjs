@@ -43,6 +43,8 @@ import {
   renderToHtml,
   selectionToConfig,
   toggleSelection,
+  loadLiveRows,
+  getOwnershipSource,
   SELF_META_TOOLS,
   SELF_TOOL_PREFIX,
 } from '../lib/settings-page.js';
@@ -780,5 +782,94 @@ check(
   '在名单里',
   checkFiles.includes('verify-live-narrow.mjs') ? '在名单里' : '不在名单里（名单变了）',
 );
+
+/* ═══════════════ ⑦ 名单从哪来：页面打开时向宿主要（实时），拿不到退回烘进去那份 ═══════════════ */
+
+console.log('');
+console.log('⑦ 名单来源：页面打开那一刻向宿主要实时表；拿不到就退回构建期那份（不白屏）');
+
+/**
+ * 假的「构建期烘进去那份」（= 降级兜底）：只有 baked_one。
+ * 页面刚打开时槽位里装的就是它（产物里 setRuntimeOwnership(__DT_OWNERSHIP__) 装的）。
+ */
+const BAKED = {
+  degraded: false,
+  tools: { baked_one: 'fa-pkg-baked' },
+  hostPackageTools: {},
+  hostToolNames: ['baked_one'],
+  verdicts: { 'fa-pkg-baked': 'owner' },
+};
+
+/** 假的「宿主此刻那份」：只有 live_one。 */
+const LIVE = {
+  degraded: false,
+  tools: { live_one: 'fa-pkg-live' },
+  hostPackageTools: {},
+  hostToolNames: ['live_one'],
+  verdicts: { 'fa-pkg-live': 'owner' },
+};
+
+/** 假的宿主客户端 ctx：能给实时包清单。 */
+const fakeCtx = {
+  remote: {
+    pluginInventory: {
+      list: async () => ({
+        ok: true,
+        value: { entries: [{ moduleName: 'fa-pkg-live', enabled: true }] },
+      }),
+    },
+  },
+};
+
+// ① 降级：fetch 拿不到 ⇒ 页面照常用烘进去那份（名单不为空、不白屏、不返回 null）。
+setRuntimeOwnership(BAKED);
+const degradedRows = await loadLiveRows(fakeCtx, { merged: {} }, BAKED.verdicts, {
+  fetch: async () => { throw new Error('connect ECONNREFUSED 127.0.0.1:63666'); },
+});
+const degradedNames = new Set(allToolNames(degradedRows || {}));
+check(
+  '⑦.1 fetch 拿不到时页面**照常有工具列表**（不白屏、不返回 null）',
+  degradedRows !== null && degradedNames.size > 0,
+  '非 null 且名单非空',
+  `rows=${degradedRows === null ? 'null' : '有'}，名单 ${degradedNames.size} 个`,
+);
+check(
+  '⑦.2 fetch 拿不到时用的是**构建期那份**（baked_one 在、宿主的 live_one 不在）',
+  degradedNames.has('baked_one') && !degradedNames.has('live_one'),
+  'baked_one 在 / live_one 不在',
+  [...degradedNames].join(','),
+);
+check(
+  '⑦.3 fetch 拿不到时判定是「降级」',
+  getOwnershipSource() === 'baked',
+  getOwnershipSource(),
+);
+
+// ② 实时：fetch 拿到 ⇒ 用宿主此刻那份（baked_one 让位给 live_one）。
+const liveRowsNow = await loadLiveRows(fakeCtx, { merged: {} }, BAKED.verdicts, {
+  fetch: async () => ({
+    status: 200,
+    json: async () => ({ ok: true, value: {}, routeRegistered: true, ownership: LIVE }),
+  }),
+});
+const liveNamesNow = new Set(allToolNames(liveRowsNow || {}));
+check(
+  '⑦.4 拿到宿主那份时页面上是**实时的**名单（live_one 在、baked_one 不在）',
+  liveNamesNow.has('live_one') && !liveNamesNow.has('baked_one'),
+  'live_one 在 / baked_one 不在',
+  [...liveNamesNow].join(','),
+);
+check(
+  '⑦.5 拿到宿主那份时判定是「实时」',
+  getOwnershipSource() === 'live',
+  getOwnershipSource(),
+);
+check(
+  '⑦.6 实时名单里本插件自己的两个元工具仍然在',
+  SELF_META_TOOLS.every((name) => liveNamesNow.has(name)),
+  JSON.stringify(SELF_META_TOOLS),
+  JSON.stringify(SELF_META_TOOLS.filter((name) => liveNamesNow.has(name))),
+);
+setRuntimeOwnership(null);   // 还原：不留残留给后面的人
 
 finish('verify-settings-groups');
