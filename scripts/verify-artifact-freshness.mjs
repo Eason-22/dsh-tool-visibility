@@ -10,16 +10,22 @@
  *   以后用户装/卸插件、开关插件，磁盘上的判定表变了，页面还在用旧的那份，
  *   **安静地用错数据**。
  *
- *   所以构建时（scripts/build-settings-client.mjs）把 `fingerprint` / `scannedAt`
- *   一起烘进 `__DT_VERDICTS_META__`，这个脚本负责比对：
+ *   所以构建时（scripts/build-settings-client.mjs）把 `fingerprint` 烘进
+ *   `__DT_VERDICTS_META__`，这个脚本负责比对：
  *
- *     磁盘上 tool-ownership.json 的 fingerprint / scannedAt / verdicts 条数
+ *     磁盘上 tool-ownership.json 的 fingerprint / verdicts 条数
  *     产物 lib/client.js 里 __DT_VERDICTS_META__ 的对应值
+ *
+ *   ★ **只烘 fingerprint，不烘 scannedAt（扫描时刻）**：
+ *     扫描时刻是**易变数据** —— 宿主每次重扫判定表都会把它刷新成新的时刻，
+ *     而判定表内容可能一个字都没变。把时刻烘进产物，产物就变成「只由时刻决定」：
+ *     宿主每重启一次，自检就报一次「产物过期」，而内容其实是对的（假红）。
+ *     指纹才是「内容变没变」的判据 —— 指纹不变，产物就不会假过期。
  *
  * 三档判定：
  *   1. 两边指纹相同   → 通过（产物是最新的）
  *   2. 两边指纹不同   → **不过**（产物过期），退出码非 0，并打印
- *                       「产物是哪一刻烘的 / 磁盘上的是哪一刻」
+ *                       「产物里的指纹 / 磁盘上的指纹」+ 各自的条数
  *                       + 一句能直接粘的修法
  *   3. 任一边没有指纹 → 通过但提醒（老文件没法核对，**不是**过期）
  *
@@ -188,14 +194,14 @@ function printDisk(disk) {
 
 function printArtifact(artifact, disk) {
   console.log(`  产物指纹：${artifact.fingerprint ?? '（没有 —— 老产物里没烘指纹）'}`);
-  console.log(`  产物烘焙时刻：${artifact.scannedAt ?? '（没有 —— 老产物里没烘时刻）'}`);
+  console.log('  产物烘焙时刻：（产物不再烘时刻 —— 判据只看指纹）');
   console.log(`  产物判定表条数：${artifact.count ?? '（没有）'}`);
 
   const verdict = decide(disk, artifact);
   if (verdict.status === 'stale') {
     console.log('  对不上：**指纹不同 —— 产物已过期**');
-    console.log(`    产物是哪一刻烘的：${artifact.scannedAt ?? '（没记录时刻）'}（${artifact.count ?? 0} 个包）`);
-    console.log(`    磁盘上的是哪一刻：${disk.scannedAt ?? '（没记录时刻）'}（${disk.count} 个包）`);
+    console.log(`    产物里的指纹：${artifact.fingerprint ?? '（没有）'}（${artifact.count ?? 0} 个包）`);
+    console.log(`    磁盘上的指纹：${disk.fingerprint ?? '（没有）'}（${disk.count} 个包）`);
     console.log(`    修法：${FIX_COMMAND}`);
     return verdict;
   }
@@ -250,11 +256,11 @@ function main() {
     const meta = readArtifact(artifact.file);
     if (!meta.exists) {
       console.log('  产物指纹：（产物文件不存在）');
-      console.log('  产物烘焙时刻：（没有）');
+      console.log('  产物烘焙时刻：（产物文件不存在 —— 判据只看指纹）');
       console.log('  产物判定表条数：（没有）');
     } else if (meta.broken) {
       console.log('  产物指纹：（读不了）');
-      console.log('  产物烘焙时刻：（读不了）');
+      console.log('  产物烘焙时刻：（产物读不了 —— 判据只看指纹）');
       console.log('  产物判定表条数：（读不了）');
     }
     const verdict = printArtifact(meta, disk);

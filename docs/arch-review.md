@@ -6,7 +6,7 @@
 
 > **2026-12-04 后续变更（本文档已同步，别照着找不到文件）**：本报告点名分析的「工具名单登记表」模块（`lib/` 下那个 479 行的）**已于 2026-12-04 整体删除**，它该产出的那份 JSON 也从来不存在。下文凡提到它，一律写成「**登记表模块**」/「**登记表产物 JSON**」，不再保留文件名 —— 那个文件已经不在库里了。
 > 唯一留用的符号 `readPersistedHostToolNames` 已挪进 `lib/tool-ownership.js:435`（`lib/index.js:129` 从那儿 import）。
-> 表里的行数、导入图、状态文件清单都是**调查当天**的读数；删掉这个模块后 `lib/` 从 11 个文件变成 10 个。
+> 表里的导入图、状态文件清单都是**调查当天**的读数；删掉这个模块后 `lib/` 从 11 个文件变成 10 个。
 
 ---
 
@@ -19,21 +19,25 @@
 
 ## 1. 模块职责表
 
-`lib/` 共 11 个文件 / 14718 行（`wc -l lib/*.js`）。`lib/client.js` 是**构建产物**（343 KB，`.gitignore` 里已排除，由 `scripts/build-settings-client.mjs` 从 `lib/packages.js` + `lib/settings-page.js` 转成 classic script 生成），不是手写源码。
+`lib/` 下的文件与行数见 `wc -l lib/*.js`（行数每次改代码就过期，不写进文档）。`lib/client.js` 是**构建产物**（343 KB，`.gitignore` 里已排除，由 `scripts/build-settings-client.mjs` 从 `lib/packages.js` + `lib/settings-page.js` 转成 classic script 生成），不是手写源码。
 
-| 文件 | 行数 | 职责 | 主要导出 | 被谁 import |
-|---|---|---|---|---|
-| `lib/index.js` | 3556 | **宿主接线层**：导出 `name`/`inject`/`Config`/`apply`；装事件钩子（assemble / pre-execute / pre-step / agent created）；注册 3 个元工具；算 deny 名单并调 `tools.restrict`；落 runtime/boot 读数 | `name`, `inject`, `META_TOOLS`, `DEFAULTS`, `Config`, `mainAgentHiddenToolNames`, `delegationDepthOf`, `isMainAgent`, `collectRestrictableNames`, `signatureOfNames`, `plainConfig`, `apply` | ——（入口） |
-| `lib/policy.js` | 837 | **判定层**：谁常驻 / 谁按需（`decide`）；保护名单（`PROTECT_TOOLS` 等）；本地配置读写（`config.json`） | `PROTECT_*`, `protectedToolsFrom`, `isProtectedToolName`, `decide`, `describeLearned`, `estimateTokens`, `compilePattern`, `toMatcher`, `normalizeConfig`, `normalizeLearned`, `readLocalConfig`, `writeLocalConfig`, `applyLocalConfig`, `LOCAL_CONFIG_FILE` | `index.js`, `settings-page.js`, `settings-route.js` |
-| `lib/packages.js` | 810 | **包映射 + 归属内存态**：静态包表、`resolveOwner`/`packageOf`/`isResident`、运行时归属与缓存的内存镜像 | `PACKAGE_INFO`, `canonicalPackage`, `DEFAULT_RESIDENT_*`, `HOST_BUILTIN_TOOLS`, `MAIN_AGENT_HIDDEN`, `resolveOwner`, `packageOf`, `isResident`, `describePackage`, `setRuntimeOwnership`, `setOwnerCache`, `installOwnerAccounting`, … | `index.js`, `policy.js`, `tool-ownership.js`, `settings-page.js` |
-| `lib/official-bundles.js` | 149 | 官方「组合包」名单与分类 | `OFFICIAL_BUNDLE_SOURCE`, `OPTIONAL_BUNDLES`, `ON_DEMAND_BUNDLES`, `OFFICIAL_BUNDLES`, `isOfficialBundle`, `officialBundleKind`, `officialBundleSourceNote` | `packages.js` |
-| `lib/tool-ownership.js` | 2149 | **运行时工具归属**：扫插件源码算「工具→包」；宿主 app.asar 定位；归属缓存读写；写 JSON 原子写 | `loadOwnership`, `saveOwnerCache`, `loadOwnerCache`, `writeJsonAtomic`, `readAutorestartWatch`, `writeOwnToolWatch`, `currentOwnerEnv`, `resolveInstalledPackages`, `hostBundledPackageNames`, `packageOrigin`, … | `index.js` |
-| `lib/tool-scan.js` | 1104 | **源码扫描器**：从插件源码里抠出注册的工具名 / patch 条目 | `toHostToolSet`, `readHostToolRegistry`, `extractFromSource`, `scanPackageToolNames` + 24 个 `export {}` | `tool-ownership.js` |
-| ~~登记表模块~~（原 479 行） | 479 | **工具名单登记表**（2026-12 新增，task-90/92）：现场采一份「现在有哪些工具」并落一份登记表产物 JSON | `collectFromContext`, `collectRegistry`, `scheduleRegistryCapture`, `writeRegistryFile`, `readRegistryFile`, `readAutorestartRegistry`, `readPersistedHostToolNames`, `resolveDataDir`, … | `index.js`（**只 import 了 1 个符号**，见 §4）——**该模块已于 2026-12-04 整体删除**；留下的 `readPersistedHostToolNames` 已挪进 `lib/tool-ownership.js:435` |
-| `lib/settings-page.js` | 2055 | **设置页视图模型**：包行构建、筛选、统计、保存三条路 | `buildRows`, `classifyOwnership`, `filterRows`, `filterEmptyPackages`, `summarize`, `computeStats`, `selectionFromConfig`, `selectionToConfig`, `saveResidentConfig*`, `registerSettingsSection`, `PAGE_COPY` … | **只被 `scripts/build-settings-client.mjs` 与 verify 脚本 import**（浏览器半侧走 bundle） |
-| `lib/settings-route.js` | 311 | 宿主侧 HTTP 设置路由（浏览器半侧拿不到 `configEditor`，靠宿主代劳） | `registerSettingsRoute`, `SETTINGS_ROUTE_PATH`, `SETTINGS_ROUTE_NAME`, `resolveConfigEditor`, `findOwnEntry` | `index.js` |
-| `lib/artifact-freshness.js` | 234 | **产物过期检测**：`lib/client.js` 里烘的判定表是否还新鲜 | `checkArtifactFreshness`, `evaluateFreshness`, `readArtifactFingerprint`, `formatStaleWarning`, `FRESHNESS_FIX_COMMAND` | `index.js` |
-| `lib/client.js` | 3034 | **构建产物**（浏览器半侧 classic script）。**不在 git 里**（`.gitignore` 第 3 行），宿主实际加载的是它 | 无（classic script，无 ESM export） | 宿主按 `package.json` `exports["./client"]` 加载 |
+| 文件 | 职责 | 主要导出 | 被谁 import |
+|---|---|---|---|
+| `lib/index.js` | **宿主接线层**：导出 `name`/`inject`/`Config`/`apply`；装事件钩子（assemble / pre-execute / pre-step / agent created）；注册 2 个元工具；算 deny 名单并调 `tools.restrict`；落 runtime/boot 读数 | `name`, `inject`, `META_TOOLS`, `DEFAULTS`, `Config`, `mainAgentHiddenToolNames`, `delegationDepthOf`, `isMainAgent`, `collectRestrictableNames`, `signatureOfNames`, `plainConfig`, `apply` | ——（入口） |
+| `lib/policy.js` | **判定层**：谁常驻 / 谁按需（`decide`）；保护名单（`PROTECT_TOOLS` 等；**自 2026-12-04 起只用于诊断，不参与「收不收」**）；本地配置读写（`config.json`） | `PROTECT_*`, `protectedToolsFrom`, `isProtectedToolName`, `decide`, `describeLearned`, `estimateTokens`, `compilePattern`, `toMatcher`, `normalizeConfig`, `normalizeLearned`, `readLocalConfig`, `writeLocalConfig`, `applyLocalConfig`, `LOCAL_CONFIG_FILE` | `index.js`, `settings-page.js`, `settings-route.js` |
+| `lib/packages.js` | **包映射 + 归属内存态**：静态包表、`resolveOwner`/`packageOf`/`isResident`、运行时归属与缓存的内存镜像 | `PACKAGE_INFO`, `canonicalPackage`, `DEFAULT_RESIDENT_*`, `HOST_BUILTIN_TOOLS`, `MAIN_AGENT_HIDDEN`, `resolveOwner`, `packageOf`, `isResident`, `describePackage`, `setRuntimeOwnership`, `setOwnerCache`, `installOwnerAccounting`, … | `index.js`, `policy.js`, `tool-ownership.js`, `settings-page.js` |
+| `lib/official-bundles.js` | 官方「组合包」名单与分类 | `OFFICIAL_BUNDLE_SOURCE`, `OPTIONAL_BUNDLES`, `ON_DEMAND_BUNDLES`, `OFFICIAL_BUNDLES`, `isOfficialBundle`, `officialBundleKind`, `officialBundleSourceNote` | `packages.js` |
+| `lib/tool-ownership.js` | **运行时工具归属**：扫插件源码算「工具→包」；宿主 app.asar 定位；归属缓存读写；写 JSON 原子写 | `loadOwnership`, `saveOwnerCache`, `loadOwnerCache`, `writeJsonAtomic`, `readAutorestartWatch`, `writeOwnToolWatch`, `currentOwnerEnv`, `resolveInstalledPackages`, `hostBundledPackageNames`, `packageOrigin`, … | `index.js` |
+| `lib/tool-scan.js` | **源码扫描器**：从插件源码里抠出注册的工具名 / patch 条目 | `toHostToolSet`, `readHostToolRegistry`, `extractFromSource`, `scanPackageToolNames` + 24 个 `export {}` | `tool-ownership.js` |
+| ~~登记表模块~~（原 479 行） | **工具名单登记表**（2026-12 新增，task-90/92）：现场采一份「现在有哪些工具」并落一份登记表产物 JSON | `collectFromContext`, `collectRegistry`, `scheduleRegistryCapture`, `writeRegistryFile`, `readRegistryFile`, `readAutorestartRegistry`, `readPersistedHostToolNames`, `resolveDataDir`, … | `index.js`（**只 import 了 1 个符号**，见 §4）——**该模块已于 2026-12-04 整体删除**；留下的 `readPersistedHostToolNames` 已挪进 `lib/tool-ownership.js:435` |
+| `lib/settings-page.js` | **设置页视图模型**：包行构建、筛选、统计、保存三条路 | `buildRows`, `classifyOwnership`, `filterRows`, `filterEmptyPackages`, `summarize`, `computeStats`, `selectionFromConfig`, `selectionToConfig`, `saveResidentConfig*`, `registerSettingsSection`, `PAGE_COPY` … | **只被 `scripts/build-settings-client.mjs` 与 verify 脚本 import**（浏览器半侧走 bundle） |
+| `lib/settings-route.js` | 宿主侧 HTTP 设置路由（浏览器半侧拿不到 `configEditor`，靠宿主代劳） | `registerSettingsRoute`, `SETTINGS_ROUTE_PATH`, `SETTINGS_ROUTE_NAME`, `resolveConfigEditor`, `findOwnEntry` | `index.js` |
+| `lib/artifact-freshness.js` | **产物过期检测**：`lib/client.js` 里烘的判定表是否还新鲜 | `checkArtifactFreshness`, `evaluateFreshness`, `readArtifactFingerprint`, `formatStaleWarning`, `FRESHNESS_FIX_COMMAND` | `index.js` |
+| `lib/client.js` | **构建产物**（浏览器半侧 classic script）。**不在 git 里**（`.gitignore` 第 3 行），宿主实际加载的是它 | 无（classic script，无 ESM export） | 宿主按 `package.json` `exports["./client"]` 加载 |
+
+> **为什么这张表没有「文件行数」这一列**：行数是每次改代码就会过期的东西，写进文档只会变成下一个误导源
+> （这一列前前后后已经错了三轮：改代码 → 数字过期 → 有人来改数字 → 下次改代码又过期）。
+> 想看行数自己跑 `wc -l lib/*.js` —— 那是当下的真实读数，比文档里任何陈旧数字都可靠。
 
 ### 1.1 循环依赖：**没有**
 
@@ -252,9 +256,9 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 
 ## 6. 自检覆盖空洞
 
-`scripts/` 下 28 个 `verify-*.mjs`（+ 1 个 `verify-client-load.cjs`）由 `scripts/run-all-checks.mjs` 统一跑（`run-all-checks.mjs:31-34` 按 `/^verify-.*\.mjs$/` 收集 + `verify-client-load.cjs`）。
+`scripts/` 下 37 个 `verify-*.mjs`（+ 1 个 `verify-client-load.cjs`，共 **38 条**）由 `scripts/run-all-checks.mjs` 统一跑（`run-all-checks.mjs:31-34` 按 `/^verify-.*\.mjs$/` 收集 + `verify-client-load.cjs`）。
 
-### 6.1 28 条自检各自覆盖什么
+### 6.1 38 条自检各自覆盖什么
 
 | 自检 | 覆盖的路径 |
 |---|---|
@@ -263,7 +267,7 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-config-schema.mjs` | `export const Config` 存在且有 volatile 形态（宿主建不出表单 ⇒ 保存静默丢值） |
 | `verify-volatile-form.mjs` | volatile 表单契约 |
 | `verify-host-link.mjs` | profile 里是**软链**、宿主那份 index.js 与仓库 sha256 一致、profile package.json 无 BOM |
-| `verify-policy.mjs` | 判定层：保护名单收不掉、**无统计数据就不收**、有数据才按次数/覆盖比判、narrow=false 全常驻、显式 dynamic 名单收不动保护名单 |
+| `verify-policy.mjs` | 判定层（`decide`）**自己那层函数**的契约：保护名单在这层算常驻、**统计不参与判定**（换一份完全相反的统计，结果逐字不变）、narrow=false 全常驻、显式常驻名单（`config.resident`）常驻。⚠️ 真正守「只有勾选决定常驻」的是 `verify-narrow.mjs` / `verify-protect.mjs`（它们在**真正生效的收窄路径**上验） |
 | `verify-protect.mjs` | 保护名单在**收窄流程后还在**（走 assemble，见 §2.4） |
 | `verify-protect-list.mjs` | 保护名单里没有死名字（改名后静默过期） |
 | `verify-protect-breakdown.mjs` | `diagnose.protectBreakdown.protected` == 真正喂给 `decide()` 的那份 |
@@ -271,7 +275,6 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-package-names.mjs` | 每个包都有中文名（表 → description 推导 → 包名本身 三档降级） |
 | `verify-package-existence.mjs` | verdict 三档 → 落包 / 落独立工具；`buildRows` + `classifyOwnership` |
 | `verify-inventory.mjs` | 包列表可用宿主实时清单，取不到时安全降级 |
-| `verify-tool-ownership.mjs` | 运行时归属：认出表里没有的工具、忘掉已关掉的插件 |
 | `verify-ownership-live.mjs` | 映射死链（指向不存在的包） |
 | `verify-known-runtime-publishers.mjs` | 已知运行时发布者名单过期时红灯 |
 | `verify-host-table-epoch.mjs` | 宿主工具表「纪元口径」（不拿子代理的窄表当权威） |
@@ -286,6 +289,20 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-phase-removal.mjs` | 旧「阶段门控」机制一个痕迹都不许留；`computeDenyList` 签名里不许有 phase 参数 |
 | `verify-removed-tools.mjs` | 已删工具（`tool_search` / `dynamic_tools_search` / `dynamic_tools_inspect`）真的不在注册 |
 | `verify-client-load.cjs` | 浏览器半侧产物能加载 |
+
+**2026-12 新增的 9 条**（补进这张表，让「38 条」与磁盘上真实存在的文件一一对应）：
+
+| 自检 | 覆盖的路径 |
+|---|---|
+| `verify-catalog-scope.mjs` | 清单只列「本会话工具池」里的工具 |
+| `verify-default-all-resident.mjs` | 出厂默认必须是「全部工具都常驻」，并能自动发现被误写成窄名单的配置 |
+| `verify-list-hidden.mjs` | `dynamic_tools_list` 的两条命脉（能列出被收起的工具） |
+| `verify-lock-scope.mjs` | 「锁死范围」：只有本插件自己的元工具取消不掉 |
+| `verify-ownership-scope.mjs` | 归属表必须用**宿主全量工具表**（取数口径） |
+| `verify-profile-overlay.mjs` | profile 覆盖层 `cordis.patch.yml` 能被宿主安全加载（YAML 严格解析零错误） |
+| `verify-route-guard.mjs` | 宿主侧路由的「工具名单校验」自检 |
+| `verify-save-guard.mjs` | 保存闸自检 |
+| `verify-ui-consistency.mjs` | **显示层**守卫（页面显示的与实际行为说同一件事） |
 
 ### 6.2 核心路径上**没有**自检的洞
 

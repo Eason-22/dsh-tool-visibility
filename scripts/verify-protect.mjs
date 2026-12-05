@@ -121,8 +121,22 @@ const MUST_DENY = ['zz_fake_cold_a', 'zz_fake_cold_b'];
 
 /** 关键保护工具：逐个点名，缺一个就红（防止保护名单被悄悄改窄）。 */
 const KEY_PROTECTED = [
-  'edit', 'write', 'todo_write', 'ask_user_question', 'skill',
-  'ops_bash', 'subagent', 'team_task_create', 'send_message', 'wait_agent', 'list_agents',
+  'edit', 'write', 'todo_write', 'ask_user_question', 'skill', 'ops_bash',
+];
+
+/**
+ * ★ 官方协作工具那 9 个 —— **不再**受保护（2026-12-05 task-36）。
+ *
+ *   它们改前靠 lib/packages.js 的 HOST_BUILTIN_TOOLS[...].alwaysResident 受保护；
+ *   那个字段同时把设置页里的它们**锁死**（取消不了）⇒ task-36 把它删了
+ *   （用户原话：只有本插件自己的 dynamic_tools_* 才锁死，其它工具一律用户可取消）。
+ *   ⇒ 现在它们是「**默认勾选、用户可取消**」⇒ 保护集合里**不该**有它们。
+ *   ★ 锁死范围本身的钉子在 scripts/verify-lock-scope.mjs。
+ */
+const NOT_PROTECTED_ANYMORE = [
+  'subagent', 'subagent_fork',
+  'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
+  'send_message', 'wait_agent', 'list_agents',
 ];
 
 /** 保护名单不许写宽：这些低频工具**不许**被判为受保护（否则插件会保护一堆没用的东西）。 */
@@ -297,6 +311,15 @@ check(
   `关键保护工具逐个点名都受保护（${KEY_PROTECTED.join('、')}）`,
   lostProtection.length === 0,
   lostProtection.length ? `已经不受保护了：${lostProtection.join('、')}` : '',
+);
+
+// P5b · ★ 官方协作工具那 9 个**不再**受保护（task-36：锁死只留给 dynamic_tools_*）。
+const wronglyProtectedTeam = NOT_PROTECTED_ANYMORE.filter((name) => isProtectedToolName(name));
+check(
+  `官方协作工具那 ${NOT_PROTECTED_ANYMORE.length} 个不再受保护（用户可取消）`,
+  wronglyProtectedTeam.length === 0,
+  '一个都不受保护',
+  `仍然受保护：${wronglyProtectedTeam.join('、') || '无'}`,
 );
 
 // P6 · 保护名单不许写宽（低频工具不许被保护）。

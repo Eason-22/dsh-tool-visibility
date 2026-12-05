@@ -101,21 +101,26 @@ check(
   `集合 ${setProtected.size} vs 逐名 ${nameProtected.size}`,
 );
 
-/* ---------- ② 9 个 alwaysResident 宿主内置工具必须受保护 ---------- */
+/* ---------- ② 官方协作工具那 9 个**不再**受保护（task-36） ---------- */
 
-console.log('② 宿主声明「始终常驻」的内置工具必须受保护（这是 task-82 漏掉的那批）');
+// ★ 2026-12-05（task-36）：这 9 个改前靠 HOST_BUILTIN_TOOLS[...].alwaysResident 受保护；
+//   那个字段同时把设置页里的它们**锁死**（取消不了）⇒ task-36 删了它
+//   （用户原话：只有本插件自己的 dynamic_tools_* 才锁死，其它工具一律用户可取消）。
+//   ⇒ 现在它们是「默认勾选、用户可取消」⇒ 保护集合里**不该**有它们。
+//   ★ 锁死范围本身的钉子在 scripts/verify-lock-scope.mjs。
+console.log('② 官方协作工具那 9 个不再受保护（用户可取消）');
 
 const ALWAYS_RESIDENT = [
   'subagent', 'subagent_fork',
   'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
   'send_message', 'wait_agent', 'list_agents',
 ];
-const missingResident = ALWAYS_RESIDENT.filter((n) => !setProtected.has(n));
+const stillProtected = ALWAYS_RESIDENT.filter((n) => setProtected.has(n));
 check(
-  `这 ${ALWAYS_RESIDENT.length} 个 alwaysResident 内置工具都在保护集里（${ALWAYS_RESIDENT.join(', ')}）`,
-  missingResident.length === 0,
-  '一个不少',
-  `少了 ${missingResident.length} 个：${missingResident.join('、')}`,
+  `这 ${ALWAYS_RESIDENT.length} 个官方协作工具**不在**保护集里（${ALWAYS_RESIDENT.join(', ')}）`,
+  stillProtected.length === 0,
+  '一个都不在',
+  `仍然受保护 ${stillProtected.length} 个：${stillProtected.join('、') || '无'}`,
 );
 
 /* ---------- ③ 保护集不许写宽 ---------- */
@@ -182,7 +187,8 @@ check(
 );
 
 console.log('');
-// ★ 宿主声明「始终常驻」的那 9 个内置工具（lib/packages.js 的 HOST_BUILTIN_TOOLS）。
+// ★ 官方协作工具那 9 个（lib/packages.js 的 HOST_BUILTIN_TOOLS）。
+//   ★ 2026-12-05（task-36）起它们**不再**声明 alwaysResident ⇒ 不再受保护（用户可取消）。
 //   模块作用域 —— 下面好几段断言都要用（放块里会被 TDZ 打断）。
 const ALWAYS_RESIDENT_HOST = [
   'subagent', 'subagent_fork',
@@ -450,12 +456,12 @@ const FIXED_OWNERSHIP = {
       );
 
       const lpNames = new Set(lp.protectedNames || []);
-      const lpMissing = ALWAYS_RESIDENT_HOST.filter((n) => !lpNames.has(n));
+      const lpStillProtected = ALWAYS_RESIDENT_HOST.filter((n) => lpNames.has(n));
       check(
-        `provider 路径的保护集里含全部 ${ALWAYS_RESIDENT_HOST.length} 个 alwaysResident 工具`,
-        lpMissing.length === 0,
-        '一个不少',
-        `少了 ${lpMissing.length} 个：${lpMissing.join('、') || '无'}`,
+        `provider 路径的保护集里**不含**那 ${ALWAYS_RESIDENT_HOST.length} 个官方协作工具（用户可取消）`,
+        lpStillProtected.length === 0,
+        '一个都不含',
+        `仍含 ${lpStillProtected.length} 个：${lpStillProtected.join('、') || '无'}`,
       );
 
       // ★★ 两边的保护集**逐名**对照：
@@ -513,7 +519,7 @@ const FIXED_OWNERSHIP = {
   // 用**判定层**跑一遍：喂进去 protectedSet，看它认下来哪些。
   const decision = decide({
     toolNames: TOOL_NAMES,
-    config: { narrow: true, autoPolicy: false, resident: [], dynamic: [] },
+    config: { narrow: true, resident: [] },
     learned: { totalSessions: 10, tools: {} },
     protectedSet: setProtected,
   });
@@ -528,16 +534,16 @@ const FIXED_OWNERSHIP = {
     `只在判定层里=${onlyJudged.join('、') || '无'} ｜ 只在诊断里=${onlySet.join('、') || '无'} ｜ 判定层 ${judged.size} 个 / 诊断 ${setProtected.size} 个`,
   );
 
-  // ★ 这条才是「诊断不许少报」的真判据：
-  //   宿主声明 alwaysResident 的那 9 个，判定层认了，诊断就**必须**也认。
-  const judgedHasAll = ALWAYS_RESIDENT_HOST.filter((n) => judged.has(n));
-  const diagHasAll = ALWAYS_RESIDENT_HOST.filter((n) => setProtected.has(n));
+  // ★ 这条才是「诊断与判定层不许分家」的真判据（口径翻了个面）：
+  //   task-36 起官方协作工具那 9 个**不再**受保护 ⇒ 判定层与诊断都必须**不认**它们。
+  //   ★ 关键不是「都不认」，而是「**两边都不认**」—— 两边分家才是病根。
+  const judgedHas = ALWAYS_RESIDENT_HOST.filter((n) => judged.has(n));
+  const diagHas = ALWAYS_RESIDENT_HOST.filter((n) => setProtected.has(n));
   check(
-    `宿主声明 alwaysResident 的 ${ALWAYS_RESIDENT_HOST.length} 个内置工具，诊断与判定层都认（${ALWAYS_RESIDENT_HOST.join(', ')}）`,
-    judgedHasAll.length === ALWAYS_RESIDENT_HOST.length
-      && diagHasAll.length === ALWAYS_RESIDENT_HOST.length,
-    '9 个全在（判定层 + 诊断）',
-    `判定层认了 ${judgedHasAll.length} 个（缺 ${ALWAYS_RESIDENT_HOST.filter((n) => !judged.has(n)).join('、') || '无'}）｜ 诊断认了 ${diagHasAll.length} 个（缺 ${ALWAYS_RESIDENT_HOST.filter((n) => !setProtected.has(n)).join('、') || '无'}）`,
+    `官方协作工具那 ${ALWAYS_RESIDENT_HOST.length} 个，诊断与判定层都**不认**（${ALWAYS_RESIDENT_HOST.join(', ')}）`,
+    judgedHas.length === 0 && diagHas.length === 0,
+    '两边一个都不认',
+    `判定层认了 ${judgedHas.length} 个（${judgedHas.join('、') || '无'}）｜ 诊断认了 ${diagHas.length} 个（${diagHas.join('、') || '无'}）`,
   );
 }
 
@@ -553,7 +559,7 @@ const FIXED_OWNERSHIP = {
   tampered.add('fake_protected_tool');      // 多一个假的
   const decision = decide({
     toolNames: TOOL_NAMES,
-    config: { narrow: true, autoPolicy: false, resident: [], dynamic: [] },
+    config: { narrow: true, resident: [] },
     learned: { totalSessions: 10, tools: {} },
     protectedSet: setProtected,
   });

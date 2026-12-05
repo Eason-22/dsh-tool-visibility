@@ -5,7 +5,8 @@
  *   1. lib/index.js 能被 import，导出的 name / inject / apply 形状正是宿主要的；
  *   2. package.json 的 main 与 dsh.bundle.patch 指向的文件真实存在（宿主按这两个字段加载插件）；
  *   3. cordis.patch.yml 里写着 id: dsh-dynamic-tools 与 name: dsh-dynamic-tools（宿主按 id 认插件）；
- *   4. DEFAULTS 含 enabled/narrow/autoPolicy/minCalls/minSessionRatio 五个键（宿主用它渲染配置项）；
+ *   4. DEFAULTS 含 enabled/narrow 两个键，且**不含**已删除的 autoPolicy/minCalls/minSessionRatio
+ *      （宿主用它渲染配置项；已删的键不许复活）；
  *   5. 用假 ctx 跑一次 apply()，确认事件钩子（**不含已删掉的「组装」那条路**）与三个工具都注册上了，
  *      并且**真的**在会话作用域上调了一次 tools.restrict（收窄路真的生效，不是「代码里写着」）。
  *
@@ -238,19 +239,30 @@ if (patchText) {
   );
 }
 
-/* ---------- 4. DEFAULTS 的五个键 ---------- */
+/* ---------- 4. DEFAULTS 的键 ---------- */
 
 if (plugin) {
-  const requiredKeys = ['enabled', 'narrow', 'autoPolicy', 'minCalls', 'minSessionRatio'];
+  // ★ 2026-12-05（task-37 / task-38）：autoPolicy / minCalls / minSessionRatio 三个键
+  //   已随「统计式自动判定」那条线整条删除 ⇒ 这里**两件事都断言**：
+  //   ① 活着的键（enabled / narrow）必须在；
+  //   ② 删掉的键**不许**被加回来（加回来 = 统计式判定有可能复活）。
+  const requiredKeys = ['enabled', 'narrow'];
+  const removedKeys = ['autoPolicy', 'minCalls', 'minSessionRatio'];
   const defaults = plugin.DEFAULTS;
   const isObject = defaults && typeof defaults === 'object';
   check('4.1 DEFAULTS 是对象', isObject, `实际是 ${typeof defaults}`);
   if (isObject) {
     const missing = requiredKeys.filter((key) => !(key in defaults));
     check(
-      '4.2 DEFAULTS 含 enabled/narrow/autoPolicy/minCalls/minSessionRatio 五个键',
+      '4.2 DEFAULTS 含 enabled/narrow 两个键',
       missing.length === 0,
       `缺：${missing.join(', ')}`,
+    );
+    const cameBack = removedKeys.filter((key) => key in defaults);
+    check(
+      '4.3 DEFAULTS 不含已删除的 autoPolicy/minCalls/minSessionRatio（统计式判定不许复活）',
+      cameBack.length === 0,
+      `又出现了：${cameBack.join(', ')}`,
     );
   }
 }

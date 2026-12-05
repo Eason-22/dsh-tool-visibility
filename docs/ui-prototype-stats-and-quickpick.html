@@ -1,0 +1,680 @@
+<!DOCTYPE html>
+<html lang='zh-CN'>
+<head>
+<meta charset='utf-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1'>
+<title>动态工具设置页 · 三个切换方案原型</title>
+<style>
+:root {
+  --bg: oklch(0.975 0.006 265);
+  --card: oklch(1 0 0);
+  --fg: oklch(0.24 0.015 265);
+  --muted-fg: oklch(0.52 0.02 265);
+  --border: oklch(0.9 0.012 265);
+  --border-strong: oklch(0.84 0.02 265);
+  --primary: oklch(0.52 0.17 272);
+  --primary-hover: oklch(0.46 0.17 272);
+  --primary-fg: oklch(0.99 0 0);
+  --primary-soft: oklch(0.985 0.012 272);
+  --primary-weak: oklch(0.93 0.035 272);
+  --radius: 0.75rem;
+  --radius-sm: 0.5rem;
+  --shadow: 0 1px 2px oklch(0.3 0.03 265 / 0.05), 0 8px 18px oklch(0.3 0.03 265 / 0.05);
+  --font: 'Inter', system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --mono: ui-monospace, 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font);
+  font-size: 0.82rem;
+  line-height: 1.55;
+}
+.wrap { max-inline-size: 600px; margin: 0 auto; padding: 0.75rem 0.6rem 3rem; }
+h1 { font-size: 1.1rem; margin: 0 0 0.4rem; }
+h2 { font-size: 1rem; margin: 0 0 0.3rem; }
+h3 { font-size: 0.86rem; margin: 0; }
+p { margin: 0.3rem 0; }
+ul { margin: 0.3rem 0; padding-left: 1.05rem; }
+li { margin: 0.15rem 0; }
+b { font-weight: 600; }
+section { scroll-margin-top: 4rem; }
+.sr-only {
+  position: absolute; inline-size: 1px; block-size: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+.muted { color: var(--muted-fg); }
+.intro { padding: 0.85rem 0.9rem; margin-bottom: 0.75rem; }
+.intro-box p { margin: 0 0 0.3rem; font-size: 0.8rem; }
+.topnav {
+  position: sticky; top: 0; z-index: 20;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem;
+  margin: 0 0 0.75rem; padding: 0.35rem 0.4rem;
+  background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow);
+}
+.topnav-label { font-size: 0.7rem; color: var(--muted-fg); margin-inline-end: 0.15rem; }
+.topnav a {
+  display: inline-flex; align-items: center; min-block-size: 2.25rem; padding: 0.25rem 0.5rem;
+  border-radius: var(--radius-sm); color: var(--primary); text-decoration: none; font-size: 0.76rem;
+  transition: background 0.18s ease-out;
+}
+.topnav a:hover { background: var(--primary-soft); }
+.topnav a:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.option { margin: 1.25rem 0; }
+.option-head { margin-bottom: 0.5rem; }
+.option-tag {
+  display: inline-block; margin: 0 0 0.25rem; padding: 0.05rem 0.45rem;
+  background: var(--primary-weak); color: var(--primary); border-radius: 999px; font-size: 0.7rem; font-weight: 700;
+}
+.option-lede { color: var(--muted-fg); font-size: 0.8rem; }
+.option-facts { font-size: 0.76rem; }
+.option-facts li { margin: 0.15rem 0; }
+.panel { padding: 0.7rem 0.75rem; margin-bottom: 0.75rem; }
+.panel-head {
+  display: flex; align-items: baseline; gap: 0.5rem; flex-wrap: wrap;
+  padding-bottom: 0.45rem; margin-bottom: 0.55rem; border-bottom: 1px solid var(--border);
+}
+.panel-sub { color: var(--muted-fg); font-size: 0.72rem; }
+.panel-foot {
+  display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;
+  margin-top: 0.6rem; padding-top: 0.55rem; border-top: 1px solid var(--border);
+}
+.toolbar {
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.45rem 0.5rem;
+  padding: 0.5rem 0.55rem; margin-bottom: 0.5rem;
+  background: var(--primary-soft); border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+.field { display: flex; flex-direction: column; gap: 0.15rem; flex: 1 1 8.5rem; min-inline-size: 0; }
+.field-wide { flex: 1 1 100%; }
+.field label, .label-like { font-size: 0.7rem; color: var(--muted-fg); }
+.field select, .field input[type='search'] {
+  min-block-size: 2.75rem; padding: 0.3rem 0.45rem;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  background: var(--card); color: var(--fg); font: inherit; font-size: 0.78rem; inline-size: 100%;
+  transition: border-color 0.18s ease-out;
+}
+.field select:focus-visible, .field input:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; border-color: var(--primary); }
+.field-count { flex: 0 0 auto; flex-direction: row; align-items: center; gap: 0.25rem; align-self: flex-end; min-block-size: 2.75rem; }
+.count { font-size: 0.95rem; font-weight: 700; color: var(--primary); font-variant-numeric: tabular-nums; }
+.btn {
+  min-block-size: 2.75rem; padding: 0.3rem 0.7rem;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  background: var(--card); color: var(--fg); font: inherit; font-size: 0.78rem; cursor: pointer;
+  transition: background 0.18s ease-out, border-color 0.18s ease-out, transform 0.12s ease-out;
+}
+.btn:hover { background: var(--primary-soft); border-color: var(--primary); }
+.btn:active { transform: scale(0.98); }
+.btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.btn-primary { background: var(--primary); border-color: var(--primary); color: var(--primary-fg); }
+.btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); color: var(--primary-fg); }
+.btn-ghost { border-color: transparent; background: transparent; color: var(--primary); padding-inline: 0.4rem; }
+.btn-block { inline-size: 100%; margin-top: 0.5rem; }
+.toolbar-note { margin: 0 0 0.45rem; font-size: 0.72rem; color: var(--muted-fg); }
+.hint { margin: 0; font-size: 0.72rem; color: var(--muted-fg); }
+.metrics { display: flex; flex-wrap: wrap; gap: 0.9rem; margin-bottom: 0.5rem; }
+.metric { display: flex; flex-direction: column; gap: 0.05rem; }
+.metric-label { font-size: 0.66rem; color: var(--muted-fg); }
+.metric-value { font-size: 0.95rem; font-weight: 700; color: var(--primary); font-variant-numeric: tabular-nums; }
+.table-region { container-type: inline-size; }
+.scroller {
+  overflow-y: auto; overflow-x: auto; max-block-size: 26rem;
+  container-type: scroll-state; border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+.scroller.is-expanded { max-block-size: none; overflow: visible; }
+.scroller::before, .scroller::after {
+  content: ''; display: block; position: sticky; block-size: 0.7rem; z-index: 3;
+  pointer-events: none; opacity: 0; transition: opacity 0.2s ease-out;
+}
+.scroller::before { inset-block-start: 0; margin-block-end: -0.7rem; background: radial-gradient(farthest-side at 50% 0, oklch(0.3 0.03 265 / 0.16), transparent); }
+.scroller::after { inset-block-end: 0; margin-block-start: -0.7rem; background: radial-gradient(farthest-side at 50% 100%, oklch(0.3 0.03 265 / 0.16), transparent); }
+@container scroll-state(scrollable: block-start) { .scroller::before { opacity: 1; } }
+@container scroll-state(scrollable: block-end) { .scroller::after { opacity: 1; } }
+.data-table { inline-size: 100%; border-collapse: separate; border-spacing: 0; font-size: 0.74rem; }
+.data-table th, .data-table td { padding: 0.3rem 0.4rem; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+.data-table thead th { position: sticky; inset-block-start: 0; z-index: 2; background: var(--card); color: var(--muted-fg); font-weight: 600; }
+.data-table tbody tr:hover { background: var(--primary-soft); }
+.data-table td.num, .data-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.tool-name { font-family: var(--mono); font-size: 0.74rem; }
+.bar { display: inline-block; inline-size: 3.5rem; block-size: 0.35rem; border-radius: 999px; background: var(--primary-weak); overflow: hidden; vertical-align: middle; }
+.bar > i { display: block; block-size: 100%; background: var(--primary); border-radius: 999px; }
+.pct-text { margin-inline-start: 0.25rem; color: var(--muted-fg); font-size: 0.68rem; }
+.table-foot { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.35rem; }
+.table-foot .hint { flex: 1 1 12rem; }
+@container (width < 30rem) { .pct-cell { display: none; } }
+.list-region { max-block-size: 26rem; }
+.group { border-bottom: 1px solid var(--border); }
+.group-head {
+  display: flex; align-items: center; gap: 0.4rem; inline-size: 100%;
+  min-block-size: 2.5rem; padding: 0.2rem 0.35rem;
+  background: transparent; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer;
+  transition: background 0.18s ease-out;
+}
+.group-head:hover { background: var(--primary-soft); }
+.group-head:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.caret { color: var(--muted-fg); flex: none; }
+.group-name { font-weight: 600; font-size: 0.78rem; }
+.group-meta { margin-inline-start: auto; color: var(--muted-fg); font-size: 0.68rem; text-align: right; }
+.tool-list { list-style: none; margin: 0; padding: 0; }
+.tool-item { border-bottom: 1px solid var(--border); }
+.tool-item label {
+  display: flex; align-items: center; gap: 0.5rem; justify-content: space-between;
+  min-block-size: 2.25rem; padding: 0 0.35rem; cursor: pointer;
+  transition: background 0.15s ease-out;
+}
+.tool-item label:hover { background: var(--primary-soft); }
+.tool-item input[type='checkbox'] { inline-size: 1rem; block-size: 1rem; accent-color: var(--primary); flex: none; }
+.tool-item input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.tool-calls { color: var(--muted-fg); font-size: 0.72rem; font-variant-numeric: tabular-nums; flex: none; }
+.compare-table { inline-size: 100%; border-collapse: separate; border-spacing: 0; font-size: 0.74rem; }
+.compare-table th, .compare-table td { padding: 0.35rem 0.4rem; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+.compare-table tbody th { inline-size: 7.5rem; color: var(--muted-fg); font-weight: 600; }
+.compare-table .cmp-head th { background: var(--primary-soft); color: var(--primary); font-size: 0.8rem; }
+.compare-table .cmp-rec td { background: var(--primary-soft); }
+.tabs { display: flex; gap: 0.2rem; border-bottom: 1px solid var(--border); margin-bottom: 0.6rem; }
+.tab {
+  flex: 1 1 0; min-block-size: 2.75rem; padding: 0.3rem 0.4rem;
+  background: transparent; border: 0; border-bottom: 2px solid transparent;
+  color: var(--muted-fg); font: inherit; font-size: 0.8rem; cursor: pointer;
+  transition: color 0.18s ease-out, border-color 0.18s ease-out;
+}
+.tab[aria-selected='true'] { color: var(--primary); border-bottom-color: var(--primary); font-weight: 600; }
+.tab:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.acc-head {
+  display: flex; align-items: center; gap: 0.5rem; inline-size: 100%;
+  min-block-size: 2.75rem; padding: 0.4rem 0.55rem; margin-bottom: 0.45rem;
+  background: var(--primary-soft); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  color: inherit; font: inherit; text-align: left; cursor: pointer;
+  transition: border-color 0.18s ease-out, background 0.18s ease-out;
+}
+.acc-head:hover { border-color: var(--primary); }
+.acc-head:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.acc-title { font-weight: 600; font-size: 0.82rem; }
+.acc-meta { margin-inline-start: auto; color: var(--muted-fg); font-size: 0.7rem; text-align: right; }
+.stepbar { display: flex; align-items: center; gap: 0.4rem; margin-bottom: 0.55rem; }
+.step-chip {
+  display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px;
+  background: var(--primary-weak); color: var(--primary); font-size: 0.72rem; font-weight: 600;
+}
+.pane[hidden] { display: none; }
+.recommend { margin-top: 0.6rem; padding: 0.55rem 0.6rem; background: var(--primary-soft); border-inline-start: 3px solid var(--primary); border-radius: var(--radius-sm); font-size: 0.78rem; }
+.foot { margin-top: 1.25rem; padding-top: 0.75rem; border-top: 1px solid var(--border); color: var(--muted-fg); font-size: 0.74rem; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div class='wrap'>
+
+<header class='intro card'>
+  <h1>动态工具设置页 · 三个「切换」方案原型</h1>
+  <p><b>这是原型，不是真页面。</b>数字、勾选、保存都不会真的改到你的 DSH 配置 —— 它只是一张能点的草图，用来先定「长什么样」，再去做真代码。</p>
+  <p><b>这一版按你的三条要求重画了：</b>① <b>绝不左右并排</b>（并排那版作废），整页按设置面板真实宽度画 —— <b>600 像素宽</b>，不是大屏；② <b>按前缀分组保留</b>，不分组没法看出漏了哪些；③ <b>勾选列表每一行都带调用次数</b>（这行的工具被用过几次），勾的时候能直接判断留不留。</p>
+  <p><b>三个方案都满足同一套控件</b>：统计范围下拉 + 「统计」按钮 + 四个数字、110 行排名表、前 N 名下拉（10/20/30/40/50）、搜索框、已选 N 项、全选 / 清空、保存按钮、不会自动保存的提示。三个方案各点各的、互不干扰。</p>
+  <p><b>初始状态：</b>一个都没勾（模拟第一次配置）；<b>所有勾选都停在页面上，不会自动保存</b> —— 要点「保存」才生效。</p>
+</header>
+
+<nav class='topnav' aria-label='方案跳转'>
+  <span class='topnav-label'>三个方案</span>
+  <a href='#compare'>对比表</a>
+  <a href='#opt-a'>A 点标签切换</a>
+  <a href='#opt-b'>B 点标题展开</a>
+  <a href='#opt-c'>C 一步步来</a>
+</nav>
+
+<section id='compare' class='card panel'>
+  <h2>三个方案放一起看</h2>
+  <p class='muted'>三个方案解决的是同一个问题：<b>版面只有 600 像素宽，两块都很长</b>（排名表 110 行、勾选清单 18 个组 110 行），怎么让人一次只看一块、又不漏看。三个方案的控件完全一样，区别只在「怎么切、怎么收」。</p>
+  <table class='compare-table'>
+    <caption class='sr-only'>三个方案的对比</caption>
+    <tbody>
+      <tr class='cmp-head'><th colspan='2' scope='colgroup'>方案 A 点标签切换</th></tr>
+      <tr><th scope='row'>长什么样</th><td>面板顶上两个标签：「调用统计」「常驻勾选 · 已选 N」。点哪个，下面的内容就换成哪一块，另一块整个收起来。内容区高度不变。</td></tr>
+      <tr><th scope='row'>它回答的是代码里的什么事实</th><td>设置面板只有 600 像素宽，两块都是上百行，摊开谁也看不全；而且每行都带调用次数以后，勾的时候本来就不需要再盯统计表 —— 一次只看一块不丢东西。</td></tr>
+      <tr><th scope='row'>换来什么</th><td>一次点击就换块；标签栏位置固定，不用找「刚才那块在哪」；标签上直接写着两块的状态（已选几项、统计范围），随时能看到自己配到哪了。</td></tr>
+      <tr><th scope='row'>代价是什么</th><td>两块不能同时看：想照着排名勾，就得点标签跳一下；标签栏只放得下一行字，摘要写不细。</td></tr>
+      <tr class='cmp-head'><th colspan='2' scope='colgroup'>方案 B 点标题展开</th></tr>
+      <tr><th scope='row'>长什么样</th><td>两块都收成一条标题条（写清「工具调用次数统计 · 上次统计 7 天」「常驻工具选择 · 已选 N 项 · 18 个组」），点哪条展开哪条，同时只开一块；再点一次收起。</td></tr>
+      <tr><th scope='row'>它回答的是代码里的什么事实</th><td>同样是版面小；但这个面板是「第一次配置」用的，用户最大的担心是「我漏了什么、还剩多少」—— 两条标题一直都在眼前，正好回答这个。</td></tr>
+      <tr><th scope='row'>换来什么</th><td>收起时几乎不占高度；两条标题同时可见，一眼看到两块各自的进度；展开块里的内容按正常宽度铺开（不用塞进半屏）。</td></tr>
+      <tr><th scope='row'>代价是什么</th><td>展开的内容会把另一条标题顶下去，页面会变长、要滚动；换块得点两下（收起这块、点开另一块）。</td></tr>
+      <tr class='cmp-head'><th colspan='2' scope='colgroup'>方案 C 一步步来</th></tr>
+      <tr><th scope='row'>长什么样</th><td>先只给「看排名」这一步（统计表 + 四个数字），点「下一步：开始勾工具」才进勾选页，勾完可以「上一步」回来看排名。一步只做一件事。</td></tr>
+      <tr><th scope='row'>它回答的是代码里的什么事实</th><td>这个面板的使用是一条有先后的流程：照着排名勾一遍、再微调；而 110 行排名表和 110 行清单挤在一起时，人根本没有「先看排名再动手」这个顺序。</td></tr>
+      <tr><th scope='row'>换来什么</th><td>顺序就是用户的思路（看排名 → 勾前 N 名 → 微调 → 保存）；一步只占一屏，600 像素宽下最不挤；步骤条一直告诉你走到第几步。</td></tr>
+      <tr><th scope='row'>代价是什么</th><td>流程被定死成两步；只想直接翻清单找某个工具，得先点一步过去；中途来回看要靠按钮。</td></tr>
+      <tr class='cmp-rec'><th scope='row'>我的推荐</th><td><b>A 点标签切换。</b>因为每行都带调用次数，勾的时候本来就不用再看统计表，一次只显示一块不丢信息；而标签栏位置固定、一次点击就换、标签上直接写着「已选 N 项」，正好回答第一次配置时最怕的「配到哪了、漏了没」。真要更强的顺序感就选 C；B 的标题条写得下更细的摘要，是它唯一的加分项。</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id='opt-a' class='option'>
+  <div class='option-head'>
+    <p class='option-tag'>方案 A</p>
+    <h2>点标签切换</h2>
+    <p class='option-lede'>上面两个标签，点哪个显示哪一块，另一块收起来。</p>
+    <ul class='option-facts'>
+      <li><b>回答的事实：</b>版面 600 像素宽，两块都是上百行；每行带调用次数后，勾的时候不用同时看统计表。</li>
+      <li><b>换来：</b>一次点击换块；标签位置固定；标签上写着两块的状态。</li>
+      <li><b>代价：</b>两块不能同时看，标签栏只放得下一行字。</li>
+    </ul>
+  </div>
+  <div id='variant-a' class='variant-body'></div>
+</section>
+
+<section id='opt-b' class='option'>
+  <div class='option-head'>
+    <p class='option-tag'>方案 B</p>
+    <h2>点标题展开</h2>
+    <p class='option-lede'>两块都收成一条标题，点哪条展开哪条，同时只开一块。</p>
+    <ul class='option-facts'>
+      <li><b>回答的事实：</b>版面小；而且这是第一次配置用的面板，用户最怕「漏了什么、还剩多少」。</li>
+      <li><b>换来：</b>收起时几乎不占高度；两条标题同时可见，一眼看到两块进度。</li>
+      <li><b>代价：</b>展开的内容把另一条标题顶下去，页面会变长；换块得点两下。</li>
+    </ul>
+  </div>
+  <div id='variant-b' class='variant-body'></div>
+</section>
+
+<section id='opt-c' class='option'>
+  <div class='option-head'>
+    <p class='option-tag'>方案 C</p>
+    <h2>一步步来</h2>
+    <p class='option-lede'>先看排名，点「下一步」去勾工具，可随时回上一步。</p>
+    <ul class='option-facts'>
+      <li><b>回答的事实：</b>这个面板的使用是一条有先后的流程（看排名 → 勾前 N 名 → 微调 → 保存），两堆长列表挤在一起就没有这个顺序。</li>
+      <li><b>换来：</b>顺序就是用户的思路；一步只占一屏；步骤条告诉你走到第几步。</li>
+      <li><b>代价：</b>流程定死两步；只想翻清单找工具得先点一步过去。</li>
+    </ul>
+  </div>
+  <div id='variant-c' class='variant-body'></div>
+</section>
+
+<footer class='foot'>
+  <p>三个方案都能真的点：展开一个前缀分组 → 看每行的调用次数 → 选「前 20 名」→ 那 20 行真的被勾上 → 一个个取消 → 点「保存」。</p>
+</footer>
+
+</div>
+<script>
+(function () {
+  'use strict';
+
+  /* ---------------- 数据：110 个工具 + 调用次数 ---------------- */
+  var RAW = [
+    'goal_route|261','team_task_get|247','team_task_create|222','send_message|213','goal_complete|208',
+    'intake_confirm|195','goal_status|189','ops_bash|178','codekg_impact|156','read|142',
+    'edit|131','write|120','grep|98','glob|87','web_search|76','skill|65','dynamic_tools_list|54',
+    'dynamic_tools_invoke|48','subagent|41','team_task_update|37','ask_user_question|29','present|22',
+    'todo_write|18','workflow|15','exit_plan_mode|11','create_worktree|8','plugin_manager|6','read_image|4',
+    'user_terminal_read|3','session_search|2','goal_item|2','goal_contract|2','goal_query|2','goal_todo|2',
+    'goal_lifecycle|2','goal_ask|2','goal_claim|2','goal_update|2','goal_declare|2','team_task_list|2',
+    'native_team_roles|2','native_team_brief|2','native_team_dispatch|2','native_team_resolve|2',
+    'native_team_ping|2','intake_elicit|2','intake_card|2','intake_ask|2','intake_status|2',
+    'ops_grep|2','ops_glob|2','ops_inspect_local_file|2','ops_discover_tools|2','ops_bash_history|2',
+    'codekg_build|2','codekg_query|2','codekg_diff|2','codekg_status|2','codekg_rebuild|2',
+    'codekg_workflow|2','codekg_doc|2','codekg_testmap|2','codekg_diffcov|2','codekg_related_tests|2',
+    'codekg_cochange|2','codekg_explain|2','mnemon_recall|2','mnemon_write|2','mnemon_documents|2',
+    'mnemon_runtime_memory|1','cua_snapshot|1','cua_click|1','cua_type|1','cua_scroll|1','cua_move|1',
+    'terminal_open|1','terminal_write|1','terminal_read|1','terminal_close|1','job_output|1','job_kill|1',
+    'job_list|1','session_trace|1','session_event_search|1','session_event_read|1','vault_get|1',
+    'vault_set|1','vault_list|1','feishu_switch|1','feishu_perm|1','schedule_add|1','schedule_list|1',
+    'debug_start|1','debug_note|1','debug_verify|1','web_fetch|1','list_agents|1','list_subagent_models|1',
+    'load_workspace_dependencies|1','computer_control_goal|1','apply_patch|1','run_tests|1','lint_code|1',
+    'open_file|1','move_file|1','delete_file|1','list_dir|1','count_lines|1','search_docs|1','format_code|1'
+  ];
+
+  var TOOLS = RAW.map(function (row) {
+    var parts = row.split('|');
+    return { name: parts[0], calls: Number(parts[1]) };
+  });
+  var RANKED = TOOLS.slice().sort(function (a, b) { return b.calls - a.calls; });
+  var RANK = {};
+  RANKED.forEach(function (t, i) { RANK[t.name] = i + 1; });
+  var TOTAL_CALLS = TOOLS.reduce(function (sum, t) { return sum + t.calls; }, 0);
+
+  var GROUP_LABEL = {
+    goal: '目标与进度', team: '团队协作', intake: '需求确认', ops: '文件与命令',
+    codekg: '代码图谱', dynamic: '动态工具', mnemon: '记忆与文档', cua: '桌面操作',
+    terminal: '终端', job: '后台作业', session: '历史会话', vault: '密钥保管',
+    feishu: '飞书', schedule: '定时任务', debug: '排障', web: '网页检索'
+  };
+  function groupOf(name) {
+    if (name.indexOf('native_team_') === 0) return '团队角色';
+    var i = name.indexOf('_');
+    if (i <= 0) return '独立工具';
+    var p = name.slice(0, i);
+    return GROUP_LABEL[p] || '独立工具';
+  }
+  /* 按前缀分组：组名 / 该组工具数 / 该组总调用次数 */
+  var GROUPS = [];
+  RANKED.forEach(function (t) {
+    var g = groupOf(t.name);
+    var found = null;
+    for (var i = 0; i < GROUPS.length; i++) {
+      if (GROUPS[i].name === g) { found = GROUPS[i]; break; }
+    }
+    if (!found) { found = { name: g, tools: [], total: 0 }; GROUPS.push(found); }
+    found.tools.push(t);
+    found.total += t.calls;
+  });
+
+  var VARIANTS = ['a', 'b', 'c'];
+  var STATE = {};
+  VARIANTS.forEach(function (v) {
+    STATE[v] = {
+      checked: {}, open: {}, days: '7', query: '', expanded: false,
+      tab: 'tools', acc: 'tools', step: 1
+    };
+  });
+
+  var DAY_FACTOR = { '1': 0.32, '3': 0.61, '7': 1, '10': 1.18 };
+
+  /* ---------------- 小工具 ---------------- */
+  function esc(s) {
+    return String(s)
+      .split('&').join('&amp;')
+      .split('<').join('&lt;')
+      .split('>').join('&gt;')
+      .split(String.fromCharCode(34)).join('&quot;');
+  }
+  function fmt(n) {
+    var s = String(n), out = '', c = 0;
+    for (var i = s.length - 1; i >= 0; i--) {
+      out = s[i] + out;
+      c++;
+      if (c % 3 === 0 && i > 0 && s[i - 1] !== '-') out = ',' + out;
+    }
+    return out;
+  }
+  function metricBlock(key, label) {
+    return `<div class='metric'><span class='metric-label'>${label}</span><span class='metric-value' data-role='metric-${key}'>—</span></div>`;
+  }
+
+  /* ---------------- 两块共用内容（三个方案的控件完全一样） ---------------- */
+  function statsBlock(v) {
+    const head = `<div class='panel-head'><h3>工具调用次数统计</h3><span class='panel-sub'>共 ${RANKED.length} 个工具</span></div>`;
+    const bar = `<div class='toolbar'>
+      <div class='field'><label for='${v}-days'>统计范围</label><select id='${v}-days' data-role='days'><option value='1'>最近 1 天</option><option value='3'>最近 3 天</option><option value='7' selected>最近 7 天</option><option value='10'>最近 10 天</option></select></div>
+      <button type='button' class='btn btn-primary' data-act='run'>统计</button>
+    </div>`;
+    const metrics = `<div class='metrics'>${metricBlock('calls', '统计范围内总调用')}${metricBlock('tools', '工具个数')}${metricBlock('sessions', '会话数')}${metricBlock('coverage', '常驻覆盖')}</div>`;
+    const table = `<div class='table-region'><div class='scroller' data-role='scroller' tabindex='0' role='region' aria-labelledby='${v}-stats-cap'><table class='data-table'><caption id='${v}-stats-cap' class='sr-only'>调用最多的工具，共 ${RANKED.length} 行</caption><thead><tr><th scope='col' class='num'>排名</th><th scope='col'>工具</th><th scope='col' class='num'>调用次数</th><th scope='col' class='num pct-cell'>占比</th></tr></thead><tbody data-role='stats-body'></tbody></table></div><div class='table-foot'><p class='hint' data-role='stats-hint'></p><button type='button' class='btn btn-ghost' data-act='expand'>全部铺开</button></div></div>`;
+    const note = `<p class='toolbar-note' data-role='stats-note' role='status'></p>`;
+    return `<div class='block'>${head}${bar}${note}${metrics}${table}</div>`;
+  }
+  function toolsBlock(v) {
+    const head = `<div class='panel-head'><h3>常驻工具选择</h3><span class='panel-sub'>按前缀分组 · 共 ${GROUPS.length} 组</span></div>`;
+    const bar = `<div class='toolbar'>
+      <div class='field'><label for='${v}-quick'>一键勾选前几名</label><select id='${v}-quick' data-role='quick'><option value=''>（不选）</option><option value='10'>前 10 名</option><option value='20'>前 20 名</option><option value='30'>前 30 名</option><option value='40'>前 40 名</option><option value='50'>前 50 名</option></select></div>
+      <div class='field field-count'><span class='label-like'>已选</span><output class='count' data-role='count'>0</output><span class='label-like'>项</span></div>
+      <button type='button' class='btn' data-act='all'>全选</button>
+      <button type='button' class='btn' data-act='none'>清空</button>
+      <div class='field field-wide'><label for='${v}-search'>搜索工具</label><input id='${v}-search' type='search' data-role='search' placeholder='输入工具名或组名，例如 team'></div>
+    </div>`;
+    const notes = `<p class='toolbar-note' data-role='quick-note' role='status'>点完不会自动保存 —— 要点下面的「保存」才生效；勾完还能一个个取消。</p><p class='toolbar-note' data-role='quick-feedback' role='status'></p>`;
+    const list = `<div class='list-region scroller' data-role='list-scroller' tabindex='0' role='region' aria-label='常驻工具列表'><div data-role='list'></div></div>`;
+    const foot = `<div class='panel-foot'><p class='hint' data-role='save-note' role='status'>改完点保存，下一轮对话就生效。</p><button type='button' class='btn btn-primary' data-act='save'>保存</button></div>`;
+    return `<div class='block'>${head}${bar}${notes}${list}${foot}</div>`;
+  }
+
+  /* ---------------- 三个方案的结构（单列，绝不并排） ---------------- */
+  function buildVariant(v) {
+    const el = document.getElementById('variant-' + v);
+    if (v === 'a') {
+      el.innerHTML = `<div class='card panel'>
+        <div class='tabs' role='tablist' aria-label='两块功能切换'>
+          <button type='button' class='tab' role='tab' id='${v}-tab-stats' aria-selected='false' aria-controls='${v}-pane-stats' data-act='tab' data-pane='stats'>调用统计</button>
+          <button type='button' class='tab' role='tab' id='${v}-tab-tools' aria-selected='true' aria-controls='${v}-pane-tools' data-act='tab' data-pane='tools'>常驻勾选</button>
+        </div>
+        <div class='pane' id='${v}-pane-stats' role='tabpanel' aria-labelledby='${v}-tab-stats' hidden>${statsBlock(v)}</div>
+        <div class='pane' id='${v}-pane-tools' role='tabpanel' aria-labelledby='${v}-tab-tools'>${toolsBlock(v)}</div>
+      </div>`;
+    } else if (v === 'b') {
+      el.innerHTML = `<div class='card panel'>
+        <button type='button' class='acc-head' data-act='acc' data-pane='stats' aria-expanded='false' aria-controls='${v}-acc-stats'><span class='acc-title'>工具调用次数统计</span><span class='acc-meta' data-role='acc-meta-stats'></span></button>
+        <div class='pane' id='${v}-acc-stats' hidden>${statsBlock(v)}</div>
+        <button type='button' class='acc-head' data-act='acc' data-pane='tools' aria-expanded='true' aria-controls='${v}-acc-tools'><span class='acc-title'>常驻工具选择</span><span class='acc-meta' data-role='acc-meta-tools'></span></button>
+        <div class='pane' id='${v}-acc-tools'>${toolsBlock(v)}</div>
+      </div>`;
+    } else {
+      el.innerHTML = `<div class='card panel'>
+        <div class='stepbar'><span class='step-chip' data-role='step-chip'>第 1 步 · 看排名</span></div>
+        <div class='pane' data-role='step-stats'>${statsBlock(v)}<button type='button' class='btn btn-primary btn-block' data-act='step' data-step='2'>下一步：开始勾工具</button></div>
+        <div class='pane' data-role='step-tools' hidden>${toolsBlock(v)}<button type='button' class='btn btn-block' data-act='step' data-step='1'>上一步：回看排名</button></div>
+      </div>`;
+    }
+  }
+
+  /* ---------------- 渲染 ---------------- */
+  function statsRows() {
+    return RANKED.map(function (t, i) {
+      const pct = t.calls / TOTAL_CALLS * 100;
+      return `<tr><td class='num'>${i + 1}</td><th scope='row' class='tool-cell'><span class='tool-name'>${esc(t.name)}</span></th><td class='num'>${fmt(t.calls)}</td><td class='num pct-cell'><span class='bar'><i style='width:${pct.toFixed(2)}%'></i></span><span class='pct-text'>${pct.toFixed(1)}%</span></td></tr>`;
+    }).join('');
+  }
+  function toolGroups(v) {
+    const s = STATE[v];
+    const q = s.query.trim().toLowerCase();
+    let html = '';
+    GROUPS.forEach(function (g, gi) {
+      const tools = g.tools.filter(function (t) {
+        return !q || t.name.toLowerCase().indexOf(q) >= 0 || g.name.toLowerCase().indexOf(q) >= 0;
+      });
+      if (!tools.length) return;
+      const gid = `${v}-group-${gi}`;
+      const picked = tools.filter(function (t) { return s.checked[t.name]; }).length;
+      const pickedText = picked ? ` · 已勾 ${picked}` : '';
+      const shownTotal = tools.reduce(function (sum, t) { return sum + t.calls; }, 0);
+      const open = !!s.open[g.name] || q.length > 0;
+      const rows = tools.map(function (t) {
+        const id = `${v}-tool-${t.name}`;
+        const checked = s.checked[t.name] ? ' checked' : '';
+        return `<li class='tool-item'><input type='checkbox' id='${id}' data-tool='${t.name}' data-calls='${t.calls}'${checked}><label for='${id}'><span class='tool-name'>${esc(t.name)}</span><span class='tool-calls'>${fmt(t.calls)} 次</span></label></li>`;
+      }).join('');
+      html += `<div class='group'><button type='button' class='group-head' aria-expanded='${open ? 'true' : 'false'}' aria-controls='${gid}' data-act='toggle-group' data-group='${g.name}'><span class='caret' aria-hidden='true'>${open ? '▾' : '▸'}</span><span class='group-name'>${esc(g.name)}</span><span class='group-meta'>${tools.length} 个工具 · ${fmt(shownTotal)} 次${pickedText}</span></button><div class='group-body' id='${gid}'${open ? '' : ' hidden'}><ul class='tool-list'>${rows}</ul></div></div>`;
+    });
+    if (!html) html = `<p class='empty'>没找到匹配的工具，换个关键词试试。</p>`;
+    return html;
+  }
+  function rowHeight(scroller) {
+    const row = scroller.querySelector('tbody tr');
+    if (row && row.offsetHeight > 4) return row.offsetHeight;
+    return 30;
+  }
+  function updateHint(v) {
+    const s = STATE[v];
+    const root = document.getElementById('variant-' + v);
+    const scroller = root.querySelector('[data-role=scroller]');
+    const hint = root.querySelector('[data-role=stats-hint]');
+    if (!scroller || !hint) return;
+    if (s.expanded) {
+      hint.textContent = `已全部铺开 · 共 ${RANKED.length} 行，一页看全`;
+      return;
+    }
+    const rowH = rowHeight(scroller);
+    const first = Math.floor(scroller.scrollTop / rowH) + 1;
+    const visible = Math.max(1, Math.floor(scroller.clientHeight / rowH));
+    const last = Math.min(RANKED.length, first + visible - 1);
+    hint.textContent = `共 ${RANKED.length} 行 · 现在看到第 ${first}–${last} 行，下面还有 ${RANKED.length - last} 行`;
+  }
+  function refreshCounts(v) {
+    const s = STATE[v];
+    const root = document.getElementById('variant-' + v);
+    const count = Object.keys(s.checked).length;
+    const coverage = count / RANKED.length * 100;
+    root.querySelectorAll('[data-role=metric-coverage]').forEach(function (el) { el.textContent = coverage.toFixed(1) + '%'; });
+    root.querySelectorAll('[data-role=count]').forEach(function (el) { el.textContent = String(count); });
+    root.querySelectorAll('.group-head').forEach(function (head) {
+      const body = root.querySelector('#' + head.getAttribute('aria-controls'));
+      if (!body) return;
+      const picked = body.querySelectorAll('input[type=checkbox]:checked').length;
+      const total = body.querySelectorAll('input[type=checkbox]').length;
+      const calls = Array.prototype.slice.call(body.querySelectorAll('[data-tool]')).reduce(function (sum, cb) {
+        return sum + Number(cb.getAttribute('data-calls') || 0);
+      }, 0);
+      const meta = head.querySelector('.group-meta');
+      if (meta) meta.textContent = `${total} 个工具 · ${fmt(calls)} 次` + (picked ? ` · 已勾 ${picked}` : '');
+    });
+  }
+  function note(v, role, text) {
+    const el = document.querySelector('#variant-' + v + ' [data-role=' + role + ']');
+    if (el) el.textContent = text;
+  }
+  function update(v) {
+    const s = STATE[v];
+    const root = document.getElementById('variant-' + v);
+    const factor = DAY_FACTOR[s.days] || 1;
+    const calls = Math.round(TOTAL_CALLS * factor);
+    const sessions = Math.round(42 * factor);
+    const count = Object.keys(s.checked).length;
+    const coverage = count / RANKED.length * 100;
+    root.querySelectorAll('[data-role=metric-calls]').forEach(function (el) { el.textContent = fmt(calls); });
+    root.querySelectorAll('[data-role=metric-tools]').forEach(function (el) { el.textContent = String(RANKED.length); });
+    root.querySelectorAll('[data-role=metric-sessions]').forEach(function (el) { el.textContent = fmt(sessions); });
+    root.querySelectorAll('[data-role=metric-coverage]').forEach(function (el) { el.textContent = coverage.toFixed(1) + '%'; });
+    root.querySelectorAll('[data-role=count]').forEach(function (el) { el.textContent = String(count); });
+    const body = root.querySelector('[data-role=stats-body]');
+    if (body) body.innerHTML = statsRows();
+    const list = root.querySelector('[data-role=list]');
+    if (list) list.innerHTML = toolGroups(v);
+    root.querySelectorAll('[data-role=scroller]').forEach(function (el) { el.classList.toggle('is-expanded', !!s.expanded); });
+    root.querySelectorAll('[data-act=expand]').forEach(function (b) { b.textContent = s.expanded ? '收起表格' : '全部铺开'; });
+
+    if (v === 'a') {
+      root.querySelectorAll('[data-act=tab]').forEach(function (btn) {
+        const on = btn.getAttribute('data-pane') === s.tab;
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+        if (btn.getAttribute('data-pane') === 'tools') btn.textContent = `常驻勾选 · 已选 ${count} 项`;
+      });
+      const ps = root.querySelector('#' + v + '-pane-stats');
+      const pt = root.querySelector('#' + v + '-pane-tools');
+      if (ps) ps.hidden = s.tab !== 'stats';
+      if (pt) pt.hidden = s.tab !== 'tools';
+    } else if (v === 'b') {
+      root.querySelectorAll('[data-act=acc]').forEach(function (btn) {
+        btn.setAttribute('aria-expanded', btn.getAttribute('data-pane') === s.acc ? 'true' : 'false');
+      });
+      const ps = root.querySelector('#' + v + '-acc-stats');
+      const pt = root.querySelector('#' + v + '-acc-tools');
+      if (ps) ps.hidden = s.acc !== 'stats';
+      if (pt) pt.hidden = s.acc !== 'tools';
+      const ms = root.querySelector('[data-role=acc-meta-stats]');
+      if (ms) ms.textContent = `最近 ${s.days} 天 · ${RANKED.length} 个工具 · ${fmt(calls)} 次`;
+      const mt = root.querySelector('[data-role=acc-meta-tools]');
+      if (mt) mt.textContent = `已选 ${count} 项 · ${GROUPS.length} 个组`;
+    } else {
+      const ps = root.querySelector('[data-role=step-stats]');
+      const pt = root.querySelector('[data-role=step-tools]');
+      if (ps) ps.hidden = s.step !== 1;
+      if (pt) pt.hidden = s.step !== 2;
+      const chip = root.querySelector('[data-role=step-chip]');
+      if (chip) chip.textContent = s.step === 1 ? '第 1 步 · 看排名' : '第 2 步 · 勾常驻工具';
+    }
+    updateHint(v);
+  }
+
+  /* ---------------- 交互 ---------------- */
+  function applyQuick(v, value) {
+    const s = STATE[v];
+    if (!value) {
+      note(v, 'quick-feedback', '选一个名次就能一次勾上排名靠前的那批工具。');
+      return;
+    }
+    const n = Number(value);
+    RANKED.slice(0, n).forEach(function (t) { s.checked[t.name] = true; });
+    GROUPS.forEach(function (g) {
+      const hit = g.tools.some(function (t) { return s.checked[t.name] && RANK[t.name] <= n; });
+      if (hit) s.open[g.name] = true;
+    });
+    update(v);
+    note(v, 'quick-feedback', `已勾上排名 1–${n} 的工具（按调用次数排的），相关分组已自动展开。你现在可以一个个取消，微调完再点「保存」。`);
+  }
+  function runStats(v) {
+    const s = STATE[v];
+    const factor = DAY_FACTOR[s.days] || 1;
+    const calls = Math.round(TOTAL_CALLS * factor);
+    note(v, 'stats-note', `统计完成 · 最近 ${s.days} 天 · ${RANKED.length} 个工具 · ${fmt(calls)} 次调用（表格里的次数是最近一次快照）`);
+    update(v);
+  }
+  function bind(v) {
+    const root = document.getElementById('variant-' + v);
+    root.addEventListener('submit', function (e) { e.preventDefault(); });
+    root.addEventListener('change', function (e) {
+      const t = e.target;
+      if (t.matches('[data-role=days]')) {
+        STATE[v].days = t.value;
+        update(v);
+      } else if (t.matches('[data-role=quick]')) {
+        applyQuick(v, t.value);
+      } else if (t.matches('input[type=checkbox]')) {
+        const name = t.getAttribute('data-tool');
+        if (t.checked) STATE[v].checked[name] = true;
+        else delete STATE[v].checked[name];
+        refreshCounts(v);
+      }
+    });
+    root.addEventListener('input', function (e) {
+      if (e.target.matches('[data-role=search]')) {
+        STATE[v].query = e.target.value;
+        update(v);
+      }
+    });
+    root.addEventListener('click', function (e) {
+      const btn = e.target.closest('[data-act]');
+      if (!btn) return;
+      const act = btn.getAttribute('data-act');
+      if (act === 'run') {
+        runStats(v);
+      } else if (act === 'all') {
+        RANKED.forEach(function (t) { STATE[v].checked[t.name] = true; });
+        update(v);
+        note(v, 'quick-feedback', `已全部勾上（${RANKED.length} 个）。点「清空」可以全部取消。`);
+      } else if (act === 'none') {
+        STATE[v].checked = {};
+        update(v);
+        note(v, 'quick-feedback', '已全部取消。选一个名次可以再快速勾回来。');
+      } else if (act === 'save') {
+        note(v, 'save-note', '已保存（原型演示：真实页面会写进配置，下一轮对话就生效）。');
+      } else if (act === 'expand') {
+        STATE[v].expanded = !STATE[v].expanded;
+        update(v);
+      } else if (act === 'toggle-list') {
+        update(v);
+      } else if (act === 'toggle-group') {
+        const g = btn.getAttribute('data-group');
+        if (STATE[v].open[g]) delete STATE[v].open[g];
+        else STATE[v].open[g] = true;
+        update(v);
+      } else if (act === 'tab') {
+        STATE[v].tab = btn.getAttribute('data-pane');
+        update(v);
+      } else if (act === 'acc') {
+        const pane = btn.getAttribute('data-pane');
+        STATE[v].acc = STATE[v].acc === pane ? (pane === 'stats' ? 'tools' : 'stats') : pane;
+        update(v);
+      } else if (act === 'step') {
+        STATE[v].step = Number(btn.getAttribute('data-step'));
+        update(v);
+      }
+    });
+    root.addEventListener('scroll', function (e) {
+      if (e.target.matches && e.target.matches('[data-role=scroller]')) updateHint(v);
+    }, true);
+  }
+
+  function init() {
+    VARIANTS.forEach(function (v) {
+      buildVariant(v);
+      bind(v);
+      update(v);
+      note(v, 'stats-note', '点「统计」看最近一段时间的调用情况。');
+    });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
+</script>
+</body>
+</html>

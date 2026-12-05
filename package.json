@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "动态工具：按真实会话数据把低频工具收起来，需要时用 dynamic_tools_invoke 直接代理调用，省 token。",
+  "description": "动态工具：按你在设置页勾选的名单把工具收窄，需要时用 dynamic_tools_invoke 直接代理调用，省 token。调用次数统计只用于显示，不参与判定。",
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",

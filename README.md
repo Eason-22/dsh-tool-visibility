@@ -8,23 +8,25 @@
 
 装上本插件后（同一台机、同一批插件）**实测：81 个工具 / 102,938 字符 ≈ 29,411 token**——**每轮省约 44,380 token（−60%）**。读数取自宿主自己写的请求头与会话归档，不是估算。
 
-> 对照公开数据：`lazy-tool` 省 46%、`progressive-tool` 省 55%。本插件更高，因为常驻名单是按本机真实调用统计算出来的，不是拍的。
+> 对照公开数据：`lazy-tool` 省 46%、`progressive-tool` 省 55%。本插件更高，因为常驻名单**由你在设置页逐个勾选**决定 —— 不是拍脑袋定的，也不是机器替你定的。
 
 同时带来第二个问题：工具一多，名字相近的容易被选错（`xxx_send_user` vs `xxx_send_channel`），而且模型更难判断「现在这一步该用哪个插件」。
 
 ## 本插件现在做什么
 
-1. **按需收纳工具**：把低频工具从模型眼前收起来省 token；它们**没有消失**——用 `dynamic_tools_invoke` 按名字直接执行，**不需要先把它放回工具表**。
+1. **按需收纳工具**：把**你在设置页没勾**的工具从模型眼前收起来省 token；它们**没有消失**——用 `dynamic_tools_invoke` 按名字直接执行，**不需要先把它放回工具表**。
 2. **不再做阶段门控**：那套「分诊 → 排障 → 派活 → 实现 → 验收」逐段放开的机制已随代码删除，本版没有这个功能。
 
-常驻 / 按需的边界现在由**插件包**划：设置页里选定的常驻包（默认是 `dsh-ops`、`dsh-goal-contract`、`dsh-codekg`、`dsh-dynamic-tools` 这四个），加上内置保护名单，以及宿主内置的团队工具（`subagent` / `team_task_*` / `send_message` / `wait_agent`）与目标工具（`create_goal` / `get_goal` / `update_goal`）。其余工具一律收起，需要时用 `dynamic_tools_invoke` 直接代理调用。
+常驻 / 按需的边界现在**由你在设置页勾选**决定：**默认全部常驻**（一个工具都不收）；你在设置页按**工具名前缀**（`codekg_` / `ops_` 这类）+ **单个工具名**勾选，勾上的常驻、没勾的收起，需要时用 `dynamic_tools_invoke` 直接代理调用。
+
+⚠️ 三条旧口径已经作废，别再按它们理解本插件：① 默认**不是**「只留 `dsh-ops` / `dsh-goal-contract` / `dsh-codekg` / `dsh-dynamic-tools` 四个包」，而是**全部常驻**；② 常驻按**前缀**勾，不按插件包勾；③ `create_goal` / `get_goal` / `update_goal` **不在**默认勾选名单里 —— 默认全开时它们看得见，但一旦你存过勾选配置、勾的是别的，它们就会被收。
 
 ## 四条安全底线（这是本插件和「激进收窄」最大的区别）
 
 | 底线 | 含义 |
 | --- | --- |
-| **保护名单永远赢** | 读写文件、跑命令、派活、回答用户、目标账本、图谱收口、自愈重启这些工具**永不被收**——配置里写死让它收也压不住 |
-| **没有数据就不收** | 统计文件缺失 / 损坏 / 过期时，**全部常驻**。宁可这次不省，也不凭空收掉一个工具 |
+| **勾选说了算** | 哪些工具常驻**只由你在设置页勾选**决定 —— 保护名单**已不单独兜底**（自 2026-12-04 起只用于诊断，不参与「收不收」）。**你勾掉 `edit` / `write`，它们就会被收。** 结构上收不掉的只有三个：本插件自己的两个元工具（`dynamic_tools_list` / `dynamic_tools_invoke`）+ 宿主保留名 `run_code` |
+| **统计不参与判定** | 常驻与否只由设置页勾选决定；统计文件缺失 / 损坏 / 过期**不改变任何工具的可见性**。统计只用来在设置页显示调用次数给人看 |
 | **被收起来也能调** | 被收起的工具经 `dynamic_tools_invoke(name, args)` **照常执行**；执行走宿主自己的调用管线（权限、守卫、审批一条都不少），不是插件绕过 |
 | **收窄失败就放行** | `restrict` 抛错 / 拿不到会话 / 人数算不出来时，一律**不收窄**（保留全部工具），绝不出现「收了一半把会话弄瘫」 |
 
@@ -41,27 +43,68 @@ plugin_manager install_bundle --target <本插件目录绝对路径>
 
 ## 配置
 
-全部在 `cordis.patch.yml` 的插件行里，**名单本身不写在这里**（它是统计数据算出来的）：
+全部在 `cordis.patch.yml` 的插件行里。**常驻名单不写在这里** —— 它是**你在设置页勾选**的结果，插件只负责照着办；调用次数统计只用来显示，**不参与判定**。
 
 | 配置项 | 默认 | 作用 |
 | --- | --- | --- |
 | `enabled` | `true` | 总开关。`false` = 两条链都不挂，插件不再收窄任何工具（只留两个元工具） |
 | `narrow` | `true` | **最快回退手段**：改成 `false` = 全部常驻，不收起任何工具，不用卸载、不用重启 |
-| `autoPolicy` | `true` | 是否按统计数据自动推导名单 |
-| `minCalls` | `20` | 调用次数 ≥ 这个值的工具算常驻 |
-| `minSessionRatio` | `0.02` | 或：出现在 ≥2% 的会话里就算常驻 |
 | `resident` | `[]` | 额外常驻名单（支持结尾 `*` 通配） |
-| `dynamic` | `[]` | 强制按需名单（优先级高于自动推导，但压不过保护名单） |
-| `packageResident` | `true` | **常驻边界按插件包划**；改成 `false` 才退回下面那套「按调用统计」的名单 |
-| `residentPackages` | `[]` | 常驻的插件包；留空 = 内置默认（`dsh-ops` / `dsh-goal-contract` / `dsh-codekg` / `dsh-dynamic-tools`）。设置页改的就是它 |
-| `residentTools` | `[]` | 额外常驻的单个工具；留空 = 默认只保 `ask_user_question`。设置页改的就是它 |
+| `packageResident` | `true` | 按插件包常驻：开启时按「哪个插件包」整包常驻（见 `residentPackages` / `residentTools`）；关掉后**没有**「退回统计式名单」那条退路 —— 不按包算常驻 ⇒ 只剩手动常驻名单与本插件的元工具可见，其余工具几乎全部收起（想一个都不收请用 `narrow:false`） |
+| `residentPackages` | `[]` | 常驻的**工具名前缀**（`codekg_` / `ops_` 这类，**不是包名**）；留空 = **全部常驻**（不是「只留那四个包」）。设置页改的就是它 |
+| `residentTools` | `[]` | 额外常驻的单个工具；留空 = **全部常驻**。`ask_user_question` 只是默认勾选名单里的**一个**，不是「唯一默认常驻的那个」。设置页改的就是它 |
 | `dataDir` | `''` | 留空 = `<DSH_HOME>/storages/dsh-dynamic-tools`（**不带 profile 子目录**） |
 
-## 名单是怎么来的（按数据说话）
+> ⚠️ **2026-12-05 已删**：`autoPolicy` / `minCalls` / `minSessionRatio` / `dynamic` 这四个键**代码里早就不存在了** —— 它们对「收不收工具」完全无效（可见性只由勾选决定），照着配根本没用，留着只会误导。
 
-> 这一节说的是**统计式名单**：`packageResident: false` 时才走它。默认（`packageResident: true`）按插件包划常驻，见上面配置表。
+## 设置页怎么用
 
-名单**不是拍脑袋写死的**，是扫本机会话存档统计出来的：
+设置页在**宿主设置里的「动态工具」一栏**。它分两个标签页：**「调用统计」** 与 **「常驻勾选 · 已选 N 项」** —— 常驻名单就是在这儿定的。
+
+### 1. 标签页切换
+
+顶上两个标签：「调用统计」/「常驻勾选 · 已选 N 项」。点哪个，下面就显示哪一块（两块都在页面上，切换只是显隐，**不会把你已勾的状态弄丢**）。
+
+### 2. 组头显示中文包名
+
+「常驻勾选」里每个组是一行，组头是这样：
+
+```
+中文包名 · 前缀 · N 个工具 · M 次调用 · 已勾 n
+```
+
+- **中文包名** —— 查得到包名时显示中文名；**查不到就只显示前缀**，不编一个包名出来。
+- **前缀** —— 工具名的前缀（`codekg_` / `ops_` / …），**这就是勾选的单位**。
+- **N 个工具 / M 次调用** —— 组内工具数与这组的调用次数。
+- **已勾 n** —— 组里已经勾上的工具数。
+
+### 3. 每行带调用次数
+
+展开一个组，每行一个工具：**工具名**在左、**调用次数**在右，下面一行是**归属包**。没有包归属的工具单独成组，照样能勾。
+
+### 4. 一键勾选前 N 名
+
+下拉框有 **10 / 20 / 30 / 40 / 50** 五档。
+
+⚠️ **口径记准**：它的行为是「把排名 **1–N** 的工具勾上，**其它已经逐个点名勾着的保持不动**」——**不是**「只保留前 N 名、其余全部取消」。另外它**不自动保存**，要点「保存」才生效。
+
+### 5. 组勾选框的半选态
+
+组内只勾了部分工具时，组勾选框显示**减号填充**（半选），不是实心对勾；点一下变全选。半选**只是显示** —— 保存时不会被当成「这一组全选」写出去。
+
+### 6. 统计表是快照，勾选列表是实时
+
+- **「调用统计」是快照** —— 那是你点「统计」那一刻的账，**不点就不更新**。
+- **「常驻勾选」是实时的** —— 关掉或装上插件，对应的工具立刻在列表里消失 / 出现。
+- 所以统计那一栏是**两者混合**：调用次数来自快照，勾选状态来自实时。
+
+## 名单是怎么来的（由你在设置页勾选）
+
+> **常驻名单只由你在设置页勾选决定。** 调用次数统计**不参与判定** —— 它只用来显示「这个工具被调用过几次」，帮你判断该勾哪些。
+
+名单**不是拍脑袋写死的**，但也**不是机器替你定的**：你在设置页「常驻勾选」标签页里按**工具名前缀**（`codekg_` / `ops_` 这类）+ **单个工具名**勾选，勾上的常驻、没勾的收起。**默认全部常驻**（一个都不收）。
+
+统计脚本仍然有用 —— 它把每个工具的**调用次数**、**出现过它的会话数**、**定义占多少字符**列成一张表，在设置页「调用统计」标签页里显示，并在表尾告诉你「这次能省多少 token」：
 
 ```bash
 node scripts/audit-tools.mjs                 # 扫最近 7 天，写 policy.json，打印中文表
@@ -69,11 +112,9 @@ node scripts/audit-tools.mjs --days 30       # 改窗口
 node scripts/audit-tools.mjs --dry-run       # 只看表，不写文件
 ```
 
-它统计每个工具的：**调用次数**、**出现过它的会话数**、**定义占多少字符**，据此判定「常驻 / 按需」，并在表尾直接告诉你「这次能省多少 token」。
+产物落在 `<DSH_HOME>/storages/dsh-dynamic-tools/policy.json`，插件启动时读它（**只为了显示**）。**建议每隔一两周重跑一次**——插件装新工具后统计会过期，`runtime.json` 里的统计新鲜度会显示出来。
 
-产物落在 `<DSH_HOME>/storages/dsh-dynamic-tools/policy.json`，插件启动时读它。**建议每隔一两周重跑一次**——插件装新工具后统计会过期，`runtime.json` 里的统计新鲜度会显示出来。
-
-> 为什么这里**不带** profile 子目录：宿主进程里没有可靠的 `DSH_PROFILE`，统计脚本和插件各拼一份 profile 目录就会互相读不到（本插件 v0.1.0 就踩过这个坑，表现为「统计跑完了但一个工具都没收」）。两边统一用同一个绝对路径，这类静默失配就不存在了。
+> 为什么这里**不带** profile 子目录：宿主进程里没有可靠的 `DSH_PROFILE`，统计脚本和插件各拼一份 profile 目录就会互相读不到（本插件 v0.1.0 就踩过这个坑：脚本写了一份、插件读的是另一份）。两边统一用同一个绝对路径，这类静默失配就不存在了。
 
 ## 工具和包是从哪拿到的（别再猜，也别再建映射表）
 
@@ -128,12 +169,12 @@ DSH 的工具分两种来源：
 
 ```bash
 node scripts/audit-tools.mjs --dry-run   # 打印当前归属与调用统计
-node scripts/verify-tool-ownership.mjs   # 归属自检（缓存失效、控制组）
+node scripts/verify-ownership-scope.mjs  # 归属自检（取数口径：必须用宿主全量工具表）
 ```
 
 归属缓存落在 `<DSH_HOME>/storages/dsh-dynamic-tools/tool-ownership.json`。
 
-## 本插件注册哪些工具（两个元工具：list / invoke，都在保护名单里，永远不会被收起）
+## 本插件注册哪些工具（两个元工具：list / invoke，结构上收不掉）
 
 本插件注册**两个**元工具：`dynamic_tools_list`（找工具、看参数说明）、`dynamic_tools_invoke`（按名字直接调）。
 
@@ -145,14 +186,14 @@ node scripts/verify-tool-ownership.mjs   # 归属自检（缓存失效、控制�
 找工具、看参数说明都用它，两种形态：
 
 ```
-dynamic_tools_list()                        # A. 按插件包分组的概览（每包一行）
+dynamic_tools_list()                        # A. 分组概览（第一组「已收起」列全名，后面按插件包分组）
 dynamic_tools_list({ keyword: "截图 屏幕" })  # B. 明细：每条「工具名 —— 用途」+ 参数说明
 ```
 
-- **不传 `keyword`** → 按插件包分组的**概览**，每包一行（`包名（N 个）：工具名、工具名 …`），绝不一次倒出上百行。还可以用 `package` 只看某个插件包、用 `limit` 限条数（默认 20，上限 50）。
+- **不传 `keyword`** → **分组概览**：第一组「**已收起**」把**当前不在你工具清单里、但能直接调**的工具**列全名**（那是模型最缺的信息）；后面按**插件包**分组（`包名（N 个）：工具名、工具名 …`），**没有包归属的工具按工具名前缀分组**。绝不一次倒出上百行。还可以用 `package` 只看某个插件包、用 `limit` 限条数（默认 20，上限 50）。
 - **传了 `keyword`** → **明细**，每条给出工具名、一句话用途和参数说明（`参数：字段（必填/可选，说明）…`）。
 
-★ **这就是「怎么知道要传什么参数」的答案**：被收起的工具在工具表里看不到参数，**先用这里查清楚再调，别猜参数**。零命中时它会如实说没找到，让你换个关键词，或不带 `keyword` 看按包分组的概览。
+★ **这就是「怎么知道要传什么参数」的答案**：被收起的工具在工具表里看不到参数，**先用这里查清楚再调，别猜参数**。零命中时它会如实说没找到，让你换个关键词，或不带 `keyword` 看分组概览。
 
 ### `dynamic_tools_invoke`
 ★ **这是「收起来还能用」的关键**：按名字直接执行一个**当前不在工具表里**的工具。
@@ -176,7 +217,7 @@ dynamic_tools_invoke({ tool: "cua_driver_native__click", arguments: { x: 100, y:
 
 ## 自检
 
-`scripts/` 下现在有 **32 条**自检（31 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），一条命令跑完：
+`scripts/` 下现在有 **38 条**自检（37 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），一条命令跑完：
 
 ```bash
 node scripts/run-all-checks.mjs            # 跑全部，逐条报过/挂，末尾给总数
@@ -185,47 +226,55 @@ node scripts/run-all-checks.mjs --verbose  # 顺带把每条的输出也打出�
 
 任一脚本退出码非 0 即未通过。**规矩：`verify-host-link` 不通过时不许声称「改完生效了」**——那说明宿主跑的是另一份副本。
 
-要单跑某一条（下面 32 条是 `ls scripts/verify-*` 的真实清单，与仓库里实际存在的文件一一对应）：
+要单跑某一条（下面 38 条是 `ls scripts/verify-*` 的真实清单，与仓库里实际存在的文件一一对应）：
 
 ```bash
 node scripts/verify-artifact-freshness.mjs        # 产物 lib/client.js 里烘的包判定表过期了要能被发现
 node scripts/verify-boot.mjs                      # 启动自检：这个插件能不能被宿主加载起来
+node scripts/verify-catalog-scope.mjs             # 清单只列「本会话工具池」里的工具
 node scripts/verify-config-schema.mjs             # 守住「插件必须向宿主声明 Config」这个坑
+node scripts/verify-default-all-resident.mjs      # 出厂默认必须是「全部工具都常驻」，并能自动发现窄名单
 node scripts/verify-host-link.mjs                 # 宿主加载的是软链、且那份与仓库哈希一致（改完生效的前提）
 node scripts/verify-host-table-epoch.mjs          # 宿主工具表「纪元口径」（不拿子代理的窄表当权威）
 node scripts/verify-inventory.mjs                 # 设置页的插件包列表走宿主实时清单，取不到时安全降级
 node scripts/verify-known-runtime-publishers.mjs  # 「已知运行时发布者」清单过期时红灯
 node scripts/verify-live-narrow.mjs               # 真机收窄证据（只读）：runtime.json + 会话归档
+node scripts/verify-list-hidden.mjs               # dynamic_tools_list 的两条命脉（能列出被收起的工具）
+node scripts/verify-lock-scope.mjs                # 「锁死范围」：只有本插件元工具取消不掉
 node scripts/verify-narrow.mjs                    # 收窄自检：在真正生效的那条路上验
 node scripts/verify-ownership-live.mjs            # 「映射死链」自检（防映射表过期）
+node scripts/verify-ownership-scope.mjs           # 归属表必须用「宿主全量工具表」（取数口径）
 node scripts/verify-package-existence.mjs         # 设置页「包存在性判据」
 node scripts/verify-package-names.mjs             # 每个插件包都有中文名（表 → description → 包名，三档降级）
 node scripts/verify-packages.mjs                  # 按插件包常驻 + 主代理隐藏名单的纯逻辑
 node scripts/verify-phase-removal.mjs             # 旧「阶段门控」机制一个痕迹都不许留
-node scripts/verify-policy.mjs                    # 判定层：谁该常驻、谁该按需，判得对不对
+node scripts/verify-policy.mjs                    # 判定层纯逻辑：谁该常驻、谁该按需，判得对不对
+node scripts/verify-profile-overlay.mjs           # profile 覆盖层 cordis.patch.yml 能被宿主安全加载
 node scripts/verify-protect-breakdown.mjs         # 诊断里的保护名单拆解与真机行为说同一件事
 node scripts/verify-protect-list.mjs              # 保护名单里没有死名字（改名后静默过期）
-node scripts/verify-protect.mjs                   # 保护名单的工具一个都不许被收掉
+node scripts/verify-protect.mjs                   # 保护名单的诊断拆解自检
 node scripts/verify-realtime-restrict.mjs         # 运行中启停插件时，收窄判据跟得上
 node scripts/verify-removed-tools.mjs             # 已删工具（tool_search / dynamic_tools_search / dynamic_tools_inspect）真的不在注册
+node scripts/verify-route-guard.mjs              # 宿主侧路由的「工具名单校验」自检
 node scripts/verify-save-fallback.mjs             # 本地退路 config.json 能存也能读回来
+node scripts/verify-save-guard.mjs                # 保存闸自检
 node scripts/verify-save-reason.mjs               # 保存失败时 reason 说清断在哪一环
 node scripts/verify-settings-count.mjs            # 设置页「计数」：包行显示的工具数对不对
 node scripts/verify-settings-groups.mjs           # 设置页按前缀分组、组可展开逐个取消、名单来自宿主工具表
 node scripts/verify-settings-route.mjs            # 宿主侧设置路由真注册到 webServer
 node scripts/verify-status-schema.mjs             # 工具返回值里不许有 null（宿主严格 schema）
 node scripts/verify-syntax.mjs                    # 三个关键源文件都能被 Node 解析（node --check）
-node scripts/verify-tool-ownership.mjs            # 运行时识别工具归属
+node scripts/verify-ui-consistency.mjs            # 显示层守卫（页面显示的与实际行为说同一件事）
 node scripts/verify-volatile-form.mjs             # 用宿主真实的 volatileForm 验证本插件声明的 Config
 node scripts/verify-client-load.cjs               # 浏览器半侧产物 lib/client.js 能加载
 ```
 
 ## 已知边界（如实写明）
 
-- **提示的措辞是「短唤起」，不是规格书**。按 `docs/model-guidance-first.md` 第 3 节的分工，注入只能装一句指向（本插件现在只剩「本次有 N 个低频工具未展示」这一句，每个会话喊一次），装不下完整判据；完整判据在各插件自己的工具 description 里。
-- **只覆盖 Host 侧**，没有 UI 面板。查状态看磁盘上的 `runtime.json`（见上面「出问题时先看哪儿」）。
-- **统计口径是「最近 N 天的调用次数」**，某个工具这周没用不等于永远不用——这也正是它被收起来后还能一句话取回的原因。
-- **收窄状态跟着会话走**：新会话创建时按最新统计应用一次；重启后按最新统计重新判定。这是有意的——不把「收窄结果」写进磁盘，就不会出现「装了插件永久改变工具集」那种难以回退的状态。
+- **能力目录挂在系统提示段，不是对话里的一次性唤起**。「一次性唤起」（往对话消息里塞一条「有 N 个工具没展示」）**已整条删除** —— 对话会被压缩成八段式摘要，摘要里没有一段保留「可用工具清单」，压缩一次就永久消失。现在改成挂在**系统提示段**的 `## 被收起的工具（能力目录，共 N 个）`：系统提示不参与压缩，且**每轮重新渲染**。里面只有**文字清单**（工具名 + 能力说明），**工具本身永远不进上下文**。
+- **有设置页**，在宿主设置里的「动态工具」一栏，标签页分「调用统计」/「常驻勾选」两块（详见上面「设置页怎么用」）。磁盘读数文件 `runtime.json` 仍然是运行读数的唯一权威（见「出问题时先看哪儿」）。
+- **统计口径是「最近 N 天的调用次数」**，某个工具这周没用不等于永远不用——这也正是它被收起来后还能一句话取回的原因。统计只用来显示，不参与判定。
+- **收窄状态跟着会话走**：新会话创建时按**当前勾选**应用一次；重启后按**当前勾选**重新判定。这是有意的——不把「收窄结果」写进磁盘，就不会出现「装了插件永久改变工具集」那种难以回退的状态。
 ### 有一类工具，插件**看不见**（用户拍板后的处理方式）
 
 有些插件（典型是 `dsh-ops`）的工具名是 `前缀 + 名字` **运行时拼**出来的，源码里没有
@@ -259,7 +308,20 @@ node scripts/verify-client-load.cjs               # 浏览器半侧产物 lib/cl
 
 | | dsh-lazy-tools | 动态工具（本插件） |
 | --- | --- | --- |
-| 默认策略 | 默认**全收**（`Defer(*)`），只留 10 个核心 | 默认按**统计**收，保护名单 + 无数据不收 |
-| 名单来源 | 手写配置 | 扫会话存档自动推导 |
+| 默认策略 | 默认**全收**（`Defer(*)`），只留 10 个核心 | 默认**全部常驻**（一个都不收），由你在设置页勾选决定收哪些 |
+| 名单来源 | 手写配置 | **你在设置页勾选**（按工具名前缀 + 单个工具名）；调用次数统计只用来显示，不参与判定 |
 | 只管 token | 是 | 是 |
-| 收窄层 | 装在会话代理上（卸载后不撤销） | 同样走 `agent.ctx.tools.restrict()`，但 deny 名单由统计推导 + 保护名单兜底，`narrow:false` 一改即恢复 |
+| 收窄层 | 装在会话代理上（卸载后不撤销） | 同样走 `agent.ctx.tools.restrict()`，但 deny 名单**由你的勾选决定**（保护名单自 2026-12-04 起只用于诊断），`narrow:false` 一改即恢复 |
+
+## 怎么验证这个插件（实测约束）
+
+改完这个插件、要证明「工具真能调通」时，按下面两条来 —— 目的是**证明插件工作正常**，不是把用户的机器当试验场：
+
+1. **只测第三方插件的常用工具**（`skill`、电脑控制这类），不逐个扫全部工具。样本取常用的几个就够判断「收窄/调用通道有没有坏」；全扫既慢，又会碰到不该碰的东西。
+2. **有副作用的工具只验证「调用送达到了」就停。** 判据是能区分两种错误：
+   - `unknown tool` / `tool not found` ⇒ **调用通道坏了**，这才是要修的；
+   - 工具自己报的参数错、权限错 ⇒ **通道是通的**，插件没问题。
+
+   不真跑动作：不写剪贴板、不点窗口、不打字、不启停应用。
+
+为什么这两条不能省：实测的目标是**给插件定责**。副作用会污染用户环境，还会让「到底是谁干的」说不清。

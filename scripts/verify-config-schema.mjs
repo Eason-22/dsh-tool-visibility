@@ -26,6 +26,12 @@
  */
 import { Config, plainConfig, schemasteryCandidates } from '../lib/index.js';
 import { DEFAULTS, normalizeConfig } from '../lib/policy.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// 插件根目录（scripts/ 的上一级）—— ②b 那条断言要读根目录下的 cordis.patch.yml
+const pluginRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
 let pass = 0;
 const fails = [];
@@ -88,15 +94,50 @@ check('Config.properties 覆盖 normalizeConfig 的全部键', missing.length ==
 check('声明的字段数 ≥ normalizeConfig 的键数', declaredKeys.length >= policyKeys.length,
   `声明 ${declaredKeys.length} / 判定 ${policyKeys.length}`);
 
+// ── ②b ★ 插件自带的 cordis.patch.yml 必须把声明过的键**全列出来** ───────────
+//   为什么要有这条（2026-12-05）：
+//   交接尾巴里有一条「补齐默认配置缺的 6 个键」—— 当时核实发现：代码里声明了 14 个配置项，
+//   插件自带的默认清单（cordis.patch.yml）只写了 8 个，少了 packageResident / residentPackages /
+//   residentTools / packageOverrides / mainAgentReadOnly / mainAgentHidden 六个。
+//   少写**不影响功能**（每个键在代码里都有默认值兜底），但那份清单是给人和高级用户看的：
+//   少列 6 项，就看不出「原来还有这些开关可以调」。
+//   把这条写成断言：以后谁在 Config 里加了新键却忘了写进默认清单，自检当场报出来。
+const patchFile = path.join(pluginRoot, 'cordis.patch.yml');
+let patchKeys = [];
+let patchReadable = false;
+try {
+  const patchText = fs.readFileSync(patchFile, 'utf8');
+  // 只认 config: 那一层的键（8 个空格缩进），避免把注释和 insert/id/name 算进来
+  patchKeys = [...patchText.matchAll(/^ {8}([A-Za-z][A-Za-z0-9_]*):/gm)].map((m) => m[1]);
+  patchReadable = true;
+} catch {
+  patchReadable = false;
+}
+const patchMissing = declaredKeys.filter((key) => !patchKeys.includes(key));
+const patchExtra = patchKeys.filter((key) => !declaredKeys.includes(key));
+
+console.log('── cordis.patch.yml 写的键（' + patchKeys.length + ' 个）──');
+console.log(patchKeys.join(', ') || '（读不到或一个都没有）');
+console.log('── 默认清单缺少的键（声明了却没写进清单）──');
+console.log(patchMissing.length ? patchMissing.join(', ') : '（空 —— 清单覆盖了全部声明）');
+
+check('读得到插件自带的 cordis.patch.yml', patchReadable, patchFile);
+check('自带默认清单覆盖 Config 声明的全部键', patchMissing.length === 0,
+  patchMissing.length ? `缺少：${patchMissing.join(', ')}` : `清单 ${patchKeys.length} / 声明 ${declaredKeys.length}`);
+check('自带默认清单里没有 Config 未声明的键（写了也会被宿主悄悄丢掉）', patchExtra.length === 0,
+  patchExtra.length ? `多写：${patchExtra.join(', ')}` : '无');
+
 // ── ③ volatile 的字段清单必须与 task-58 的表逐项对上 ─────────────────────
-//   表：8 个「用户在设置页里会改、要能当场生效」的字段带 .volatile()；
-//   6 个「只给高级用户手改配置文件 / 改了会静默换一份数据」的**不带**。
+//   表：5 个「用户在设置页里会改、要能当场生效」的字段带 .volatile()；
+//   5 个「只给高级用户手改配置文件 / 改了会静默换一份数据」的**不带**。
+//   ★ 2026-12-05（task-37 / task-38）：autoPolicy / minCalls / minSessionRatio / dynamic
+//     四个键随「统计式自动判定」那条线整条删除 ⇒ 两张表各减 3 / 1 条。
 export const VOLATILE_FIELDS = Object.freeze([
-  'residentPackages', 'residentTools', 'enabled', 'narrow', 'autoPolicy',
-  'minCalls', 'minSessionRatio', 'mainAgentReadOnly',
+  'residentPackages', 'residentTools', 'enabled', 'narrow',
+  'mainAgentReadOnly',
 ]);
 export const PLAIN_FIELDS = Object.freeze([
-  'dataDir', 'resident', 'dynamic', 'packageOverrides',
+  'dataDir', 'resident', 'packageOverrides',
   'mainAgentHidden', 'packageResident',
 ]);
 
@@ -104,13 +145,13 @@ const leaves = Object.entries(Config?.dict ?? {});
 const actualVolatile = leaves.filter(([, leaf]) => leaf?.meta?.volatile === true).map(([key]) => key);
 const notVolatile = leaves.filter(([, leaf]) => leaf?.meta?.volatile !== true).map(([key]) => key);
 
-check('表里的 8 个字段都带 .volatile()',
+check('表里的 5 个字段都带 .volatile()',
   VOLATILE_FIELDS.every((key) => actualVolatile.includes(key)),
   `实际带 volatile：${actualVolatile.join(', ')}`);
-check('表里的 6 个字段都不带 .volatile()（它们不进宿主表单）',
+check('表里的 5 个字段都不带 .volatile()（它们不进宿主表单）',
   PLAIN_FIELDS.every((key) => notVolatile.includes(key)),
   `实际不带 volatile：${notVolatile.join(', ')}`);
-check('带 volatile 的字段集合恰好等于表里的 8 个（不多不少）',
+check('带 volatile 的字段集合恰好等于表里的 5 个（不多不少）',
   actualVolatile.length === VOLATILE_FIELDS.length
   && actualVolatile.every((key) => VOLATILE_FIELDS.includes(key)),
   `实际：${actualVolatile.join(', ')}`);
@@ -119,9 +160,8 @@ check('带 volatile 的字段集合恰好等于表里的 8 个（不多不少）
 //   volatile 只决定「进不进表单、能不能被宿主表单写」，不决定值的形状。
 //   这张表把「不许改」写成断言：以后谁动了一个字段的类型/默认值，自检当场报出来。
 const EXPECTED_TYPES = {
-  enabled: 'boolean', narrow: 'boolean', autoPolicy: 'boolean',
-  minCalls: 'number', minSessionRatio: 'number', dataDir: 'string',
-  resident: 'array', dynamic: 'array', packageResident: 'boolean',
+  enabled: 'boolean', narrow: 'boolean', dataDir: 'string',
+  resident: 'array', packageResident: 'boolean',
   residentPackages: 'array', residentTools: 'array', packageOverrides: 'dict',
   mainAgentReadOnly: 'boolean', mainAgentHidden: 'array',
 };

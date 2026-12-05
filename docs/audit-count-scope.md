@@ -333,7 +333,7 @@ lastProvider.scope = faec838a-2f9b-474d-b956-24466b21ab3d   total=94 visible=89 
 
 ## 附：本次调查用到的读数来源（可复现）
 
-- 插件源码：`plugins/dsh-dynamic-tools/lib/index.js`（3556 行）、`lib/policy.js`（837 行）
+- 插件源码：`plugins/dsh-dynamic-tools/lib/index.js`、`lib/policy.js`（行数见 `wc -l lib/*.js`）
 - 运行时读数：`C:\Users\Administrator\.dsh\storages\dsh-dynamic-tools\runtime.json`（每轮组装重写）
 - 宿主源码：`…\DeepSeek Harness\resources\app.asar\dsh\node_modules\@deepseek-ai\dsh-tools\lib\index.js`（666 行，用 Node 解析 asar 头按 offset 读出）
 - 会话归档（模型实际看到的工具表）：`C:\Users\Administrator\.dsh\sessions\--C-Users-Administrator-Documents-deepseek-harness-default-workspace--\<agentId>\session.v4.jsonl.zstd` 的 `request/header` 事件（zstd 解压后读 JSONL）——

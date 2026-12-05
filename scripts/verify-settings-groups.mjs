@@ -761,19 +761,28 @@ console.log('⑥ 自检条数：钉住条数（基线就红的那一条是 verif
  *   /^verify-.*\.mjs$/ 或 verify-client-load.cjs（run-all-checks 自己也这么数）。
  *
  * ★ 为什么要有这条：
- *   「31 条自检：29 过 / 2 败」这句话，**没有自检钉着就会悄悄变** ——
+ *   「37 条自检」这句话，**没有自检钉着就会悄悄变** ——
  *   有人加一条、删一条，数字就漂了，而报告里引用的还是旧数字。
  *   这里把条数钉死，并且把**基线就红的那一条**点名（verify-live-narrow），
- *   以后有人说「自检 31 条」时，这里能当场核。
+ *   以后有人说「自检 37 条」时，这里能当场核。
+ *
+ * ★ 变更记录：
+ *   35 → 36（2026-12-05）：新增 scripts/verify-profile-overlay.mjs
+ *   —— 校验 profile 覆盖层能被宿主安全加载（重复键 / 条目被吞 / 必需 id 缺失）。
+ *     起因为 2026-12-05 13:41 的启动崩溃：cordis.patch.yml 被文本工具改坏
+ *     （吞掉 agent-default-model 条目起始行 → 同条目出现两个 name 键），
+ *     宿主在 profile 加载阶段解析失败，整个 DSH 起不来，此时任何自检都跑不了。
+ *   36 → 37（2026-12-05）：新增 scripts/verify-default-all-resident.mjs
+ *   —— 「默认全常驻」那条默认口径的自检。
  */
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const checkFiles = fs.readdirSync(scriptDir)
   .filter((name) => /^verify-.*\.mjs$/.test(name) || name === 'verify-client-load.cjs')
   .sort();
 check(
-  '⑥.1 自检脚本一共 31 条（run-all-checks 的枚举口径）',
-  checkFiles.length === 31,
-  31,
+  '⑥.1 自检脚本一共 38 条（run-all-checks 的枚举口径）',
+  checkFiles.length === 38,
+  37,
   checkFiles.length,
 );
 check(

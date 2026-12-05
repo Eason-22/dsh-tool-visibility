@@ -15,9 +15,12 @@
  *
  * 产物里烘了两份包判定表数据：
  *   __DT_VERDICTS__      —— 判定表本身（包名 → owner / absent / unknown）
- *   __DT_VERDICTS_META__ —— 它的指纹 + 扫描时刻 + 条数。
+ *   __DT_VERDICTS_META__ —— 它的指纹 + 条数。
  *                            没有它，产物里的判定表一旦过期就没人会发现；
  *                            scripts/verify-artifact-freshness.mjs 靠它比对磁盘与产物。
+ *                            ★ **只烘指纹，不烘扫描时刻**：扫描时刻是**易变数据**（宿主每次
+ *                              重扫判定表都会刷新它），烘进产物会让产物在**每次重启后**
+ *                              都判「过期」—— 假红，而且永远红。指纹才是「内容变没变」的判据。
  *
  * 产物里还烘了**包描述**（2026-12-01，task-55）：
  *   __DT_PKG_DESCRIPTIONS__ —— 包名 → package.json 的 description。
@@ -27,6 +30,15 @@
  *                              ③ 都拿不到 ⇒ 显示包名本身（并由 scripts/verify-package-names.mjs 报出来）。
  *                            ② 需要 description，而**浏览器半侧拿不到文件系统** ——
  *                            所以它只能跟 __DT_VERDICTS__ 一样在构建时烘进去。
+ *
+ * 产物里还烘了**运行时归属的容器**（__DT_OWNERSHIP__）：
+ *   __DT_OWNERSHIP__ —— 运行时归属（工具 → 包名）的容器。
+ *                       ★ **只烘稳定的那部分**（判定表），运行时字段一律留空：
+ *                         它们由页面挂载后现问宿主覆盖
+ *                         （loadLiveRows → fetchLiveOwnership → applyLiveOwnership
+ *                           → setRuntimeOwnership），烘进去只有坏处：
+ *                         ① 产物每次重启都变 ⇒ --check 每次都假红（内容其实没错）；
+ *                         ② 装到别的机器上，页面显示的还是构建那台机器的名单。
  *
  * 用法：
  *   node scripts/build-settings-client.mjs           生成
@@ -210,23 +222,25 @@ async function main() {
   //   exports，扫描器读不动 ⇒ verdict = 'unknown'）。以前设置页只看宿主清单，
   //   于是 ops_bash 这类工具被误判成「归属异常：ops_bash → dsh-ops」。
   let verdicts = null;
-  // ★ 指纹 + 扫描时刻：**一起烘进产物**。
+  // ★ 指纹：**烘进产物**。
   //   只烘判定表不带指纹 ⇒ 产物一旦过期就**没有任何东西能发现它**，
   //   页面会安静地用错数据。烘进去之后，
   //   scripts/verify-artifact-freshness.mjs 才有得比。
-  //   老文件没有这两个字段 ⇒ 写 null（**不报错**），
+  //   老文件没有这个字段 ⇒ 写 null（**不报错**），
   //   自检那边会把它当成「没法核对」而不是「过期」。
+  //   ★ 扫描时刻（scannedAt）**只打印、不烘进产物**：它是易变数据
+  //     （宿主每次重扫判定表都会刷新），烘进去会让产物在每次重启后都判「过期」。
   let ownershipFingerprint = null;
-  let ownershipScannedAt = null;
   if (fs.existsSync(ownershipPath)) {
     try {
       const parsed = JSON.parse(readText(ownershipPath));
       verdicts = parsed && typeof parsed.verdicts === 'object' ? parsed.verdicts : null;
       ownershipFingerprint = typeof parsed?.fingerprint === 'string' && parsed.fingerprint.trim() ? parsed.fingerprint : null;
-      ownershipScannedAt = typeof parsed?.scannedAt === 'string' && parsed.scannedAt.trim() ? parsed.scannedAt : null;
+      // ★ 扫描时刻只用来打日志（构建日志里有参考价值），**不烘进产物**。
+      const ownershipScannedAt = typeof parsed?.scannedAt === 'string' && parsed.scannedAt.trim() ? parsed.scannedAt : null;
       console.log(`[build-settings-client] 已带上包判定表：${verdicts ? Object.keys(verdicts).length + ' 个包' : '（文件里没有 verdicts）'}`);
       console.log(`[build-settings-client] 判定表指纹：${ownershipFingerprint ?? '（文件里没有 fingerprint）'}`);
-      console.log(`[build-settings-client] 判定表扫描时刻：${ownershipScannedAt ?? '（文件里没有 scannedAt）'}`);
+      console.log(`[build-settings-client] 判定表扫描时刻（只打印，不烘进产物）：${ownershipScannedAt ?? '（文件里没有 scannedAt）'}`);
     } catch (error) {
       console.warn(`[build-settings-client] tool-ownership.json 读不了，设置页退回「只看宿主清单」口径：${error.message}`);
       verdicts = null;
@@ -236,16 +250,45 @@ async function main() {
   }
 
   /**
-   * 烘进产物的判定表元信息：指纹 + 扫描时刻 + 条数。
+   * 烘进产物的判定表元信息：指纹 + 条数。
    * scripts/verify-artifact-freshness.mjs 靠它比对磁盘与产物，判断产物是否过期。
+   *
+   * ★ **为什么只有指纹和条数、没有扫描时刻**：
+   *   扫描时刻是**易变数据** —— 宿主每次重扫判定表都会把它刷新成新的时刻，
+   *   而判定表内容可能一个字都没变。把它烘进产物，产物就变成「只由时刻决定」：
+   *   宿主每重启一次、自检就报一次「产物过期」，而内容其实是对的（假红）。
+   *   指纹才是「内容变没变」的判据 —— 内容不变，指纹就不变，产物也就不会假过期。
    */
-  // ★ 运行时归属结果（工具 → 包名）：浏览器半侧**没有文件系统**，
-  //   跟判定表一样在构建时烘进去 ——
-  //   否则浏览器半侧的 packageOf() 一律返回 null（设置页按包分组会全散）。
-  const ownershipPayload = readOwnershipPayload();
+  /**
+   * ★ 烘进产物的运行时归属（__DT_OWNERSHIP__）：**只烘稳定的那部分**。
+   *
+   * 为什么运行时字段一律留空：
+   *   产物里的 __DT_OWNERSHIP__ **只是首帧初始值**，页面挂载后必被实时数据覆盖 ——
+   *     loadLiveRows() → fetchLiveOwnership() → applyLiveOwnership() → setRuntimeOwnership()
+   *   （见 lib/settings-page.js 的同名函数；产物里那份是它的 classic script 投影）。
+   *   所以下面这几个字段（tools / hostPackageTools / hostToolNames / degraded）
+   *   烘进产物只有坏处，没有好处：
+   *     ① 它们是**易变数据** —— hostToolNames 是「宿主此刻可见的工具名」，
+   *        宿主每重启一次就可能变几个（装/卸插件、开关插件都会变）⇒
+   *        烘进去 ⇒ 产物每次重启都变 ⇒ scripts/build-settings-client.mjs --check
+   *        每次都报「产物过期」⇒ **每次重启假红**，而内容其实一个字都没错；
+   *     ② 它们是**构建那台机器的数据** —— 同一份产物装到托管实例上，
+   *        页面显示的还是另一台机器的名单（这正是当初加「页面现问宿主」要修的毛病）。
+   *   ⇒ 运行时字段留空，由页面挂载后现问宿主；拿不到就降级（**不白屏、不报错**）。
+   *
+   * 稳定的那部分只有 verdicts（包判定表）：它由**内容**决定（包名 → owner/absent/unknown），
+   *   内容不变指纹就不变（见上面 __DT_VERDICTS_META__ 的说明）。
+   */
+  const live = readOwnershipPayload();
+  const ownershipPayload = {
+    degraded: false,         // 不烘运行时降级态（那也是运行时的）
+    tools: {},               // 运行时数据 —— 由 loadLiveRows() 填
+    hostPackageTools: {},    // 同上
+    hostToolNames: [],       // 同上（这个正是每次重启都变的那一个）
+    verdicts: live.verdicts, // 稳定：包判定表，由内容决定
+  };
   const verdictsMeta = {
     fingerprint: ownershipFingerprint,
-    scannedAt: ownershipScannedAt,
     count: verdicts ? Object.keys(verdicts).length : 0,
   };
 
@@ -253,8 +296,11 @@ async function main() {
   //   浏览器半侧拿不到文件系统 ⇒ 跟 __DT_VERDICTS__ 一样在构建时烘进去。
   const packageDescriptions = collectPackageDescriptions();
 
-  // ★ 把运行时归属装进模块级槽位（构建进程里也要有实时工具表 —— 见上面那句说明）。
+  // ★ 把归属表装进模块级槽位（构建进程里的 buildRows 也要看得见它）。
   //   放在这里是因为 ownershipPayload 在上面才算出来。
+  //   ★ 装进去的是**稳定那份**（判定表 + 空的运行时字段）——
+  //   这里若装实时那份，预览页的初始 HTML 会跟着宿主运行时数据变，
+  //   docs/settings-preview.html 就每次重启都变 ⇒ --check 每次都假红。
   setRuntimeOwnership(ownershipPayload);
 
   // 顺序很重要：official-bundles.js 必须排在 packages.js / settings-page.js **前面** ——
@@ -317,6 +363,8 @@ async function main() {
     statsExpanded: false,
     statsResult: null,
     statsAttempted: false,
+    activeTab: 'tools',
+    snapshotGeneratedAt: snapshot?.generatedAt || '',
   }));
 
   const previewScript = [
@@ -355,20 +403,58 @@ async function main() {
     'let __statsExpanded = false;',
     'let __statsResult = null;',
     'let __statsAttempted = false;',
+    // ★ 2026-12-05（task-40）：标签页 / 一键勾选 / 自动展开 / 统计表铺开
+    'let __activeTab = \'tools\';',
+    'let __quickPick = 0;',
+    'let __quickPickNote = \'\';',
+    'let __expandedGroupIds = [];',
+    'let __statsAllOpen = false;',
     'const __app = document.getElementById(\'app\');',
     'function __render() {',
     '  const vm = buildViewModel({',
     '    rows: __rows, selection: __selection, query: __query, status: __status,',
     '    statsDays: __statsDays, statsExpanded: __statsExpanded,',
     '    statsResult: __statsResult, statsAttempted: __statsAttempted,',
+    '    activeTab: __activeTab, quickPick: __quickPick, quickPickNote: __quickPickNote,',
+    '    expandedGroupIds: __expandedGroupIds, statsAllOpen: __statsAllOpen,',
+    "    snapshotGeneratedAt: __DT_SNAPSHOT__ ? __DT_SNAPSHOT__.generatedAt : '',",
     '  });',
     '  const active = document.activeElement;',
     "  const keepSearch = !!active && active.id === 'dt-resident-search';",
     '  const caret = keepSearch ? active.selectionStart : 0;',
+    // ★ 2026-12-05（task-40）：重画之后**焦点不许丢、滚动不许跳、手动展开的组不许收起来**。
+    "  const focusKind = active && active.getAttribute ? active.getAttribute('data-kind') : null;",
+    "  const focusId = active && active.getAttribute ? active.getAttribute('data-id') : null;",
+    "  const listBefore = document.getElementById('dt-resident-list');",
+    '  const listTop = listBefore ? listBefore.scrollTop : 0;',
+    '  const openGroupIds = [];',
+    "  __app.querySelectorAll('details.group-details[open]').forEach((d) => {",
+    '    const box = d.parentElement ? d.parentElement.querySelector(\'input[data-kind="group"]\') : null;',
+    "    if (box) openGroupIds.push(box.getAttribute('data-id'));",
+    '  });',
     '  __app.innerHTML = renderToHtml(vm);',
+    // ★★ 半选态（2026-12-05 task-43）：indeterminate **不是 HTML 属性** ——
+    //   renderToHtml 只能把它记成 data-indeterminate="true"，
+    //   真正的 DOM 属性必须在这里（元素已经挂到页面上）设上去。
+    //   ⚠ 两个方向都设（true / false）：只设 true 的话，从「半选」变成「全选」
+    //     之后那个 true 会留在节点上（框里还是一道横线）。
+    '  __app.querySelectorAll(\'input[data-kind="group"]\').forEach((box) => {',
+    "    box.indeterminate = box.getAttribute('data-indeterminate') === 'true';",
+    '  });',
+    "  __app.querySelectorAll('details.group-details').forEach((d) => {",
+    '    const box = d.parentElement ? d.parentElement.querySelector(\'input[data-kind="group"]\') : null;',
+    "    if (box && openGroupIds.indexOf(box.getAttribute('data-id')) >= 0) d.open = true;",
+    '  });',
+    "  const listAfter = document.getElementById('dt-resident-list');",
+    '  if (listAfter && listTop) listAfter.scrollTop = listTop;',
     '  if (keepSearch) {',
     "    const box = document.getElementById('dt-resident-search');",
     '    if (box) { box.focus(); try { box.setSelectionRange(caret, caret); } catch (e) {} }',
+    '  } else if (focusKind && focusId) {',
+    "    const boxes = __app.querySelectorAll('input[data-kind][data-id]');",
+    '    for (const box of boxes) {',
+    "      if (box.getAttribute('data-kind') === focusKind && box.getAttribute('data-id') === focusId) { box.focus(); break; }",
+    '    }',
     '  }',
     '}',
     'function __actionOf(target) {',
@@ -381,6 +467,22 @@ async function main() {
     "__app.addEventListener('change', (event) => {",
     '  const action = __actionOf(event.target);',
     "  if (action === 'stats-days') { __statsDays = Number(event.target.value) || 5; __render(); return; }",
+    // ★ 一键勾选前 N 名（**绝不自动保存** —— 只改勾选状态，不写配置）
+    "  if (action === 'quick-pick') {",
+    '    const want = Number(event.target.value) || 0;',
+    '    if (!want) return;',
+    '    const names = rankedToolNames(__rows, __statsResult, want);',
+    '    if (!names.length) { __quickPickNote = PAGE_COPY.quickPickNoData; __render(); return; }',
+    '    __selection = applyQuickPick(__selection, __rows, names);',
+    '    __quickPick = want;',
+    // ★★ 2026-12-05（task-43）：**不再自动展开相关分组** ——
+    //   产品负责人：「都不用默认展开，都是默认折叠」。
+    //   （以前这里 __expandedGroupIds = groupIdsForTools(__rows, names);）
+    "    __quickPickNote = PAGE_COPY.quickPickDone.replace('{n}', String(want)).replace('{count}', String(names.length));",
+    '    __status = __quickPickNote;',
+    '    __render();',
+    '    return;',
+    '  }',
     "  if (action === 'toggle') {",
     '    const box = event.target;',
     "    const id = box.getAttribute('data-id');",
@@ -401,6 +503,17 @@ async function main() {
     "__app.addEventListener('click', (event) => {",
     '  const action = __actionOf(event.target);',
     "  if (action === 'stats-toggle') { __statsExpanded = !__statsExpanded; __render(); return; }",
+    // ★ 标签切换（方案 A）：点哪个下面显示哪一块，另一块整个收起。
+    "  if (action === 'tab') {",
+    '    const node = event.target && event.target.closest ? event.target.closest(\'[data-pane]\') : null;',
+    "    const pane = node ? node.getAttribute('data-pane') : null;",
+    "    if (pane !== 'stats' && pane !== 'tools') return;",
+    '    __activeTab = pane;',
+    "    if (pane === 'stats') __statsExpanded = true;",
+    '    __render();',
+    '    return;',
+    '  }',
+    "  if (action === 'stats-expand-all') { __statsAllOpen = !__statsAllOpen; __render(); return; }",
     "  if (action === 'stats-run') {",
     '    __statsResult = computeStats(__DT_SNAPSHOT__, __statsDays);',
     '    __statsAttempted = true;',

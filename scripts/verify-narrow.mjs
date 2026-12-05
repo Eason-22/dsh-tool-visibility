@@ -143,11 +143,7 @@ const MUST_KEEP = [
 const BASE_CONFIG = {
   enabled: true,
   narrow: true,
-  autoPolicy: true,
-  minCalls: 20,
-  minSessionRatio: 0.02,
   resident: [],
-  dynamic: [],
   // 常驻包（**用户显式勾选的包**）：保护工具所在的包全勾上 ——
   //   2026-12-04 task-105 之后「可见」只由勾选决定（保护名单不再是一道独立的关），
   //   ⇒ 保护工具也要**被勾选**才常驻。夹具必须显式存一份勾选，
@@ -178,8 +174,7 @@ const FAKE_LEARNED = {
   windowDays: 7,
   totalSessions: 100,
   tools: {
-    // ★ 两个高频工具的统计**完全一样**（calls 500 / sessions 80，
-    //   远高于 minCalls 20 与 minSessionRatio 0.02）——
+    // ★ 两个高频工具的统计**完全一样**（calls 500 / sessions 80 —— 统计上很热）——
     //   唯一的差别是「勾没勾」⇒ 可见性的差别只可能来自勾选，不可能来自统计。
     zz_fake_hot_by_stats: { calls: 500, sessions: 80 },
     zz_fake_hot_not_selected: { calls: 500, sessions: 80 },
@@ -306,7 +301,7 @@ check(
 
 // N4a · ★★ 统计上高频、**但没被勾选**的工具 ⇒ 必须被收。
 //   ★ 这是口径的**配对对照**：N4a 与 N4 的两个夹具**统计完全一样**
-//     （calls 500 / sessions 80，远高于 minCalls 20 与 minSessionRatio 0.02），
+//     （calls 500 / sessions 80 —— 统计上很热），
 //     唯一的差别是「勾没勾」⇒ 可见性的差别只可能来自勾选，**不可能来自统计**。
 //   ★ 旧口径（统计参与可见性）下，它会因为「高频」而常驻 ⇒ 这条断言当场变红。
 const hotNotSelected = ['zz_fake_hot_not_selected'].filter((name) => !deny.includes(name));

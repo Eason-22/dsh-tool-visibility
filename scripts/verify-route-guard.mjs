@@ -1,0 +1,296 @@
+#!/usr/bin/env node
+/**
+ * scripts/verify-route-guard.mjs —— 宿主侧路由的「工具名单校验」自检（2026-12-05 task-35）。
+ *
+ * 这条验证证明什么：
+ *   ① 提交了**当前宿主根本没有**的工具名 ⇒ **拒绝写入**，而且**一个字都没写**
+ *      （configEditor.edit 一次都没被调、配置一个字没变）；
+ *   ② 提交的工具名**确实存在** ⇒ 正常写入（照旧走官方通道 configEditor.edit）；
+ *   ③ **读不到**实时工具表 ⇒ **拒绝写入**（fail-closed：核对不了就不许放行）；
+ *   ④ 校验用的工具表是**实时来源**（宿主自己的 ctx.tools.schemas + 运行时归属表），
+ *      **不是**产物里烘进去那份（lib/client.js 的 __DT_OWNERSHIP__）。
+ *
+ * 为什么要有这条（那天出的是真事故）：
+ *   2026-12-05：页面显示错 → 用户点保存 → 错误名单被写进配置（residentTools 1 条变 66 条）。
+ *   task-33 已在**页面侧**加了保存闸；但**宿主侧**那条路（直接 POST /dsh-dynamic-tools/settings）
+ *   没人管 —— 绕过页面照样能把任意名单写进配置。这条自检钉的就是宿主侧那道闸。
+ *
+ * ★ 口径一句话：提交的每个 residentTools 名字都必须出现在宿主**此刻**的工具表里；
+ *   对不上 ⇒ 整份拒绝（不删那个名字、也不静默跳过）；表读不到 ⇒ 整份拒绝。
+ *
+ * 安全约束：只读脚本 —— 不写任何文件、不装包、不碰宿主。
+ *
+ * 退出码：0 全部通过；1 有断言没过。
+ */
+
+import { registerSettingsRoute } from '../lib/settings-route.js';
+import { setRuntimeOwnership } from '../lib/packages.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+let failures = 0;
+const check = (name, ok, detail) => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : ` —— ${detail}`}`);
+  if (!ok) failures += 1;
+};
+
+/* ── mock：最小 HTTP req / res（与 verify-settings-route.mjs 同一套形状）─────── */
+
+function makeReq({ method = 'POST', headers = {}, remoteAddress = '127.0.0.1' } = {}) {
+  const listeners = new Map();
+  return {
+    method,
+    headers,
+    socket: { remoteAddress },
+    on(event, fn) {
+      if (!listeners.has(event)) listeners.set(event, []);
+      listeners.get(event).push(fn);
+      return this;
+    },
+    emit(event, ...args) {
+      for (const fn of listeners.get(event) || []) fn(...args);
+    },
+    feed(text) {
+      this.emit('data', text);
+      this.emit('end');
+    },
+  };
+}
+
+function makeRes() {
+  return {
+    statusCode: 0,
+    headers: {},
+    body: '',
+    ended: false,
+    setHeader(key, value) { this.headers[key] = value; },
+    end(chunk) { this.body = String(chunk ?? ''); this.ended = true; },
+    json() { return JSON.parse(this.body); },
+  };
+}
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+/* ── mock：一个像样的宿主 ctx（带 webServer / configEditor / tools）─────────── */
+
+/**
+ * @param {object} [opts]
+ * @param {string[]|null} [opts.toolNames] 宿主此刻注册着的工具名（null = 宿主没有 tools 服务）
+ * @param {boolean} [opts.schemasThrows]   宿主有 tools 服务但读它就抛错
+ */
+function makeHost({ toolNames = null, schemasThrows = false } = {}) {
+  const editCalls = [];
+  const registered = [];
+  const entry = {
+    options: {
+      id: 'dsh-dynamic-tools',
+      config: { residentPackages: ['old-pkg'], residentTools: [], narrow: true },
+    },
+  };
+  const editor = {
+    entries: () => [entry],
+    edit: async (target, updater) => {
+      const next = updater(target.options.config);
+      editCalls.push({ entry: target, next });
+      // ★ 真的写进去 —— 这样「配置一个字没变」才是一条能断言的事实
+      target.options.config = { ...target.options.config, ...next };
+    },
+  };
+  const webServer = { register: (route) => { registered.push(route); } };
+  const ctx = {
+    get: (key) => {
+      if (key === 'configEditor') return editor;
+      if (key === 'webServer') return webServer;
+      return undefined;
+    },
+    fiber: { entry },
+    effect: (fn) => { fn(); return () => {}; },
+    logger: { warn: () => {}, info: () => {} },
+  };
+  if (toolNames !== null) {
+    ctx.tools = {
+      schemas: () => {
+        if (schemasThrows) throw new Error('tools service unavailable');
+        return toolNames.map((name) => ({ name }));
+      },
+    };
+  }
+  return { ctx, editor, entry, editCalls, registered };
+}
+
+/** 把路由挂到假宿主上，返回 POST 用它。 */
+function mount(host, extra = {}) {
+  registerSettingsRoute({
+    ctx: host.ctx,
+    current: { residentPackages: [], residentTools: [] },
+    packageName: 'dsh-dynamic-tools',
+    ...extra,
+  });
+  return host.registered[0].handler;
+}
+
+/** 往路由 POST 一份 changes，返回响应。 */
+async function post(handler, changes) {
+  const req = makeReq({ method: 'POST', headers: { 'content-type': 'application/json' } });
+  const res = makeRes();
+  handler(req, res);
+  req.feed(JSON.stringify({ changes }));
+  await tick();
+  return res;
+}
+
+/* ── 开场：运行时归属表的槽位必须是空的（自检自己控制它）───────────────────── */
+
+setRuntimeOwnership(null);
+
+/* ═══════════════ ① 提交了不存在的工具名 ⇒ 拒绝写入，配置一个字不变 ═══════════════ */
+
+console.log('');
+console.log('① 提交不存在的工具名：拒绝写入，一个字都不许写出去');
+
+const ghostHost = makeHost({ toolNames: ['ops_bash', 'dsh_codekg_query'] });
+const ghostHandler = mount(ghostHost);
+const ghostRes = await post(ghostHandler, { residentTools: ['ops_bash', 'ghost_tool_xyz'] });
+const ghostBody = ghostRes.json();
+
+check('①.1 拒绝写入（4xx）', ghostRes.statusCode >= 400 && ghostRes.statusCode < 500,
+  `${ghostRes.statusCode} ${ghostRes.body}`);
+check('①.2 错误码是 unknown-tool', ghostBody.error === 'unknown-tool', ghostRes.body);
+check('①.3 响应里有中文说明', /[一-龥]/.test(String(ghostBody.detail)), String(ghostBody.detail));
+check('①.4 说明里点名了那个不存在的工具名',
+  String(ghostBody.detail).includes('ghost_tool_xyz'), String(ghostBody.detail));
+check('①.5 响应里把那批对不上的名字摆出来',
+  Array.isArray(ghostBody.unknown) && ghostBody.unknown.includes('ghost_tool_xyz'),
+  JSON.stringify(ghostBody.unknown));
+check('①.6 ★ 一个字都没写出去（configEditor.edit 一次都没被调）',
+  ghostHost.editCalls.length === 0, `${ghostHost.editCalls.length} 次`);
+check('①.7 ★ 配置一个字没变（residentTools 还是原来那份）',
+  Array.isArray(ghostHost.entry.options.config.residentTools)
+  && ghostHost.entry.options.config.residentTools.length === 0,
+  JSON.stringify(ghostHost.entry.options.config.residentTools));
+
+/* ═══════════════ ② 提交的工具名确实存在 ⇒ 正常写入 ═══════════════════════════ */
+
+console.log('');
+console.log('② 提交的工具名确实存在：放行，照旧走 configEditor 写盘');
+
+const okHost = makeHost({ toolNames: ['ops_bash', 'dsh_codekg_query'] });
+const okHandler = mount(okHost);
+const okRes = await post(okHandler, { residentTools: ['ops_bash'] });
+const okBody = okRes.json();
+
+check('②.1 返回 200', okRes.statusCode === 200, `${okRes.statusCode} ${okRes.body}`);
+check('②.2 ok=true', okBody.ok === true, okRes.body);
+check('②.3 configEditor.edit 被调用了恰好 1 次',
+  okHost.editCalls.length === 1, String(okHost.editCalls.length));
+check('②.4 写进去的就是提交的那份名单',
+  Array.isArray(okHost.editCalls[0]?.next?.residentTools)
+  && okHost.editCalls[0].next.residentTools[0] === 'ops_bash',
+  JSON.stringify(okHost.editCalls[0]?.next?.residentTools));
+check('②.5 ★ 配置真的变了（residentTools 里有了 ops_bash）',
+  Array.isArray(okHost.entry.options.config.residentTools)
+  && okHost.entry.options.config.residentTools.includes('ops_bash'),
+  JSON.stringify(okHost.entry.options.config.residentTools));
+check('②.6 先读旧的再合并（narrow 没被这次改动碰到）',
+  okHost.entry.options.config.narrow === true,
+  JSON.stringify(okHost.entry.options.config));
+
+/* ═══════════════ ③ 读不到实时工具表 ⇒ 拒绝写入（fail-closed）═════════════════ */
+
+console.log('');
+console.log('③ 读不到实时工具表：拒绝写入（核对不了就不许放行）');
+
+const brokenHost = makeHost({ toolNames: ['ops_bash'], schemasThrows: true });
+setRuntimeOwnership(null); // 归属表那一路也读不到 ⇒ 真的「读不到」
+const brokenHandler = mount(brokenHost);
+const brokenRes = await post(brokenHandler, { residentTools: ['ops_bash'] });
+const brokenBody = brokenRes.json();
+
+check('③.1 拒绝写入（非 2xx）',
+  brokenRes.statusCode < 200 || brokenRes.statusCode >= 300,
+  `${brokenRes.statusCode} ${brokenRes.body}`);
+check('③.2 错误码是 no-live-tool-table', brokenBody.error === 'no-live-tool-table', brokenRes.body);
+check('③.3 说明是中文且说清「读不到」',
+  /[一-龥]/.test(String(brokenBody.detail)) && String(brokenBody.detail).includes('读不到'),
+  String(brokenBody.detail));
+check('③.4 ★ 一个字都没写出去', brokenHost.editCalls.length === 0,
+  `${brokenHost.editCalls.length} 次`);
+check('③.5 ★ 配置一个字没变',
+  Array.isArray(brokenHost.entry.options.config.residentTools)
+  && brokenHost.entry.options.config.residentTools.length === 0,
+  JSON.stringify(brokenHost.entry.options.config.residentTools));
+
+/* ═══════════════ ④ 校验用的表是**实时来源**，不是产物里烘的那份 ═══════════════ */
+
+console.log('');
+console.log('④ 实时来源：宿主自己的工具表服务 + 运行时归属表（不是产物里烘的那份）');
+
+const liveHost = makeHost({ toolNames: ['ops_bash'] });
+const liveHandler = mount(liveHost);
+const liveOk = await post(liveHandler, { residentTools: ['ops_bash'] });
+check('④.1 宿主工具表（ctx.tools.schemas）里的名字 ⇒ 放行',
+  liveOk.statusCode === 200, `${liveOk.statusCode} ${liveOk.body}`);
+
+// 归属表槽位（lib/packages.js 的模块级槽位，宿主每轮按实时工具表重算）也是一路实时来源
+const slotHost = makeHost({ toolNames: null });
+setRuntimeOwnership({
+  degraded: false,
+  tools: { slot_tool: 'fa-pkg' },
+  hostPackageTools: {},
+  hostToolNames: ['slot_tool'],
+  verdicts: { 'fa-pkg': 'owner' },
+});
+const slotHandler = mount(slotHost);
+const slotOk = await post(slotHandler, { residentTools: ['slot_tool'] });
+check('④.2 运行时归属表（hostToolNames）里的名字 ⇒ 放行',
+  slotOk.statusCode === 200, `${slotOk.statusCode} ${slotOk.body}`);
+const slotGhost = await post(slotHandler, { residentTools: ['not_in_slot_tool'] });
+check('④.3 不在实时表里的名字 ⇒ 照样拒绝（表读到了就不许放行）',
+  slotGhost.statusCode === 400 && slotGhost.json().error === 'unknown-tool',
+  `${slotGhost.statusCode} ${slotGhost.body}`);
+setRuntimeOwnership(null);
+
+const routeSrc = fs.readFileSync(path.join(REPO, 'lib', 'settings-route.js'), 'utf8');
+const routeImports = routeSrc.split('\n').filter((line) => /^\s*import\b/.test(line));
+check('④.4 ★ 路由**不 import** 产物（lib/client.js 里烘的那份工具表）',
+  !routeImports.some((line) => line.includes('client.js')), JSON.stringify(routeImports));
+const bakedLines = routeSrc.split('\n').filter((line) => line.includes('__DT_OWNERSHIP__'));
+check('④.5 ★ __DT_OWNERSHIP__ 只出现在注释里（代码不读那份烘进去的表）',
+  bakedLines.length > 0 && bakedLines.every((line) => /^\s*(\*|\/\/)/.test(line)),
+  JSON.stringify(bakedLines));
+check('④.6 校验走的是实时来源（ctx.tools + getRuntimeOwnership 都在）',
+  routeSrc.includes('ctx.tools') && routeSrc.includes('getRuntimeOwnership'),
+  '实时来源不在源码里');
+
+/* ═══════════════ ⑤ 宿主根本没有工具表服务 ⇒ 跳过（只可能出现在自检环境）═════ */
+
+console.log('');
+console.log('⑤ 宿主没有工具表服务：无从核对 ⇒ 跳过校验，但要留下警告');
+
+const bareHost = makeHost({ toolNames: null });
+setRuntimeOwnership(null);
+const warnings = [];
+const bareHandler = mount(bareHost, { warn: (msg) => warnings.push(String(msg)) });
+const bareRes = await post(bareHandler, { residentTools: ['whatever_tool'] });
+check('⑤.1 没有工具表服务时不拦（降级环境，不是真宿主）',
+  bareRes.statusCode === 200, `${bareRes.statusCode} ${bareRes.body}`);
+check('⑤.2 但留了一条警告（不静默）',
+  warnings.some((w) => w.includes('工具表')), JSON.stringify(warnings));
+
+const indexSrc = fs.readFileSync(path.join(REPO, 'lib', 'index.js'), 'utf8');
+check('⑤.3 ★ 真宿主必然有 ctx.tools（插件声明了 inject = [\'tools\']）⇒ ⑤那条分支生产不可达',
+  /export const inject = \['tools'\]/.test(indexSrc),
+  "lib/index.js 里没找到 export const inject = ['tools']");
+
+/* ── 收尾：把运行时归属表的槽位还原，不留残留 ─────────────────────────────── */
+
+setRuntimeOwnership(null);
+
+console.log('');
+console.log(failures === 0
+  ? '结论：PASS（不存在的名字被拒 / 真实的名字放行 / 读不到表被拒，三种情形全对）'
+  : `结论：FAIL（${failures} 条断言没过）`);
+process.exit(failures === 0 ? 0 : 1);

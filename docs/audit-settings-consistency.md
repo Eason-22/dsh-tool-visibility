@@ -134,7 +134,7 @@ residentTools:   [ask_user_question]
 | P5 | **包名对不上** | 配置里写的是旧名/别名 | `lib/packages.js:103-106` `canonicalPackage` 现在是**恒等函数**（别名表已删，注释 `:95-98` 明说「旧名字不再被翻译」）⇒ 写旧名（dsh-tool-goal 等）就是别的包，命中不了 |
 | P6 | **工具不在 `restrictableNames`** | 工具在会话自己的层（own layer） | `lib/index.js:1594-1598` 注释引宿主 `dsh-tools/lib/index.js:2991-3005`：own 层的工具**收不掉**。⇒ 勾了没变化；反过来没勾也还在（dsh-ops 的 18 个工具按会话按需发布，正是这种） |
 | P7 | **主代理强制收起 edit/write** | 该 agent 是主代理 | `lib/index.js:1663-1681` + `lib/index.js:1520-1525`；`MAIN_AGENT_HIDDEN = ['edit','write']`（`lib/packages.js:203`）⇒ 勾了也照样收起 |
-| P8 | **保护名单优先** | 工具属于 PROTECT_PACKAGES 展开出来的集合 | `lib/index.js:1624-1626` `protectNames` 永远可见 ⇒ 不受勾选影响 |
+| P8 | ~~**保护名单优先**~~ **已作废**（2026-12-04 起保护名单只用于诊断） | —— | **保护名单不再永远可见**：可见性只由**勾选**决定（`lib/index.js` `computeDenyList` 的 visible = 勾选的包/工具 + 手动常驻名单 + 本插件元工具 + `run_code`）。⇒ 你勾掉 `edit` / `write`，它们就会被收。结构上收不掉的只有本插件自己的两个元工具与宿主保留名 `run_code` |
 | P9 | **要重启** | 保存后没重启 DSH | 配置在 `apply()` 时读一次（`lib/index.js:2968`）；页面文案 `lib/settings-page.js:112` 已写明 |
 | P10 | **包行「工具数读不到」** | verdict='unknown'（扫描器读不动入口） | `lib/settings-page.js:536`（`toolsUnknown`）+ `:1216` 显示「工具数读不到」；`lib/settings-page.js:740-747` 该类行不计入 hidden 但也不给工具数 ⇒ 用户能勾，勾了也看不出效果 |
 

@@ -42,7 +42,7 @@ import path from 'node:path'
 import zlib from 'node:zlib'
 
 // 保护名单、判定阈值、token 换算一律从判定层拿，脚本里不再写第二份，避免两处口径漂移。
-import { PROTECT_TOOLS, DEFAULTS, estimateTokens } from '../lib/policy.js'
+import { PROTECT_TOOLS, estimateTokens } from '../lib/policy.js'
 
 // ------------------------------------------------------------------ 配置
 
@@ -60,9 +60,13 @@ const CFG = {
   liveLookbackHours: 48,
 }
 
-/** 判定阈值：与插件 lib/policy.js 的 DEFAULTS 完全一致（20 次 / 2% 会话覆盖）。 */
-const MIN_CALLS = DEFAULTS.minCalls
-const MIN_SESSION_RATIO = DEFAULTS.minSessionRatio
+// ★ 2026-12-05（task-37 / task-38）：minCalls / minSessionRatio 两个配置键
+//   已随「统计式自动判定」那条线整条删除 ⇒ 从 DEFAULTS 里取会拿到 **undefined**
+//   （不报错、静默 undefined）⇒ 报告会把所有工具都标成「按需」。
+//   这里**写死删之前的默认值**（20 次 / 2% 会话覆盖）。
+//   ★ 只影响**报告里的标签**，不影响收窄（收窄早就不看统计了）。
+const MIN_CALLS = 20
+const MIN_SESSION_RATIO = 0.02
 const PROTECT_SET = new Set(PROTECT_TOOLS)
 
 const message = error => (error instanceof Error ? error.message : String(error))
