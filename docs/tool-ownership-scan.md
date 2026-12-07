@@ -27,7 +27,7 @@
 | 宿主工具表条数（48h 去重并集） | 271 |
 | 宿主「每会话最新一份」的并集 | 216 |
 | 宿主单份请求头里最多的一次 | 216（会话 --C-Users-Administrator-Documents-deepseek-harness-default-workspace--/session-3089dd44-be0b-4392-83bf-7a6f57b7697f） |
-| 宿主自报读数（dynamic-tools runtime.json） | total 92 / visible 87 / hidden 5（2026-12-02T23:05:09.348Z） |
+| 宿主自报读数（tool-visibility runtime.json） | total 92 / visible 87 / hidden 5（2026-12-02T23:05:09.348Z） |
 
 > ⚠️ **包数口径**：设置页显示 247 个包；本脚本在 `node_modules` 里实际枚举到 **319** 个目录（顶层包 + `@scope/*`）。差值来自「传递依赖也在 node_modules 里」——设置页那一栏多半只算**直接安装的插件包**。两个数字都对，但**不是同一个集合**，别拿 247 对 319。
 
@@ -42,7 +42,7 @@
 
 ⚠️ **为什么不用单一会话的工具表**：
 
-- `dsh-dynamic-tools` 会把低频工具对主代理**收起**，主代理那一份请求头比宿主注册表小（runtime.json 自报 total 92 / visible 87 / hidden 5）。只看它会把「被收起的工具」误判成「没注册」。
+- `dsh-tool-visibility` 会把低频工具对主代理**收起**，主代理那一份请求头比宿主注册表小（runtime.json 自报 total 92 / visible 87 / hidden 5）。只看它会把「被收起的工具」误判成「没注册」。
 - 但 48 小时**并集**又会把**已经关掉的插件**历史上跑过的工具算进来 —— 所以第 3 条「插件是否启用」是必须加的闸，��不是可选项。
 
 ## 1.5 插件启用 / 关闭判定（这一节决定谁能进映射）
@@ -76,7 +76,7 @@
 | bundle dsh-native-team-shell | `node_modules/dsh-native-team-shell/cordis.patch.yml` | 1 |
 | bundle dsh-mnemon | `node_modules/dsh-mnemon/cordis.patch.yml` | 11 |
 | bundle dsh-connect-workbuddy | `node_modules/dsh-connect-workbuddy/cordis.patch.yml` | 1 |
-| bundle dsh-dynamic-tools | `node_modules/dsh-dynamic-tools/cordis.patch.yml` | 1 |
+| bundle dsh-tool-visibility | `node_modules/dsh-tool-visibility/cordis.patch.yml` | 1 |
 | bundle dsh-goal-contract | `node_modules/dsh-goal-contract/cordis.patch.yml` | 1 |
 | profile | `cordis.patch.yml` | 36 |
 
@@ -103,7 +103,7 @@
 | `dsh-connect-workbuddy` | 5.34.1 | 插件 dsh-connect-workbuddy 在 profile 启用 | 3 |
 | `dsh-cost-meter` | 1.9.22 | 插件 cost-meter 在 bundle dsh-cost-meter 启用 | 0 |
 | `dsh-cua-driver-indicator` | 0.8.0 | 插件 cua-driver-indicator 在 profile 启用 | 4 |
-| `dsh-dynamic-tools` | 0.1.0 | 插件 dsh-dynamic-tools 在 profile 启用 | 4 |
+| `dsh-tool-visibility` | 0.1.0 | 插件 dsh-tool-visibility 在 profile 启用 | 4 |
 | `dsh-github-guard` | 0.4.0 | 插件 github-guard 在 bundle dsh-github-guard 启用 | 0 |
 | `dsh-goal-contract` | 0.2.14 | 插件 dsh-goal-contract 在 bundle dsh-goal-contract 启用 | 13 |
 | `dsh-intake-gate` | 0.14.4 | 插件 intake-gate 在 bundle dsh-intake-gate 启用 | 9 |
@@ -164,7 +164,7 @@
 | `dsh-before-code` | 0.1.3 | `debug_history` `debug_hypothesis` `debug_result` `debug_start` | schema-shape | **启用** |
 | `dsh-codekg` | 1.10.3 | `codekg_build` `codekg_cochange` `codekg_diff` `codekg_diffcov` `codekg_doc` `codekg_explain` `codekg_impact` `codekg_query` `codekg_rebuild` `codekg_related_tests` `codekg_snapshot` `codekg_status` `codekg_testmap` `codekg_workflow` | register-call/schema-shape | **启用** |
 | `dsh-cua-driver-indicator` | 0.8.0 | `computer_control_goal` `cua_snap_click_named` `cua_snap_sequence` `cua_snap_wait_for` | register-call/schema-shape | **启用** |
-| `dsh-dynamic-tools` | 0.1.0 | `dynamic_tools_invoke` `dynamic_tools_list` `dynamic_tools_status` | schema-shape | **启用** |
+| `dsh-tool-visibility` | 0.1.0 | `tool_visibility_invoke` `tool_visibility_list` `tool_visibility_status` | schema-shape | **启用** |
 | `dsh-goal-contract` | 0.2.14 | `goal_accept` `goal_amend` `goal_claim` `goal_complete` `goal_contract` `goal_declare` `goal_history` `goal_item` `goal_lifecycle` `goal_owe` `goal_query` `goal_route` `goal_todo` | schema-shape | **启用** |
 | `dsh-intake-gate` | 0.14.4 | `intake_ask` `intake_card` `intake_cards` `intake_confirm` `intake_dims` `intake_elicit` `intake_purity` `intake_receipt` `intake_verify` | register-call | **启用** |
 | `dsh-mnemon` | 0.5.56 | `mnemon_document_create` `mnemon_document_manage` `mnemon_document_search` `mnemon_forget` `mnemon_link` `mnemon_memory_bodies` `mnemon_memory_body_create` `mnemon_memory_body_merge` `mnemon_memory_body_update` `mnemon_recall` `mnemon_related` `mnemon_remember` `mnemon_runtime_memory` `mnemon_status` `mnemon_subagent_result` `mnemon_view_action` `mnemon_view_route` | register-call | **启用** |
@@ -192,7 +192,7 @@
 | `dsh-before-code` | 0.1.3 | `debug` | register-call | **启用** |
 | `dsh-better-sidebar` | 0.32.1 | `sidebar_open` | register-call/schema-shape | **启用** |
 | `dsh-connect-workbuddy` | 5.34.1 | `codebuddy` `codebuddy_ask` `main` | register-call/schema-shape | **启用** |
-| `dsh-dynamic-tools` | 0.1.0 | `xxx` | register-call | **启用** |
+| `dsh-tool-visibility` | 0.1.0 | `xxx` | register-call | **启用** |
 | `dsh-evidence-chain` | 0.1.0 | `ec` | register-call | **没接进树**（装了但没有任何一层声明它） |
 | `dsh-mnemon` | 0.5.56 | `main` `mnemon` | register-call | **启用** |
 | `dsh-plugin-orchestrator` | 0.1.4 | `orchestrator_override` `orchestrator_status` | register-call/schema-shape | **没接进树**（装了但没有任何一层声明它） |
@@ -208,7 +208,7 @@
 | --- | --- | --- |
 | `@studyzy/dsh-lazy-tools` | `glob` `office_docx` `read` | 部分有 |
 | `dsh-agent-teams` | `lab_forbidden` `lab_step` `main` `write` | 部分有 |
-| `dsh-dynamic-tools` | `cold_tool` `hot` `ops_bash` | 部分有 |
+| `dsh-tool-visibility` | `cold_tool` `hot` `ops_bash` | 部分有 |
 | `dsh-plugin-orchestrator` | `bash` `read` | 部分有 |
 
 ## 3. 没有工具的包
@@ -584,9 +584,9 @@
 | `dsh-cua-driver-indicator` | `cua_snap_click_named` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-cua-driver-indicator` | `cua_snap_sequence` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-cua-driver-indicator` | `cua_snap_wait_for` | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-dynamic-tools` | `dynamic_tools_invoke` | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-dynamic-tools` | `dynamic_tools_list` | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-dynamic-tools` | `dynamic_tools_status` | `null`（未归属） | — | **启用** | schema-shape |
+| `dsh-tool-visibility` | `tool_visibility_invoke` | `null`（未归属） | — | **启用** | schema-shape |
+| `dsh-tool-visibility` | `tool_visibility_list` | `null`（未归属） | — | **启用** | schema-shape |
+| `dsh-tool-visibility` | `tool_visibility_status` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-goal-contract` | `goal_accept` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-goal-contract` | `goal_amend` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-goal-contract` | `goal_claim` | `null`（未归属） | — | **启用** | schema-shape |

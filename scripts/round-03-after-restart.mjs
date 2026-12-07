@@ -1,6 +1,6 @@
-// 重启后验证：设置页「动态工具」是否真的出现在真界面里
+// 重启后验证：设置页「工具可见性」是否真的出现在真界面里
 // 判据（skill 3.4 可判定写法）——逐条打印 true/false
-const OUT = 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-dynamic-tools/docs';
+const OUT = 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-tool-visibility/docs';
 const FS = await import('node:fs');
 const acc = JSON.parse(FS.readFileSync('C:/Users/Administrator/.dsh/storages/dsh-autorestart/access.json', 'utf8'));
 
@@ -46,7 +46,7 @@ await page.screenshot({ path: OUT + '/real-03-after-restart.png' });
 
 const has = (t) => snap1.includes(t);
 console.log('\n=== 判据 ===');
-console.log('[3] 出现「动态工具」导航 :', has('动态工具'));
+console.log('[3] 出现「工具可见性」导航 :', has('工具可见性'));
 console.log('[4] 出现「常驻工具选择」 :', has('常驻工具选择'));
 console.log('[5] 出现「工具调用次数统计」:', has('工具调用次数统计'));
 console.log('[6] 出现「系统运维」      :', has('系统运维'));
@@ -56,7 +56,7 @@ console.log('[8] 无 required service 错 :', !has('cannot get required service'
 // 命中的行原文贴出来（取证）
 console.log('\n=== 命中的行（原文） ===');
 snap1.split('\n').forEach((l, i) => {
-  if (/动态工具|常驻工具选择|工具调用次数统计|系统运维|不可取消/.test(l)) {
+  if (/工具可见性|常驻工具选择|工具调用次数统计|系统运维|不可取消/.test(l)) {
     console.log(i, l.trim().slice(0, 160));
   }
 });

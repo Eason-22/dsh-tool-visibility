@@ -59,7 +59,7 @@ const goodRemote = {
             { moduleName: 'dsh-ops' },
             { moduleName: 'dsh-tool-goal' },
             { moduleName: 'dsh-not-in-table' },
-            { moduleName: 'dsh-dynamic-tools' },
+            { moduleName: 'dsh-tool-visibility' },
           ],
         },
       }),

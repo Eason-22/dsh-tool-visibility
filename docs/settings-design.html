@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>动态工具 · 常驻选择（三方案对比）</title>
+<title>工具可见性 · 常驻选择（三方案对比）</title>
 <script src="https://cdn.tailwindcss.com"></script>
 <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
 <style>
@@ -195,7 +195,7 @@
     <h1 style="font-size:1.6rem;margin:0 0 0.4rem;">哪些工具常驻？</h1>
     <p style="color:var(--muted-fg);margin:0;font-size:0.9rem;">
       常驻的每轮都占上下文；没勾的收起来，要用时通过代理调用。
-      本插件（动态工具）自动常驻，不可取消。
+      本插件（工具可见性）自动常驻，不可取消。
     </p>
   </header>
 
@@ -457,8 +457,8 @@ const PKGS = [
   { id:'dsh-codekg', zh:'代码知识图谱', official:false, calls:671, solid:false,
     tools:['codekg_build','codekg_diff','codekg_impact','codekg_rebuild','codekg_status','codekg_workflow','codekg_query','codekg_doc'],
     note:'改代码时查影响面用' },
-  { id:'dsh-dynamic-tools', zh:'动态工具', official:false, calls:33, solid:true,
-    tools:['dynamic_tools_status','dynamic_tools_invoke','dynamic_tools_phase','dynamic_tools_search'],
+  { id:'dsh-tool-visibility', zh:'工具可见性', official:false, calls:33, solid:true,
+    tools:['tool_visibility_status','tool_visibility_invoke','tool_visibility_phase','tool_visibility_search'],
     note:'本插件，不可取消' }
 ];
 
@@ -483,13 +483,13 @@ const STANDALONE = [
   { n:'present', zh:'交付文件', official:true, calls:30, hot:false }
 ];
 
-const checked = new Set(['dsh-ops','dsh-tool-goal','dsh-tool-agent-team','dsh-tool-subagent','dsh-codekg','dsh-dynamic-tools','ask_user_question']);
+const checked = new Set(['dsh-ops','dsh-tool-goal','dsh-tool-agent-team','dsh-tool-subagent','dsh-codekg','dsh-tool-visibility','ask_user_question']);
 
 function fmt(n){ return n.toLocaleString('zh-CN'); }
 
 function pkgRow(p, compact){
   const on = checked.has(p.id);
-  const isSelf = p.id === 'dsh-dynamic-tools';
+  const isSelf = p.id === 'dsh-tool-visibility';
   return `
     <div class="row">
       <input type="checkbox" ${on?'checked':''} ${isSelf?'disabled':''} data-id="${p.id}">

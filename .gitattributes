@@ -1,0 +1,27 @@
+# 换行符钉死：* text=auto eol=lf
+#
+# 为什么必须有这一行：GitHub 的 Windows runner 默认 core.autocrlf=true，
+# checkout 时把文本文件转成 CRLF；而本仓的自检里有「读源码做精确切分」的守卫
+# （source.split('\n') 之类），一遇 CRLF 就切歪 —— **只在 Windows CI 上红**，
+# 开发机（core.autocrlf 通常是 false）怎么跑都绿。
+#
+# 存量文件已核对过：git ls-files --eol 里 76 个 i/lf、6 个 i/-text（图片），
+# 没有 i/crlf，所以不需要 git add --renormalize。
+* text=auto eol=lf
+
+# 二进制：显式标 binary，别让 git 去猜
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.tgz binary
+*.woff binary
+*.woff2 binary
+
+# 锁文件：npm 生成的，一律 LF
+package-lock.json text eol=lf

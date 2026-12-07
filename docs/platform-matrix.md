@@ -1,0 +1,64 @@
+# 平台支持矩阵
+
+本文件是本插件**每一端到底验过没有**的事实来源。
+
+> **规矩**：这里写「未验」的端，**不许**在 README / CHANGELOG / Release 正文 / 市场简介里说成「支持」。
+> 改了行为（尤其是某一端的专属路径）就要回来更新这一行。
+
+最后更新：**2026-12-06**（对应 0.1.0）
+
+> 读数分两处：2026-12-06 的真机实测记录在 [`docs/measurements/2026-12-06-tool-visibility-010.md`](measurements/2026-12-06-tool-visibility-010.md)；更早一轮的收窄读数见下面第 2 节。
+
+## 1. 总表
+
+| 端 | 装法 | 插件能被宿主加载 | 收窄真的生效 | 设置页 UI 实际点过 |
+| --- | --- | --- | --- | --- |
+| **Windows 桌面版 DSH**（`restartMode: app`） | profile 里 `link:` 软链到本仓 | **已验** | **已验** | **已验** |
+| 托管 `dsh web`（WSL + systemd） | profile 里 `link:` 软链到本仓 | **已验** | 未验 | **已验** |
+| 托管 `dsh web`（Windows 宿主） | — | 未验 | 未验 | 未验 |
+| 原生 Linux `dsh web`（无 systemd） | — | 未验 | 未验 | 未验 |
+| npm 发布件（非 `link:` 安装） | — | 未验 | 未验 | 未验 |
+
+## 2. 每一格凭什么这么说（可重跑的读数）
+
+### Windows 桌面版 DSH
+
+| 项 | 结论 | 依据（命令 + 读数） |
+| --- | --- | --- |
+| 能被宿主加载 | 已验 | `node scripts/verify-boot.mjs` 绿；`node scripts/verify-host-link.mjs` 绿 —— 后者证明宿主加载的**就是本仓这份源码**（软链 + 哈希一致）。 |
+| 收窄真的生效 | 已验 | `node scripts/verify-live-narrow.mjs` 退出码 0，结论「通过（过 9 条 / 不过 0 条）」，读数时间 2026-12-05T13:55:09Z：`restrictApplied=42`、`denyCount=154`、`keptCount=37`、`restrictFailed=null`、`restrictSkipReason=null`；会话归档里模型实际收到的请求头工具数 **42**。 |
+| 设置页 UI | 已验 | 2026-12-06 真机点击（读数见 [`docs/measurements/2026-12-06-tool-visibility-010.md`](measurements/2026-12-06-tool-visibility-010.md) 第 3 节）：设置页 7 个勾选框逐个真鼠标点过 —— 锁的 3 个（`tool_visibility_list` / `tool_visibility_invoke` / `ask_user_question`）读数 `disabled=true`、`checkedAfter=true`、`changed=false`；可收的 4 个（`edit` / `write` / `todo_write` / `skill`）读数 `disabled=false`、`changed=true`，点完复原后计数回到 11/153。 |
+
+### 托管 `dsh web`（WSL + systemd）
+
+| 项 | 结论 | 依据（命令 + 读数） |
+| --- | --- | --- |
+| 能被宿主加载 | 已验 | 2026-12-06 实测（记录见上）：web profile 里 `node_modules/dsh-tool-visibility` 是指向本仓的软链，`lib/index.js` / `lib/client.js` / `lib/policy.js` 的 sha256 与源码侧逐份相同；web 宿主自己写的 `runtime.json` 里有 `version= 0.1.0` 与 `lockedCount= 3`，设置页也渲染出了本插件注册的两个元工具。 |
+| 收窄真的生效 | 未验 | web 端**没有**拿到桌面端那种「会话归档里模型实际收到的请求头工具数」读数；web 端只验到**宿主诊断层**（收窄确实跑了、锁名单 = 3、`edit` / `write` 仍在可见集里）。**这一格仍写未验** —— 把「诊断层有读数」写成「验过」是最严重的谎。 |
+| 设置页 UI | 已验 | 2026-12-06 真机点击：web 端同样 7 个勾选框都点过，结果与桌面端一致 —— 锁的 3 个 `disabled=true` 不动，4 个可勾（读数见实测记录第 2 节）。 |
+
+### 托管 `dsh web`（Windows 宿主）/ 原生 Linux `dsh web`（无 systemd）
+
+**未验。** 两个原因，按可能性排序：
+
+1. 这两端**一次都没跑过** —— 没有实例、没有页面读数、没有截图。
+2. 托管端走的是 `restartMode: command`，与桌面端的 `restartMode: app` **不是同一条代码路径**；桌面端全绿不代表托管端能用。
+
+**在跑通之前**：任何对外文案（README / Release / 市场简介）都**不许**写「支持 web 端」。
+
+### npm 发布件（非 `link:` 安装）
+
+**未验。** 本仓 `package.json` 现在**没有** `private: true`（已按发布准备去掉），但**还没发过 npm 版** —— `npm view dsh-tool-visibility` 返回 `404 Not Found`，「从 npm 装下来的那份」这条路一次都没走过。发版后必须用 npm 装的那份再验一遍加载与收窄。
+
+## 3. 一条读数的时间戳说明
+
+第 2 节里的数字（`denyCount=154`、`keptCount=37`、请求头 42 个工具、点击后的 11/153）取决于**那台机器当下的插件与勾选状态**，换个时间会变 —— 所以矩阵里只把它们当**「当时验过」的证据**，不写进 README 当成产品指标。要拿当下的真读数，重跑 `node scripts/verify-live-narrow.mjs` 即可。
+
+## 4. 怎么把某一格从「未验」改成「已验」
+
+1. 在那一端真实装上本插件（**用 `link:` 装本仓源码**，别用副本）；
+2. 按 `dsh-hosted-ui-verify`（托管端）或桌面端实机流程，跑一遍**真实入口**，不许手敲配置里的命令伪造结果；
+3. 每一条都写下**可判定的读数**（改了什么 → 旧值 → 新值），并把命令原文贴出来；
+4. 回来改这张表，并同步 README / CHANGELOG / Release 正文里对那一端的说法。
+
+**没跑过的端永远写「未验」** —— 把「代码路径一致」写成「验过」是最严重的谎。

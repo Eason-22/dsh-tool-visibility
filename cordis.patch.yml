@@ -1,12 +1,12 @@
-# dsh-dynamic-tools（动态工具）· 自己的挂载行
+# dsh-tool-visibility（工具可见性）· 自己的挂载行
 #
 # 这个 patch 只做一件事：把插件插进 profile 的配置树。
 # 「哪些工具常驻、哪些按需」不进这里 —— 那是**用户在设置页勾选**决定的
 # （residentPackages / residentTools；统计只用来给人看，不参与判定）。
 # 这里只放粗粒度开关，方便一行旁路。
 - insert:
-    - id: dsh-dynamic-tools
-      name: dsh-dynamic-tools
+    - id: dsh-tool-visibility
+      name: dsh-tool-visibility
       config:
         # 总开关：false 时两条链都不挂，本插件的元工具（列出 / 代理执行）都不注册，模型只能用宿主原样下发的全套工具。
         enabled: true
@@ -15,7 +15,7 @@
         narrow: true
         # 额外常驻名单（支持结尾 * 通配）。保护名单**不保证**不被收（可见性只看勾选），关键工具请在设置页勾上。
         resident: []
-        # 数据目录：留空 = <DSH_HOME>/storages/dsh-dynamic-tools（不带 profile 子目录）
+        # 数据目录：留空 = <DSH_HOME>/storages/dsh-tool-visibility（不带 profile 子目录）
         dataDir: ''
         # ── 以下 6 个键是 2026-12-05 补齐的：代码里声明了 10 个配置项，这份默认清单原先只写了 4 个。──
         # ── 补上它们不影响任何行为（值全部等于代码里的默认值，缺哪项代码就用哪项），只是让这份清单完整。──
@@ -31,7 +31,9 @@
         residentTools: []
         # 手工改包归属：{"工具名": "包名"}，把归属认错的工具归到正确的包。空 = 全部交给自动判定。
         packageOverrides: {}
-        # 主代理偏只读：true = 主代理看不见 edit / write（要改文件得派给子代理）；false = 什么都看得见。
-        mainAgentReadOnly: true
+        # 主代理只读开关：true = 主代理看不到 edit / write（要改文件得派给子代理）；false = 什么都看得见。
+        # 默认关闭（2026-12-05 用户拍板去掉「默认开启」这条特殊规则）；键保留，需要的人可以自己打开。
+        mainAgentReadOnly: false
         # 主代理额外收起的工具名。**空 = 用内置默认名单（edit、write），不是「什么都不收起」**。
+        # ★ 这份名单**只在上面的开关打开时**才生效。
         mainAgentHidden: []

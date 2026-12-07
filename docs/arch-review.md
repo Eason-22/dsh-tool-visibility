@@ -1,8 +1,8 @@
-# dsh-dynamic-tools 架构体检报告
+# dsh-tool-visibility 架构体检报告
 
 > 只读调查，2026-12-04。目标：找出「让同一个 bug 能反复出现的结构性问题」。
 > 所有结论后面都跟「文件:行号」或「命令 + 实际输出」。
-> 本次调查只读了 `plugins/dsh-dynamic-tools/**` 与 `~/.dsh/storages/dsh-dynamic-tools/**`，除本文件外未改动任何东西。
+> 本次调查只读了 `plugins/dsh-tool-visibility/**` 与 `~/.dsh/storages/dsh-tool-visibility/**`，除本文件外未改动任何东西。
 
 > **2026-12-04 后续变更（本文档已同步，别照着找不到文件）**：本报告点名分析的「工具名单登记表」模块（`lib/` 下那个 479 行的）**已于 2026-12-04 整体删除**，它该产出的那份 JSON 也从来不存在。下文凡提到它，一律写成「**登记表模块**」/「**登记表产物 JSON**」，不再保留文件名 —— 那个文件已经不在库里了。
 > 唯一留用的符号 `readPersistedHostToolNames` 已挪进 `lib/tool-ownership.js:435`（`lib/index.js:129` 从那儿 import）。
@@ -82,7 +82,7 @@ cycles found: none
 | ② | **assemble waterfall** `system-prompt/assemble` | `narrowAssembly` — `lib/index.js:1185` | 全局：`lib/index.js:3340`（`ctx.on('system-prompt/assemble', handler)`，注册块 `:3319`）；每会话：`lib/index.js:2080`（`installAgent` 里的 `scopeCtx.on(...)`） | **不能**（在真机上）。宿主给过来的 assembly **不带 `tools` 数组** ⇒ `lib/index.js:1190-1206` 走降级分支，原样返回 assembly。 |
 | ③ | **`tools.restrict({ deny })`** | `applyRestrict` — `lib/index.js:1856`，restrict 调用在 `lib/index.js:1916` | `lib/index.js:3413`（`reg('restrictHook', …)`，绑 `agent/created`（`:3415`）+ `agents.list()` + `agent/pre-step`） | **能。这是唯一真正收窄的那条。** |
 
-### 2.2 真机读数（`~/.dsh/storages/dsh-dynamic-tools/runtime.json`）
+### 2.2 真机读数（`~/.dsh/storages/dsh-tool-visibility/runtime.json`）
 
 ```
 assembleCalls            = 211
@@ -133,7 +133,7 @@ lastProvider.total/visible/hidden = 94 / 89 / 5
 
 ## 3. 状态文件职责
 
-数据目录 `~/.dsh/storages/dsh-dynamic-tools/` 实际有 **7 个**状态文件（不止任务问的 4 个）。
+数据目录 `~/.dsh/storages/dsh-tool-visibility/` 实际有 **7 个**状态文件（不止任务问的 4 个）。
 
 | 文件 | 谁写 | 谁读 | 什么时候刷新 | 备注 |
 |---|---|---|---|---|
@@ -204,7 +204,7 @@ $ grep -n "readPersistedHostToolNames|collectRegistry|scheduleRegistryCapture|wr
 磁盘上也确实没有它该产出的文件：
 
 ```
-$ ls -la /c/Users/Administrator/.dsh/storages/dsh-dynamic-tools/<登记表产物>.json
+$ ls -la /c/Users/Administrator/.dsh/storages/dsh-tool-visibility/<登记表产物>.json
 ls: cannot access '...<登记表产物>.json': No such file or directory
 ```
 
@@ -239,7 +239,7 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `lib/index.js:1824` | `refreshOwnerFromLiveTable` 里读旧归属表失败 | 注释写「读不到旧表就只用本次的」—— 归属数据静默减半，结果是**一批工具突然没有归属 ⇒ 被当成非常驻收起来** |
 | `lib/policy.js:775` | `readLocalConfig` 读 `config.json` 失败 | 本地退路配置静默不生效 ⇒ 用户在设置页勾了、宿主表单也拒收、配置文件又读不出来 ⇒ **三重落空、零日志** |
 | `lib/settings-route.js:53` | `resolveConfigEditor` 取不到编辑器 | 返回 `null`，一路传到保存那步变成一句笼统的失败原因，**断在哪一环说不清** |
-| `lib/index.js:1982` `:2015` | 代理调用里「取下游文本 / 取下游错误原文」的 catch | 这两处是 `dynamic_tools_invoke` 把下游结果转成给模型看的文字的地方；catch 里只 `return ''` ⇒ **失败时模型看到的是一句空字符串**，而不是「取不到」这个事实 |
+| `lib/index.js:1982` `:2015` | 代理调用里「取下游文本 / 取下游错误原文」的 catch | 这两处是 `tool_visibility_invoke` 把下游结果转成给模型看的文字的地方；catch 里只 `return ''` ⇒ **失败时模型看到的是一句空字符串**，而不是「取不到」这个事实 |
 
 ### 5.2 B 类：有兜底值但同样不留痕迹 —— 26 处（代表性）
 
@@ -256,9 +256,9 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 
 ## 6. 自检覆盖空洞
 
-`scripts/` 下 37 个 `verify-*.mjs`（+ 1 个 `verify-client-load.cjs`，共 **38 条**）由 `scripts/run-all-checks.mjs` 统一跑（`run-all-checks.mjs:31-34` 按 `/^verify-.*\.mjs$/` 收集 + `verify-client-load.cjs`）。
+`scripts/` 下 42 个 `verify-*.mjs`（+ 1 个 `verify-client-load.cjs`，共 **43 条**）由 `scripts/run-all-checks.mjs` 统一跑（`run-all-checks.mjs:31-34` 按 `/^verify-.*\.mjs$/` 收集 + `verify-client-load.cjs`）。
 
-### 6.1 38 条自检各自覆盖什么
+### 6.1 43 条自检各自覆盖什么
 
 | 自检 | 覆盖的路径 |
 |---|---|
@@ -287,22 +287,29 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-save-reason.mjs` | 保存失败时 reason 说清断在哪一环（表单/编辑器/退路） |
 | `verify-status-schema.mjs` | 状态工具返回值里不许有 null（宿主严格 schema） |
 | `verify-phase-removal.mjs` | 旧「阶段门控」机制一个痕迹都不许留；`computeDenyList` 签名里不许有 phase 参数 |
-| `verify-removed-tools.mjs` | 已删工具（`tool_search` / `dynamic_tools_search` / `dynamic_tools_inspect`）真的不在注册 |
+| `verify-removed-tools.mjs` | 已删工具（`tool_search` / `tool_visibility_search` / `tool_visibility_inspect`）真的不在注册 |
 | `verify-client-load.cjs` | 浏览器半侧产物能加载 |
 
-**2026-12 新增的 9 条**（补进这张表，让「38 条」与磁盘上真实存在的文件一一对应）：
+**2026-12 新增的 15 条**（补进这张表，让「43 条」与磁盘上真实存在的文件一一对应）：
 
 | 自检 | 覆盖的路径 |
 |---|---|
 | `verify-catalog-scope.mjs` | 清单只列「本会话工具池」里的工具 |
 | `verify-default-all-resident.mjs` | 出厂默认必须是「全部工具都常驻」，并能自动发现被误写成窄名单的配置 |
-| `verify-list-hidden.mjs` | `dynamic_tools_list` 的两条命脉（能列出被收起的工具） |
+| `verify-list-hidden.mjs` | `tool_visibility_list` 的两条命脉（能列出被收起的工具） |
 | `verify-lock-scope.mjs` | 「锁死范围」：只有本插件自己的元工具取消不掉 |
 | `verify-ownership-scope.mjs` | 归属表必须用**宿主全量工具表**（取数口径） |
 | `verify-profile-overlay.mjs` | profile 覆盖层 `cordis.patch.yml` 能被宿主安全加载（YAML 严格解析零错误） |
 | `verify-route-guard.mjs` | 宿主侧路由的「工具名单校验」自检 |
 | `verify-save-guard.mjs` | 保存闸自检 |
 | `verify-ui-consistency.mjs` | **显示层**守卫（页面显示的与实际行为说同一件事） |
+| `verify-lock-ask-user-question.mjs` | 「锁的优先级高于用户的显式名单」：用户显式配的常驻名单里**没有** `ask_user_question`，它仍被判为常驻（锁压得住用户名单）；非锁的工具照常被收；设置页那一行**真的渲染**出来是灰的（disabled + 徽章「基础能力 · 不可收起」）；锁名单正好 3 个工具（`tool_visibility_list` / `tool_visibility_invoke` / `ask_user_question`） |
+| `verify-main-agent-default.mjs` | 「主代理只读」这条规则的**默认值**：全新装时主代理**能直接看到** edit / write（默认关着）；显式配 `mainAgentReadOnly: true` 才收主代理的 edit / write（功能没被删，需要的人还能自己开）；子代理不受这条规则影响；代码与文档里不再出现「默认开启」那套说法。判定全部来自**运行时算出来的 deny 名单**（`computeDenyList`），不是 grep 函数名；另有控制组保证这份 deny 名单不是空的 |
+| `verify-proxy-channel.mjs` | 代理通道的**回归守卫**（P1「代理自锁」复发）：从 `lib/index.js` 的调用点里把「代理拒绝」那个 if 的**条件表达式原样抠出来求值** —— 自己的元工具（`tool_visibility_invoke` / `tool_visibility_list`）必须**不拦**、`ask_user_question` 必须**拦**；另守住「收不掉」那层（`isLockedToolName`）与「代理拒绝」那层不互相污染，以及守卫自身有效（判据里的自由名字解析得到、判据依赖工具名） |
+| `verify-settings-count.mjs` | 设置页的**计数**：`summarize` 的总数 == 各行工具数之和；「包行工具数 + 归属异常数 + 独立工具数 === 全量工具数」；已知答案的假数据集算出来的每个数字都等于预期；页面显示的覆盖率 / 每轮工具数 / 隐藏数 / 已选项数就是 `summarize` 算出来的那几个（页面与算法不许各算各的） |
+| `verify-settings-groups.mjs` | 设置页**按前缀分组 + 展开逐个取消**：分组由 `groupToolNames` **现算**（不是写死的数字）；本插件自己的 `tool_` 组渲染成禁用态、取消不了；展开后能**逐个取消**（只摘掉被取消的那个；靠包常驻的要把它从常驻包名单里摘出来）；顺带守住页面那份 `groupToolNames` 与 `lib/index.js` 那份**逐字一致**的漂移哨兵 |
+| `verify-host-restrict-report.mjs` | 「宿主拒绝收窄」那条路 + 「老字段读时迁移」那段判定。`lib/index.js`：`restrictWithHostReport` / `findHostRejectedNames` / `probeHostRestrict` —— 宿主是**全有或全无**，所以「一个名字收不掉」不许拖垮全部收窄：找得到 ⇒ **报出来**（rejected 点名 + reason 点名）且剔掉重试 ⇒ 其余照收；剔完仍不行 ⇒ **整体不收** + 宿主报错原样带出；探针**成功即撤销**、不留副作用、次数是**二分**级的。`lib/policy.js`：`mergeLegacyResidentNames` 老字段迁移三档 —— 老名单非空 ⇒ **追加**在后面；老名单空、`residentPackages` 非空 ⇒ 老名单就是点名名单、**不带**「全选」哨兵；两个都空 ⇒ **必须带**「全选」哨兵（否则用户从「全部常驻」悄悄变成「只留这几个」） |
+| `verify-resident-consistency.mjs` | 「常驻口径」：两个名单都空（从没配过）时页面与判定层必须同答案；「包类全选」不许波及「工具类」（算不出归属包的 ⇒ 不常驻）；「工具名单点名的」照常常驻；外加「页面列出来但算不出归属包」那条边角 |
 
 ### 6.2 核心路径上**没有**自检的洞
 
@@ -348,7 +355,7 @@ grep -n "from '\./" lib/*.js        + DFS 脚本
 # 收窄机制定位
 grep -n "narrowAssembly\|tools\.restrict\|restrictSkipReason\|assembleCalls" lib/index.js
 # 真机读数
-node -e "const r=require('C:/Users/Administrator/.dsh/storages/dsh-dynamic-tools/runtime.json');console.log(r.diagnose)"
+node -e "const r=require('C:/Users/Administrator/.dsh/storages/dsh-tool-visibility/runtime.json');console.log(r.diagnose)"
 # 死代码（206 个导出逐个词边界匹配）
 node 死代码扫描脚本.mjs
 # 空 catch

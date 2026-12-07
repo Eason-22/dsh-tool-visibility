@@ -59,7 +59,7 @@ scripts/verify-status-schema.mjs               exit=0
 
 > **2026-12-04 更正**：这份快照是 2026-12-01 当时的读数，**列表里原本还有两条自检脚本（一条查「阶段门控」的阶段清单、一条查工具调用的先后顺序）已随对应机制一起删除** —— 阶段门控机制整个撤掉了（见 `README.md`「本插件现在做什么」）。上面这两行已从清单里去掉，别照着去跑。
 > **2026-12-05 更正**：快照里的 `scripts/verify-tool-ownership.mjs` 那行也已删 —— 那个文件早就不存在了（归属自检现在拆成 `verify-ownership-live.mjs` / `verify-ownership-scope.mjs` 两条），照着去跑会「文件不存在」。
-> 现在 `scripts/` 下实际有 **38 条**自检（37 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），跑全用一条命令：`node scripts/run-all-checks.mjs`。
+> 现在 `scripts/` 下实际有 **43 条**自检（42 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），跑全用一条命令：`node scripts/run-all-checks.mjs`。
 
 ## ④ 页面上的包逐个打印「包名 → 中文名」（0 个显示英文原文）
 
@@ -75,7 +75,7 @@ scripts/verify-status-schema.mjs               exit=0
   ✓ dsh-codekg → 代码知识图谱　［表｜宿主树］
   ✓ dsh-connect-workbuddy → WorkBuddy 接入　［表｜宿主树］
   ✓ dsh-cua-driver-indicator → 电脑控制标识　［表｜宿主树］
-  ✓ dsh-dynamic-tools → 动态工具　［表｜宿主树］
+  ✓ dsh-tool-visibility → 工具可见性　［表｜宿主树］
   ✓ dsh-goal-contract → 目标契约　［表｜宿主树］
   ✓ dsh-intake-gate → 需求质询门　［表｜宿主树］
   ✓ dsh-mnemon → 记忆　［表｜宿主树］
@@ -104,7 +104,7 @@ scripts/verify-status-schema.mjs               exit=0
   ✓ dsh-codekg → 代码知识图谱
   ✓ dsh-connect-workbuddy → WorkBuddy 接入
   ✓ dsh-cua-driver-indicator → 电脑控制标识
-  ✓ dsh-dynamic-tools → 动态工具
+  ✓ dsh-tool-visibility → 工具可见性
   ✓ dsh-goal-contract → 目标契约
   ✓ dsh-intake-gate → 需求质询门
   ✓ dsh-mnemon → 记忆

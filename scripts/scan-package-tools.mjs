@@ -115,7 +115,7 @@ function parseArgs(argv) {
  * 两套口径：
  *   union —— 回看窗口内所有请求头的并集（「曾经跑过」）
  *   newest —— 每个会话**最新**那份请求头的并集（「最近还在跑」）
- * 因为 dsh-dynamic-tools 会把低频工具对主代理收起，只看主代理那一份会把
+ * 因为 dsh-tool-visibility 会把低频工具对主代理收起，只看主代理那一份会把
  * 「被收起的工具」误判成「没注册」；所以用并集 + 每会话最新两份一起看。
  */
 function hostToolRegistry(dshHome, lookbackHours, recentHours) {
@@ -187,7 +187,7 @@ function hostToolRegistry(dshHome, lookbackHours, recentHours) {
 }
 
 function hostRuntimeReading(dshHome) {
-  const p = path.join(dshHome, 'storages', 'dsh-dynamic-tools', 'runtime.json')
+  const p = path.join(dshHome, 'storages', 'dsh-tool-visibility', 'runtime.json')
   try {
     const j = JSON.parse(fs.readFileSync(p, 'utf8'))
     const lp = j?.diagnose?.lastProvider
@@ -464,7 +464,7 @@ function renderReport(ctx) {
   L.push('| 宿主「每会话最新一份」的并集 | ' + host.newest.size + ' |')
   L.push('| 宿主单份请求头里最多的一次 | ' + (host.best ? host.best.count : 0) + '（会话 ' + (host.best ? host.best.session : '—') + '） |')
   if (runtime) {
-    L.push('| 宿主自报读数（dynamic-tools runtime.json） | total ' + runtime.total + ' / visible ' + runtime.visible
+    L.push('| 宿主自报读数（tool-visibility runtime.json） | total ' + runtime.total + ' / visible ' + runtime.visible
       + ' / hidden ' + runtime.hidden + '（' + runtime.at + '） |')
   }
   L.push('')
@@ -488,7 +488,7 @@ function renderReport(ctx) {
   L.push('')
   L.push('⚠️ **为什么不用单一会话的工具表**：')
   L.push('')
-  L.push('- `dsh-dynamic-tools` 会把低频工具对主代理**收起**，主代理那一份请求头比宿主注册表小（'
+  L.push('- `dsh-tool-visibility` 会把低频工具对主代理**收起**，主代理那一份请求头比宿主注册表小（'
     + 'runtime.json 自报 total ' + (runtime ? runtime.total : '—') + ' / visible ' + (runtime ? runtime.visible : '—')
     + ' / hidden ' + (runtime ? runtime.hidden : '—') + '）。只看它会把「被收起的工具」误判成「没注册」。')
   L.push('- 但 48 小时**并集**又会把**已经关掉的插件**历史上跑过的工具算进来 —— 所以第 3 条「插件是否启用」'

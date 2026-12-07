@@ -1,5 +1,5 @@
 // 抓网络 + console：看宿主到底请求了我的 client.js 没有，报了什么错
-const OUT = 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-dynamic-tools/docs';
+const OUT = 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-tool-visibility/docs';
 const FS = await import('node:fs');
 const acc = JSON.parse(FS.readFileSync('C:/Users/Administrator/.dsh/storages/dsh-autorestart/access.json', 'utf8'));
 

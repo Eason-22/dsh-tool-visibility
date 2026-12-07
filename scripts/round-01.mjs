@@ -1,5 +1,5 @@
-// 直接实测：设置页里「动态工具」在不在
-const OUT = 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-dynamic-tools/docs';
+// 直接实测：设置页里「工具可见性」在不在
+const OUT = 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-tool-visibility/docs';
 const FS = await import('node:fs');
 const acc = JSON.parse(FS.readFileSync('C:/Users/Administrator/.dsh/storages/dsh-autorestart/access.json', 'utf8'));
 
@@ -17,7 +17,7 @@ await page.screenshot({ path: OUT + '/real-01-home.png' });
 const has = (t) => s.includes(t);
 console.log('=== 首屏判据 ===');
 console.log('有「设置」        :', has('设置'));
-console.log('有「动态工具」    :', has('动态工具'));
+console.log('有「工具可见性」    :', has('工具可见性'));
 console.log('有 required service 错误:', has('cannot get required service'));
 
 // 打印所有出现「设置」的行 + 上下文，看导航里有什么

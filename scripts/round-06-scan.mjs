@@ -1,5 +1,5 @@
 // 列出页面所有 script src + 直接探测宿主有没有提供我的 client
-const OUT = 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-dynamic-tools/docs';
+const OUT = 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-tool-visibility/docs';
 const FS = await import('node:fs');
 const acc = JSON.parse(FS.readFileSync('C:/Users/Administrator/.dsh/storages/dsh-autorestart/access.json', 'utf8'));
 

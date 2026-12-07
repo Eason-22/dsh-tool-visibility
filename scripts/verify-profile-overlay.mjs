@@ -10,15 +10,15 @@
 //   3. --require a,b：这些 id 必须存在
 //   4. --require-enabled a,b：这些 id 不许带 disabled: true
 //   5. --expect-resident-tools a,b / --expect-resident-packages a,b：
-//      钉住 dsh-dynamic-tools 的常驻名单（集合相等，顺序无关；传空串表示必须为空）。
+//      钉住 dsh-tool-visibility 的常驻名单（集合相等，顺序无关；传空串表示必须为空）。
 //      起因为 2026-12-05：名单曾被误写成 67 条工具，用户勾选的 1 条被顶掉；
 //      恢复后必须有自检钉着，否则下次还会悄悄漂走。
 //
 // 用法：
 //   node scripts/verify-profile-overlay.mjs \
 //     --profile C:/Users/Administrator/.dsh/profiles/desktop \
-//     --expect-entries 36 --require agent-default-model,dsh-dynamic-tools \
-//     --require-enabled dsh-dynamic-tools
+//     --expect-entries 36 --require agent-default-model,dsh-tool-visibility \
+//     --require-enabled dsh-tool-visibility
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -119,7 +119,7 @@ for (const id of requireEnabled) {
   if (e.disabled === true) problems.push(`id=${id} 仍带 disabled: true（处于停用态）`);
 }
 
-// 判据 5：钉住 dsh-dynamic-tools 的常驻名单（集合相等，顺序无关）
+// 判据 5：钉住 dsh-tool-visibility 的常驻名单（集合相等，顺序无关）
 function sameSet(actual, expected) {
   const a = [...new Set((Array.isArray(actual) ? actual : []).map(String))].sort();
   const b = [...new Set(expected.map(String))].sort();
@@ -128,12 +128,12 @@ function sameSet(actual, expected) {
   return { ok: extra.length === 0 && missing.length === 0, extra, missing, actual: a, expected: b };
 }
 
-const dtEntry = arr.find((x) => x && x.id === 'dsh-dynamic-tools');
+const dtEntry = arr.find((x) => x && x.id === 'dsh-tool-visibility');
 const dtCfg = dtEntry && dtEntry.config ? dtEntry.config : null;
 
 if (expectResidentTools !== undefined) {
   if (!dtCfg) {
-    problems.push('--expect-resident-tools：找不到 dsh-dynamic-tools 条目或它没有 config');
+    problems.push('--expect-resident-tools：找不到 dsh-tool-visibility 条目或它没有 config');
   } else {
     const want = expectResidentTools === '' ? [] : expectResidentTools.split(',').filter(Boolean);
     const r = sameSet(dtCfg.residentTools, want);
@@ -148,7 +148,7 @@ if (expectResidentTools !== undefined) {
 
 if (expectResidentPackages !== undefined) {
   if (!dtCfg) {
-    problems.push('--expect-resident-packages：找不到 dsh-dynamic-tools 条目或它没有 config');
+    problems.push('--expect-resident-packages：找不到 dsh-tool-visibility 条目或它没有 config');
   } else {
     const want = expectResidentPackages === '' ? [] : expectResidentPackages.split(',').filter(Boolean);
     const r = sameSet(dtCfg.residentPackages, want);

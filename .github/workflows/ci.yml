@@ -1,0 +1,57 @@
+# dsh-tool-visibility 的 CI
+#
+# 这份文件回答一个问题：**别人凭什么相信这个插件测过？**（push / PR 自动跑一遍自检）
+#
+# 写之前先查过的五件事（少查一件，CI 必挂）：
+#   1. 有没有 lock 文件？—— **没有**（本仓没有 package-lock.json）⇒ 必须 `npm install --no-audit --no-fund`，
+#      **不许用 `npm ci`**（npm ci 没有 lock 文件会直接报错退出）。
+#   2. 有没有 build 步骤？—— 有：`scripts/build-settings-client.mjs` 产出 `lib/client.js`（浏览器半侧）。
+#      自检读的就是这个产物，**所以 build 必须排在跑自检之前**。
+#   3. `engines.node` 是多少？—— `>=22`（package.json）。下面 matrix 只写一处，别再手写进 job 名。
+#   4. 时区固定了吗？—— 每个 job 都有 `env: TZ: UTC`。GitHub runner 默认 UTC、开发机常是 +08:00；
+#      只要有一处把「本地格式化出来的时间」写成期望值，本地怎么跑都绿、CI 每次红。
+#   5. 换行符钉死了吗？—— 仓库根有 `.gitattributes`（`* text=auto eol=lf`，二进制显式标 binary）。
+#      Windows runner 默认 core.autocrlf=true，会把文本转成 CRLF，让「读源码做精确切分」的自检只红在 Windows。
+
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  checks:
+    name: 自检（node ${{ matrix.node-version }} · ${{ matrix.os }}）
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        # 与 package.json 的 engines.node（">=22"）对齐：只测**下限**那个大版本。
+        # 版本只在这一处写，别再手写进 job 名 —— 否则改了版本、名字还写着旧的。
+        node-version: ['22']
+    env:
+      TZ: UTC
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 装 Node ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: 装依赖
+        # ★ 本仓没有 lock 文件 ⇒ 只能用 npm install（npm ci 需要 lock 文件）
+        run: npm install --no-audit --no-fund
+
+      - name: 构建浏览器半侧产物
+        # ★ 自检读 lib/client.js（构建产物）—— 构建必须排在跑自检之前
+        run: node scripts/build-settings-client.mjs
+
+      - name: 跑自检
+        # 用 bash（Windows runner 上也有），排除名单与理由写在脚本头里
+        shell: bash
+        run: bash ./.github/scripts/run-ci-checks.sh

@@ -65,7 +65,7 @@ say();
  *   读真机 ⇒ 自检结果随「本机装了什么」变 ⇒ 自检变成「测本机」而不是「测机制」。
  * ★ 本脚本的归属有两个来源：
  *   ① 磁盘扫描出来的（loadProtectedTools）—— 大头；
- *   ② **本插件自己的两个元工具**（dynamic_tools_list / dynamic_tools_invoke）
+ *   ② **本插件自己的两个元工具**（tool_visibility_list / tool_visibility_invoke）
  *      —— 磁盘扫描器**看不见**它们（它们由工厂函数造出来，
  *      源码里不是 register({ name: 'xxx' }) 的字面形态），
  *      ⇒ 不补上，本插件自己这个保护包就会「展开出 0 个工具」⇒ 自检误报。
@@ -94,8 +94,8 @@ const FIXED_OWNERSHIP = {
     create_goal: 'dsh-goal-contract',
     get_goal: 'dsh-goal-contract',
     update_goal: 'dsh-goal-contract',
-    dynamic_tools_list: 'dsh-dynamic-tools',
-    dynamic_tools_invoke: 'dsh-dynamic-tools',
+    tool_visibility_list: 'dsh-tool-visibility',
+    tool_visibility_invoke: 'dsh-tool-visibility',
   },
   hostPackageTools: {},
   hostToolNames: [],

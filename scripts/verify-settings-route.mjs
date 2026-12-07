@@ -88,7 +88,7 @@ function makeHost({ withWebServer = true } = {}) {
   const registered = [];
   const entry = {
     options: {
-      id: 'dsh-dynamic-tools',
+      id: 'dsh-tool-visibility',
       // 旧值：用来验证「先读旧的再合并」（narrow 不在白名单里，写完必须还在）。
       config: { residentPackages: ['old-pkg'], residentTools: [], narrow: true },
     },
@@ -118,8 +118,8 @@ function makeHost({ withWebServer = true } = {}) {
 check('宿主侧与浏览器侧的路由路径是同一个',
   SETTINGS_ROUTE_PATH === PAGE_ROUTE_PATH,
   `${SETTINGS_ROUTE_PATH} vs ${PAGE_ROUTE_PATH}`);
-check('路由路径就是 /dsh-dynamic-tools/settings',
-  SETTINGS_ROUTE_PATH === '/dsh-dynamic-tools/settings', SETTINGS_ROUTE_PATH);
+check('路由路径就是 /dsh-tool-visibility/settings',
+  SETTINGS_ROUTE_PATH === '/dsh-tool-visibility/settings', SETTINGS_ROUTE_PATH);
 check('白名单恰好是 residentPackages / residentTools',
   WRITABLE_KEYS.length === 2
   && WRITABLE_KEYS.includes('residentPackages')
@@ -135,7 +135,7 @@ const host = makeHost({ withWebServer: true });
 const route = registerSettingsRoute({
   ctx: host.ctx,
   current: { residentPackages: [], residentTools: [] },
-  packageName: 'dsh-dynamic-tools',
+  packageName: 'dsh-tool-visibility',
 });
 console.log(`注册到的路径：${route.path}`);
 check('带 webServer 的 ctx：路由注册成功（registered=true）',
@@ -161,7 +161,7 @@ try {
   const bareRoute = registerSettingsRoute({
     ctx: bare.ctx,
     current: {},
-    packageName: 'dsh-dynamic-tools',
+    packageName: 'dsh-tool-visibility',
     warn: (msg) => warned.push(String(msg)),
   });
   check('没有 webServer 时**没有**当场放弃',
@@ -264,7 +264,7 @@ check('GET 返回 200 且 routeRegistered=true',
 const selection = { packages: ['dsh-codekg'], tools: ['ops_bash'] };
 const ctxNoForm = {
   configForms: { get: () => undefined },
-  fiber: { entry: 'dsh-dynamic-tools' },
+  fiber: { entry: 'dsh-tool-visibility' },
   get: () => undefined,
 };
 
@@ -338,7 +338,7 @@ const liveHost = makeHost({ withWebServer: true });
 registerSettingsRoute({
   ctx: liveHost.ctx,
   current: { residentPackages: [], residentTools: [] },
-  packageName: 'dsh-dynamic-tools',
+  packageName: 'dsh-tool-visibility',
   getOwnership: () => FAKE_LIVE,
 });
 const liveReq = makeReq({ method: 'GET' });
@@ -373,7 +373,7 @@ const emptyHost = makeHost({ withWebServer: true });
 registerSettingsRoute({
   ctx: emptyHost.ctx,
   current: {},
-  packageName: 'dsh-dynamic-tools',
+  packageName: 'dsh-tool-visibility',
   getOwnership: () => null,
 });
 const emptyReq = makeReq({ method: 'GET' });

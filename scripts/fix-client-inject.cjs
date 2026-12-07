@@ -1,7 +1,7 @@
 // 修 package.json：补上 dsh-client-ui-slots（我代码里调 ctx.slots 却没声明依赖）
 // 严禁 PowerShell —— 用 Node 写，保证无 BOM
 const fs = require('node:fs');
-const P = 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-dynamic-tools/package.json';
+const P = 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-tool-visibility/package.json';
 
 const raw = fs.readFileSync(P, 'utf8');
 const j = JSON.parse(raw);

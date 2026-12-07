@@ -78,7 +78,7 @@ const ctx = {
       },
     }),
   },
-  fiber: { entry: 'dsh-dynamic-tools' },
+  fiber: { entry: 'dsh-tool-visibility' },
   get: () => undefined,
 };
 

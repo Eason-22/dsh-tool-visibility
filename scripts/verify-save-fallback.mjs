@@ -79,7 +79,7 @@ try {
   try {
     const ctxBroken = {
       configForms: { get: () => undefined },
-      fiber: { entry: 'dsh-dynamic-tools' },
+      fiber: { entry: 'dsh-tool-visibility' },
       get: () => undefined,
     };
     const result = await saveResidentConfig(ctxBroken, { packages: ['dsh-codekg'], tools: [] }, {

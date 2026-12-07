@@ -1,42 +1,76 @@
-# dsh-dynamic-tools「被收起的工具数量」口径审计
+# dsh-tool-visibility「被收起的工具数量」口径审计
 
-> 只读调查，未修改任何插件代码 / 配置 / 宿主。
-> 调查时刻：2026-12-04（会话时区 +08:00）。所有 `runtime.json` 读数都是**当时**的实时读数，
-> 该文件由插件每轮组装重写（`lib/index.js:1449-1455 writeRuntimeSnapshot`），所以数字会漂。
+> **本文是 2026-12-04 的历史审计快照**（调查时刻：2026-12-04，会话时区 +08:00）。
+> 当时所有 `runtime.json` 读数都是**当时**的实时读数，那个文件由插件每轮组装重写，所以数字会漂。
+>
+> **⚠ 2026-12-06 更新（三态收敛）—— 本文里下面这几条口径已经变了**：
+>
+> | 旧口径（本文写的） | 现在的口径 | 为什么变 |
+> |---|---|---|
+> | `state.hiddenNames` | **已删** | 它是 provider 每轮整个覆盖重写的**快照**，会跟宿主不一致 ⇒ 状态只问宿主（方案铁律 3）。 |
+> | `state.visibleNames` | **已删** | 唯一读者是那个**从来没被调用**的死函数 ⇒ 2026-12-06 收尾单连函数带字段一起删。 |
+> | `state.lastAssemble` / `runtime.diagnose.lastAssemble` | **已删** | 同上（唯一读者就是那个死函数）。 |
+> | `readAssembleReading` / `hiddenToolBytes` | **死函数，已删** | 图谱可证零调用点（callers = []）。 |
+> | 「可见 N / 收起 M」两个数 | **三态**：🟢 常驻 / 🔵 已收起 / 🟡 收不掉 | 每个工具**恰好一个状态**；判定只问宿主（锁名单 + 宿主能不能收 + 用户的勾选）。 |
+> | 受保护集合 = 元工具 + 宿主保留的传输名 | 受保护集合 = **本插件自己的元工具**（代码里的 `META_TOOLS`） | 宿主保留名**不再写死**（方案铁律：不许写死工具名或前缀）。 |
+>
+> ★ 本文**其余部分**（宿主源码事实、scope 隔离、每 agent 一份表、全局标量会被覆盖…）**仍然成立**，
+>   作为历史记录保留。引用的 `lib/index.js` 行号是 2026-12-04 当时的，**已随改动漂移**，
+>   要看现在的行号请按符号名找（`computeToolStates` / `computeVisibleSets` / `applyRestrict`）。
 
 ---
 
-## 0. 三个数字分别是什么（先给结论）
+## 现在的口径（2026-12-06 三态收敛后，先给结论）
+
+| 状态 | 现在的出处 | 它真正描述的是 |
+|---|---|---|
+| **🟢 常驻** | `computeToolStates(...)` → `states.resident` | 看得见、代理**拦**（必须原生调用）。判定 = 锁名单里的 ∪ 用户勾了的。 |
+| **🔵 已收起** | `computeToolStates(...)` → `states.hidden` | 看不见、走代理能调（代理是它唯一的通路）。 |
+| **🟡 收不掉** | `computeToolStates(...)` → `states.unrestrictable` | 宿主不让收的（**不在** `tools.view(scope).restrictableNames` 里）⇒ 一直看得见、原生调用才对。 |
+| 三类数量加起来 | `states.total` / `states.universe` | **= 宿主这一轮报出来的工具全集**（每个工具恰好一个状态，互斥且完备）。 |
+| **收窄规模** | `runtime.diagnose.denyCount/keptCount` | 仍是**全局单例**（最后一个跑过 `applyRestrict` 的那个 agent 的规模）—— 这条**没变**，见 §3。 |
+
+★ **状态只问宿主**：判定一律**现算**，不读任何落盘快照
+（`runtime.diagnose.protectBreakdown.collectible` 那份快照**不再当判定数据源**）。
+★ 清单工具（`tool_visibility_list`）与代理闸门**同一个数据源**，都读这份现算的三态。
+
+---
+
+## 0.（历史）三个数字分别是什么（2026-12-04 当时）
 
 | 数字 | 出处 | 它真正描述的是 |
 |---|---|---|
-| **可见 89 / 收起 5**（本次实测；调查开始时是 87/4） | `dynamic_tools_status` → `state.visibleNames.size` / `state.hiddenNames.size`（`lib/index.js:1085-1086`、`1114-1115`） | **会话作用域「已经收窄之后」的表（94 个）上再跑一次 policy 判定**的结果。真正被收走的 112 个工具**不在这张表里**。 |
-| **deny 112 / kept 76**（合计 188；调查开始时 116/74=190） | `runtime.json` → `diagnose.denyCount/keptCount`（`lib/index.js:1926-1927`） | **全局层工具表（188 个）**上、**某一个 agent** 的实际 deny 名单规模。字段是全局单例，会被下一个 agent 覆盖。 |
+| **可见 89 / 收起 5**（本次实测；调查开始时是 87/4） | ⚠ **已作废** —— 当时读的是 `state.visibleNames.size` / `state.hiddenNames.size`（那两个字段现已删除） | 当时的会话作用域「已经收窄之后」的表（94 个）上再跑一次 policy 判定的结果。真正被收走的 112 个工具**不在这张表里**。现在的对应口径见上面「现在的口径」。 |
+| **deny 112 / kept 76**（合计 188；调查开始时 116/74=190） | `runtime.json` → `diagnose.denyCount/keptCount`（`lib/index.js`，现仍有效） | **全局层工具表（188 个）**上、**某一个 agent** 的实际 deny 名单规模。字段是全局单例，会被下一个 agent 覆盖。 |
 | **ownership.tools 125 / packages 18** | `runtime.json` → `diagnose.ownership` | **归属表**（工具 ↔ 插件包），与「收起数量」无关，不能拿来互校。 |
 
 三个数字**互不相等，而且本来就不该相等**——它们量的是三张不同的表、三个不同的口径。
 
 ---
 
-## 1. `state.visibleNames` / `state.hiddenNames` 在哪几处被写入？数据源是什么？
+## 1.（历史）`state.visibleNames` / `state.hiddenNames` 在哪几处被写入？数据源是什么？
 
-会话状态由 `createState()`（`lib/index.js:564`）创建，`stateOf(agent)`（`lib/index.js:596`）按 **agent 对象**从 `WeakMap` 取。
-`visibleNames` / `hiddenNames` / `residentNames` 共 **6 个写入点**：
+> ⚠ **本节写的那两个字段现在已经不存在了**（`state.visibleNames` / `state.hiddenNames` /
+> `state.lastAssemble` 都已删除，见文首的「2026-12-06 更新」表）。
+> 下面是 **2026-12-04 当时**的调查记录，保留作历史；**现在的口径看下面 §1.1**。
 
-| # | 位置 | 写入语句 | 数据源 | 本机是否走到 |
+会话状态由 `createState()` 创建，`stateOf(agent)` 按 **agent 对象**从 `WeakMap` 取。
+当时 `visibleNames` / `hiddenNames` / `residentNames` 共 **9 个写入点**（行号是当时的）：
+
+| # | 位置（2026-12-04） | 写入语句 | 数据源 | 本机是否走到 |
 |---|---|---|---|---|
 | 1 | `lib/index.js:573` | `hiddenNames: new Set()` | 初始化空集 | 总是 |
 | 2 | `lib/index.js:579` | `visibleNames: new Set()` | 初始化空集 | 总是 |
 | 3 | `lib/index.js:581` | `residentNames: new Set()` | 初始化空集 | 总是 |
-| 4 | `lib/index.js:1249` | `state.residentNames = new Set(decision.resident)` | `decide()` 的 `resident`（`lib/policy.js:589`） | **否**（降级早退，见下） |
+| 4 | `lib/index.js:1249` | `state.residentNames = new Set(decision.resident)` | `decide()` 的 `resident` | **否**（降级早退，见下） |
 | 5 | `lib/index.js:1250` | `state.hiddenNames = new Set(hidden.keys())` | `decide().hidden`（Map）＋ 上一轮 hidden 的并集 | **否** |
 | 6 | `lib/index.js:1251` | `state.visibleNames = new Set(toolNames.filter(n => !hidden.has(n)))` | `assembly.tools` 里的工具名 | **否** |
-| 7 | `lib/index.js:1405` | `state.hiddenNames = hidden` | `hiddenNamesFor()` → `scopedSchemas(ctx, scope)` → `ctx.tools.schemas(scope)` → `decide()` | **是（唯一在跑的路径）** |
+| 7 | `lib/index.js:1405` | `state.hiddenNames = hidden` | `hiddenNamesFor()` → `scopedSchemas(ctx, scope)` → `ctx.tools.schemas(scope)` → `decide()` | **是（当时唯一在跑的路径）** |
 | 8 | `lib/index.js:1406` | `state.residentNames = new Set(resident)` | 同上 | 是 |
 | 9 | `lib/index.js:1407` | `state.visibleNames = state.residentNames` | **同一个 Set 对象的别名** | 是 |
 
-**为什么 4/5/6 走不到**：`narrowAssembly`（`lib/index.js:1185`）在 `assemblyTools === null` 时提前返回
-（`lib/index.js:1191-1203`），把 `runtime.diagnose.lastAssemble` 写成
+**为什么 4/5/6 走不到**：`narrowAssembly` 在 `assemblyTools === null` 时提前返回
+（当时的 `lib/index.js:1191-1203`），把 `runtime.diagnose.lastAssemble` 写成
 `{hasToolsArray:false, visible:null, kept:null, hidden:null}` 就 `return assembly`，**根本没到 1249-1251**。
 
 实测佐证（`runtime.json`）：
@@ -47,16 +81,35 @@ assembleCalls= 219   providerCalls= 220
 lastAssemble= {"at":"2026-12-03T23:49:42.303Z","hasToolsArray":false,"visible":null,"kept":null,"hidden":null}
 ```
 
-**所以：真正在写 `state.visibleNames` / `state.hiddenNames` 的只有 `makeToolProvider`（`lib/index.js:1397`）一处**，
+**所以：当时真正在写 `state.visibleNames` / `state.hiddenNames` 的只有 `makeToolProvider` 一处**，
 数据源是 `ctx.tools.schemas(scope)`（**收窄之后**的会话表），不是 deny 名单。
 
-★ 顺带一个 bug：**`lib/index.js:1407` 把 `visibleNames` 直接别名成 `residentNames`**（同一个 Set），
+★ 顺带一个 bug：**当时的 `lib/index.js:1407` 把 `visibleNames` 直接别名成 `residentNames`**（同一个 Set），
 所以 `visibleCount` 永远等于 `residentCount`。实测 status 输出：
 `本会话：可见 89 个，常驻 89 个，收起 5 个。` —— 两个读数一模一样，因为它们是同一个对象。
 
+### 1.1 现在的口径（2026-12-06 三态收敛后）
+
+| 项 | 现在 | 说明 |
+|---|---|---|
+| 会话状态里还剩什么 | `pendingHints` / `residentNames` / `invokeCalls` / `invokeOkCalls` / `lastInvoke` | **不再存「哪些工具被收起了」** —— 那类字段全是**落盘快照**，会过期（2026-12-06 事故的元凶）。 |
+| `state.hiddenNames` | **已删** | provider 每轮整个覆盖重写的快照；状态只问宿主（方案铁律 3）。 |
+| `state.visibleNames` | **已删** | 唯一读者是那个**从来没被调用**的死函数（2026-12-06 收尾单连函数带字段一起删）。 |
+| `state.lastAssemble` / `runtime.diagnose.lastAssemble` | **已删** | 同上（唯一读者就是那个死函数）。 |
+| 判定结果从哪来 | `computeToolStates(...)` → `{resident, unrestrictable, hidden, total, universe}` | **现算**（每次问宿主），**不落盘**。 |
+| 清单与代理 | **同一个数据源** | 清单工具（`tool_visibility_list`）与代理闸门都读这一份三态。 |
+
+★ 守卫（仓内，不在临时文件里）：
+`scripts/verify-protect-breakdown.mjs` 的 ⑪ 段（三态互斥 / 完备 / 判定顺序 / 🟡 零写死名字）
+与 `scripts/verify-host-restrict-report.mjs` 的 ⑮ 段（宿主拒绝收窄 ⇒ 这一跳整体不收）。
+
 ---
 
-## 2. `tools.view(agent).restrictableNames` 与 status 用的 `state.visibleNames`，是同一张表吗？
+## 2.（历史）`tools.view(agent).restrictableNames` 与 status 用的 `state.visibleNames`，是同一张表吗？
+
+> ⚠ **历史**：`state.visibleNames` 已删除（见 §1.1）。这一节的结论（两张表方向相反、数量级不同）
+> 仍然成立 —— 现在的等价问题变成「**🟢/🟡（看得见）vs 🔵（已收起）**是不是同一张表的两面」，
+> 答案不变：**不是同一张表**，口径必须分清。
 
 **不是。两张表，方向相反，连数量级都不同。**
 
@@ -129,11 +182,15 @@ ops_read_table, ops_remove, ops_replace, ops_result, ops_stat, ops_write_file
 | `web_search` | **在 deny 名单里**（collectible 112 之一） | **不在**（已被收走，`schemas()` 不返回） | 模型已经看不见它，provider **根本没见过它** ⇒ 它永远不可能被计入"收起 5" |
 | `cua_driver_native__browser_click` | 在 deny 名单里 | 不在 | 同上 |
 | `vault_apply` | 在 deny 名单里 | 不在 | 同上 |
-| `run_code` | 被插件显式跳过（`lib/index.js:1668`）、宿主也拒（宿主 L463 保留传输名） | 不在 | 特殊名，两边都不算 |
+| ~~`run_code`~~ | ⚠ **已不写死** —— 2026-12-06 单 1 把这个写死的名字删了（方案铁律：不许写死工具名或前缀）。现在宿主不让收的那些，**一律靠宿主自己的报错认出来**（`restrictWithHostReport`），不再有例外名单。 | 不在 | 当时两边都不算；现在它只是宿主众多「不让收」的那些里的一个 |
 
-**结论**：`state.visibleNames` 量的是「**已经被收窄之后**、模型仍然看得见的那张表，再按 policy 判一次谁该收」。
+**结论（历史）**：`state.visibleNames` 量的是「**已经被收窄之后**、模型仍然看得见的那张表，再按 policy 判一次谁该收」。
 那 112 个真正被收走的工具**根本不在表里**，所以「收起 5」这个数字与「实际收走 112」之间没有可比性 ——
 **这不是同一个量，也不该被当成同一个量**。
+
+★ **现在（三态收敛后）**：三态判定用的表是 `tools.view(scope).restrictableNames`（宿主可被收的）
+∪ 宿主报出来的**工具全集**，`🟢/🟡` 与 `🔵` 是**同一张表的两面**（互斥且完备，见 §1.1）——
+这一节的「两张表方向相反」的病根（清单池与代理池宽度不同）已经不存在了。
 
 ---
 
@@ -191,19 +248,25 @@ lastProvider.scope = faec838a-2f9b-474d-b956-24466b21ab3d   total=94 visible=89 
 
 ---
 
-## 4. `narrowAssembly` 降级后，status 的「可见 89 / 收起 5」还有真实数据来源吗？
+## 4.（历史）`narrowAssembly` 降级后，status 的「可见 89 / 收起 5」还有真实数据来源吗？
+
+> ⚠ **历史**：本节讲的是 2026-12-04 当时的 status 读数链路。
+> 那条链路上读的 `state.visibleNames` / `state.hiddenNames` **现已删除**，
+> `readAssembleReading`（本节 4.2 提到的那个函数）**也已删除**（死函数，零调用点）。
+> ⇒ 本节的「status 读数不可信」这个**结论**在今天**依然成立**（status 读数仍不是「真被收走了多少」），
+>   但它的**成因**换了个说法：现在的口径是**三态**（§1.1），且状态**只问宿主、不落盘快照**。
 
 **有真实来源，但来源不是"被收起了多少"。** 分三层说清：
 
 ### 4.1 它不是"上一轮残留的旧值"——是每轮重算的真数
 
-- `narrowAssembly` 降级时**不写** `state.visibleNames/hiddenNames`（`lib/index.js:1191-1203` 早退，够不到 1249-1251）。
-- 写这两个字段的是 `makeToolProvider`（`lib/index.js:1397`），它**每轮组装都被调用**
-  （provider 注册在全局 systemPrompt 上，`lib/index.js:3295-3303`；`providerCalls=220` vs `assembleCalls=219`），
+- `narrowAssembly` 降级时**不写**那三个状态字段（当时的 `lib/index.js:1191-1203` 早退，够不到 1249-1251）。
+- 写它们的（当时）是 `makeToolProvider`，它**每轮组装都被调用**
+  （provider 注册在全局 systemPrompt 上；`providerCalls=220` vs `assembleCalls=219`），
   每次都重跑 `hiddenNamesFor()` → `ctx.tools.schemas(scope)` → `decide()`。
 - 所以 status 的 89/5 是**本轮刚算出来的真数**，不是陈旧残留。
 
-实测自证：`dynamic_tools_status` 当场返回
+实测自证：`tool_visibility_status` 当场返回
 ```
 上次组装：可见 94 个，保留 89 个，收起 5 个，省约 532 tokens。
 本会话：可见 89 个，常驻 89 个，收起 5 个。
@@ -211,6 +274,10 @@ lastProvider.scope = faec838a-2f9b-474d-b956-24466b21ab3d   total=94 visible=89 
 与 `runtime.json` 的 `lastProvider`（total=94, visible=89, hidden=5）**逐字一致**。
 
 ### 4.2 但「上次组装」这一行的口径是错的（真 bug）
+
+> ⚠ **已作废**：`readAssembleReading`（当时 `lib/index.js:902`）**已删除**（死函数，零调用点），
+> 它读的那三个字段也一并删了。**这条 bug 不会再以这个形态出现** ——
+> 现在根本没有「上次组装」这条读数链路（见 §1.1）。下面保留当时的分析作历史。
 
 `readAssembleReading`（`lib/index.js:902`）有 4 级回退：
 
@@ -279,12 +346,13 @@ lastProvider.scope = faec838a-2f9b-474d-b956-24466b21ab3d   total=94 visible=89 
 
 ### A. 真 bug（应该修）
 
-1. **status 的「收起数」量错了对象** —— `dynamic_tools_status` 报的是 provider 在**已收窄之后**的会话表（94）上再判一次 policy 的结果（5），而真正被收走的是全局层表（188）上的 112 个。两件事被同一个词"收起"指代。
-   → 涉及：`lib/index.js:1397 makeToolProvider`、`lib/index.js:1311 hiddenNamesFor`、`lib/index.js:1294 scopedSchemas`、`lib/index.js:1085-1086` / `1114-1115`（status 输出）。
+1. ✅ **已修（2026-12-06 三态收敛）** —— **status 的「收起数」量错了对象**：`tool_visibility_status` 报的是 provider 在**已收窄之后**的会话表（94）上再判一次 policy 的结果（5），而真正被收走的是全局层表（188）上的 112 个。两件事被同一个词"收起"指代。
+   → 现在的修法：口径**换成三态**（🟢 常驻 / 🔵 已收起 / 🟡 收不掉，见 §1.1），三态判定与收窄**同一个数据源**
+   （宿主可收名单 ∪ 宿主工具全集），不再有「两张表各判一次」的问题。
 
-2. **「可见」与「常驻」是同一个对象的别名** —— `lib/index.js:1407 state.visibleNames = state.residentNames;`，
-   导致 `visibleCount` 恒等于 `residentCount`（实测 89 / 89）。这是纯粹的口径 bug，两个字段本该不同。
-   → 涉及：`lib/index.js:1407`。
+2. ✅ **已修（2026-12-06 收尾单）** —— **「可见」与「常驻」是同一个对象的别名**（当时 `lib/index.js:1407 state.visibleNames = state.residentNames;`），
+   导致 `visibleCount` 恒等于 `residentCount`（实测 89 / 89）。
+   → 现在的修法：`state.visibleNames` 这个字段**连同它唯一的读者（死函数）一起删了** ⇒ 别名问题**从根上不存在**。
 
 3. **全局单例诊断字段被按 agent 的执行覆盖** —— `runtime.diagnose`（`lib/index.js:3081`）只有一份，
    `applyRestrict`（`lib/index.js:1856`）按 agent 跑，`d.denyCount/d.keptCount/d.lastRestrict/d.protectBreakdown`
@@ -294,10 +362,12 @@ lastProvider.scope = faec838a-2f9b-474d-b956-24466b21ab3d   total=94 visible=89 
    修法方向：`runtime.restrictedAgents`（`lib/index.js:3242`）里同时存该 agent 的 deny/kept/表大小/时间；
    全局标量降级为"最近一次"+强制带 agentId；或者改成按 agent 的数组。
 
-4. **「上次组装」这一行名不副实** —— 降级模式下 `state.lastAssemble` 恒为 null、`runtime.diagnose.lastAssemble`
-   三个数都是 null，`readAssembleReading`（`lib/index.js:902`）落到 ③ 分支（`lib/index.js:923-937`），
-   把"provider 本轮读数"（且 `at: null`）渲染成"上次组装"（`lib/index.js:1040-1047`）。
-   → 涉及：`lib/index.js:902 readAssembleReading` + `lib/index.js:1040-1047`（渲染）。
+4. ✅ **已修（2026-12-06 收尾单）** —— **「上次组装」这一行名不副实**：降级模式下 `state.lastAssemble` 恒为 null、`runtime.diagnose.lastAssemble`
+   三个数都是 null，`readAssembleReading`（当时 `lib/index.js:902`）落到 ③ 分支，
+   把"provider 本轮读数"（且 `at: null`）渲染成"上次组装"。
+   → 现在的修法：`readAssembleReading`（**零调用点的死函数**）连同它读的三个字段
+   （`state.lastAssemble` / `state.visibleNames` / `runtime.diagnose.lastAssemble`）**一起删掉**
+   ⇒ 这条「名不副实的读数」**整条链路都不存在了**。
 
 5. **两套判定各算各的** —— `computeDenyList`（`lib/index.js:1597`，表 = `view(agent).restrictableNames`，188）
    与 `hiddenNamesFor`（`lib/index.js:1311`，表 = `ctx.tools.schemas(scope)`，94）各自调 `decide()`，
@@ -325,16 +395,16 @@ lastProvider.scope = faec838a-2f9b-474d-b956-24466b21ab3d   total=94 visible=89 
 | P0 | `applyRestrict` | `lib/index.js:1856`（写读数在 1910-1911 / 1926-1927 / 1930-1936） | 把 deny/kept/表大小/时间**按 agent** 存进 `runtime.restrictedAgents`（`lib/index.js:3242`）；全局标量只保留"最近一次"并强制带 agentId |
 | P0 | `computeDenyList` | `lib/index.js:1597` | 作为**唯一权威**：算完把 `{deny, total, agentId, at}` 存进 per-agent 记录，status 直接读它，不再另算 |
 | P0 | `hiddenNamesFor` + `scopedSchemas` | `lib/index.js:1311` / `lib/index.js:1294` | 改成读**同一张**表（`view(agent).restrictableNames`），或干脆不再自己判 policy，只做"被放行的工具"记账 |
-| P1 | `makeToolProvider` | `lib/index.js:1397`（写入点 1405-1407） | 1407 去掉别名（visible 与 resident 分开存）；写入的 hidden 必须是"真正被 restrict 拿走的"那批 |
-| P1 | `readAssembleReading` + status render | `lib/index.js:902` / `lib/index.js:1040-1047`、`1085-1086`、`1114-1115` | 输出改成带 agentId 的口径：「全局层表 188 → 收 112，留 76；本会话可见 89」；把"上次组装"改名为"上一轮 provider 判定"，并把 `at: null` 说清楚 |
+| P1 | `makeToolProvider` | 当时 `lib/index.js:1397`（写入点 1405-1407） | ✅ **已作废**：`state.visibleNames` 那个别名**连字段带写入一起删了**；provider 现在只记账（`lastProvider`），判定一律现算。 |
+| P1 | ~~`readAssembleReading` + status render~~ | ~~`lib/index.js:902` / `lib/index.js:1040-1047`、`1085-1086`、`1114-1115`~~ | ✅ **已作废**（2026-12-06 收尾单）：那个死函数连它读的三个字段**一起删了** ⇒ 「上次组装」这条读数链路**整条不存在**。现在的口径是三态（§1.1）。 |
 | P2 | `narrowAssembly` | `lib/index.js:1185`（降级分支 1191-1203） | 要么删，要么在降级时明确写"本次不参与计数"，别让 status 误以为它的读数来自这条路 |
 
 ---
 
 ## 附：本次调查用到的读数来源（可复现）
 
-- 插件源码：`plugins/dsh-dynamic-tools/lib/index.js`、`lib/policy.js`（行数见 `wc -l lib/*.js`）
-- 运行时读数：`C:\Users\Administrator\.dsh\storages\dsh-dynamic-tools\runtime.json`（每轮组装重写）
+- 插件源码：`plugins/dsh-tool-visibility/lib/index.js`、`lib/policy.js`（行数见 `wc -l lib/*.js`）
+- 运行时读数：`C:\Users\Administrator\.dsh\storages\dsh-tool-visibility\runtime.json`（每轮组装重写）
 - 宿主源码：`…\DeepSeek Harness\resources\app.asar\dsh\node_modules\@deepseek-ai\dsh-tools\lib\index.js`（666 行，用 Node 解析 asar 头按 offset 读出）
 - 会话归档（模型实际看到的工具表）：`C:\Users\Administrator\.dsh\sessions\--C-Users-Administrator-Documents-deepseek-harness-default-workspace--\<agentId>\session.v4.jsonl.zstd` 的 `request/header` 事件（zstd 解压后读 JSONL）——
   三个 agent（c78ef243 / faec838a / 70a26516）的请求头里都是**同一份 81 个工具**的清单

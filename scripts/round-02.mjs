@@ -1,5 +1,5 @@
 // 深挖：设置面板里到底有哪些 section？我的插件在哪一步断了？
-const OUT = 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-dynamic-tools/docs';
+const OUT = 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-tool-visibility/docs';
 const FS = await import('node:fs');
 const acc = JSON.parse(FS.readFileSync('C:/Users/Administrator/.dsh/storages/dsh-autorestart/access.json', 'utf8'));
 

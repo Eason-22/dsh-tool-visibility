@@ -39,7 +39,7 @@ import path from 'node:path';
 
 import { computeDenyList } from '../lib/index.js';
 import { normalizeConfig, normalizeLearned, isProtectedToolName } from '../lib/policy.js';
-import { ownerCacheCount, setRuntimeOwnership, NONE_SELECTED, HOST_BUILTIN_TOOLS } from '../lib/packages.js';
+import { ownerCacheCount, setRuntimeOwnership, NONE_SELECTED, HOST_BUILTIN_TOOLS, isLockedToolName } from '../lib/packages.js';
 
 /* ── 断言小工具：失败时必须点名是哪一条没过 ─────────────────────────── */
 
@@ -97,7 +97,7 @@ const FAKE_TOOLS = [
   //    ★ status 工具已整条删掉（task-113）⇒ 这里只剩 list / invoke 两个。
   //      「元工具永不被收」这条断言**没有**被删掉 —— 由下面 OWN_META_TOOLS
   //      里**还存在的**那两个继续守（见 P3 / P7 两条）。
-  'dynamic_tools_list', 'dynamic_tools_invoke',
+  'tool_visibility_list', 'tool_visibility_invoke',
   // ⑥ 该被收的低频工具（**控制组**：deny 名单里必须真的有它们）
   'zz_fake_cold_a', 'zz_fake_cold_b',
 ];
@@ -111,7 +111,7 @@ const PROTECTED_BY_POLICY = FAKE_TOOLS.filter((name) => isProtectedToolName(name
  *   （task-113），这边同步删掉 ⇒ 这条「元工具永不被收」的断言守的是
  *   **还存在的**那两个（list / invoke），不是「没人守了」。
  */
-const OWN_META_TOOLS = ['dynamic_tools_list', 'dynamic_tools_invoke'];
+const OWN_META_TOOLS = ['tool_visibility_list', 'tool_visibility_invoke'];
 
 /** 「永不该被收」的全集 = 保护集合 ∪ 我们的元工具。 */
 const NEVER_HIDDEN = [...new Set([...PROTECTED_BY_POLICY, ...OWN_META_TOOLS])];
@@ -129,7 +129,7 @@ const KEY_PROTECTED = [
  *
  *   它们改前靠 lib/packages.js 的 HOST_BUILTIN_TOOLS[...].alwaysResident 受保护；
  *   那个字段同时把设置页里的它们**锁死**（取消不了）⇒ task-36 把它删了
- *   （用户原话：只有本插件自己的 dynamic_tools_* 才锁死，其它工具一律用户可取消）。
+ *   （用户原话：只有本插件自己的 tool_visibility_* 才锁死，其它工具一律用户可取消）。
  *   ⇒ 现在它们是「**默认勾选、用户可取消**」⇒ 保护集合里**不该**有它们。
  *   ★ 锁死范围本身的钉子在 scripts/verify-lock-scope.mjs。
  */
@@ -246,13 +246,13 @@ const FIXED_OWNERSHIP = {
 // ★ 装夹具（**这一行是本自检唯一的归属来源**）：固定归属装进模块级槽位。
 setRuntimeOwnership(FIXED_OWNERSHIP);
 
-/** 假代理：子代理（委派深度 1）—— 「主代理偏只读」那条语义对它不生效。 */
+/** 假代理：子代理（委派深度 1）—— 「主代理只读」那条语义对它不生效。 */
 const FAKE_SUBAGENT = {
   id: 'fake-subagent',
   session: { header: { delegationDepth: 1, origin: 'subagent' } },
 };
 
-/** 假代理：主代理（委派深度 0）—— 「主代理偏只读」对它生效（另一种语义，见断言 P8）。 */
+/** 假代理：主代理（委派深度 0）—— 「主代理只读」对它生效（另一种语义，见断言 P8）。 */
 const FAKE_MAINAGENT = {
   id: 'fake-mainagent',
   session: { header: { delegationDepth: 0 } },
@@ -313,7 +313,7 @@ check(
   lostProtection.length ? `已经不受保护了：${lostProtection.join('、')}` : '',
 );
 
-// P5b · ★ 官方协作工具那 9 个**不再**受保护（task-36：锁死只留给 dynamic_tools_*）。
+// P5b · ★ 官方协作工具那 9 个**不再**受保护（task-36：锁死只留给 tool_visibility_*）。
 const wronglyProtectedTeam = NOT_PROTECTED_ANYMORE.filter((name) => isProtectedToolName(name));
 check(
   `官方协作工具那 ${NOT_PROTECTED_ANYMORE.length} 个不再受保护（用户可取消）`,
@@ -333,12 +333,12 @@ check(
 // P7 · 我们的元工具不许被收（收了就再也找不回被收的工具 ⇒ 插件把自己锁死）。
 const metaDenied = OWN_META_TOOLS.filter((name) => deny.includes(name));
 check(
-  '我们自己的元工具（dynamic_tools_*）不在 deny 名单里',
+  '我们自己的元工具（tool_visibility_*）不在 deny 名单里',
   metaDenied.length === 0,
   metaDenied.length ? `被收了：${metaDenied.join('、')}` : '',
 );
 
-// P8 · 「主代理偏只读」是**另一种**语义：主代理作用域下 edit/write 是被**专门**收起的
+// P8 · 「主代理只读」是**另一种**语义：主代理作用域下 edit/write 是被**专门**收起的
 //   （用户要的就是主代理少动手），但**其它**保护工具一个都不许被误伤。
 const mainComputed = computeDenyList(runtime, scopeCtx, FAKE_MAINAGENT);
 const mainDeny = Array.isArray(mainComputed.deny) ? mainComputed.deny : [];
@@ -351,7 +351,7 @@ check(
   mainLeaked.length ? `被误伤了：${mainLeaked.join('、')}` : '',
 );
 check(
-  '主代理偏只读是另一种语义：edit/write 在主代理作用域下被专门收起（不是保护名单失效）',
+  '主代理只读开关是另一种语义：edit/write 在主代理作用域下被专门收起（不是保护名单失效）',
   mainDeny.includes('edit') && mainDeny.includes('write'),
   `主代理 deny=${JSON.stringify(mainDeny)}`,
 );
@@ -369,13 +369,40 @@ const STRUCTURAL_RESIDENT = new Set([
   ...OWN_META_TOOLS,
   ...Object.keys(HOST_BUILTIN_TOOLS).filter((name) => HOST_BUILTIN_TOOLS[name].alwaysResident),
 ]);
-const uncheckedProtected = PROTECTED_BY_POLICY.filter((name) => !STRUCTURAL_RESIDENT.has(name));
+// ★★★ 2026-12-06（task-56，用户拍板回退）：「收不掉」的**只有锁名单** ★★★
+//   2026-12-05（task-52）曾有一份「5 个受保护工具永不收起」的机制（已删）：
+//   edit / write / todo_write / ask_user_question / skill 压过了用户的勾选名单。
+//   现在：edit / write / todo_write / skill 与普通工具一样 —— **不勾就照常被收**；
+//   锁住的那几个（tool_visibility_* + ask_user_question）**永远不被收**。
+//   ★ 判定与 lib/index.js 的 isNeverHidden **同源**（都用 lib/packages.js 的 isLockedToolName）。
+const LOCKED = new Set(FAKE_TOOLS.filter((name) => isLockedToolName(name)));
+const uncheckedProtected = PROTECTED_BY_POLICY
+  .filter((name) => !STRUCTURAL_RESIDENT.has(name))
+  .filter((name) => !LOCKED.has(name));
 const noneChecked = makeRuntime({
   config: { residentPackages: [NONE_SELECTED], residentTools: [NONE_SELECTED] },
 });
 const noneComputed = computeDenyList(noneChecked.runtime, scopeCtx, FAKE_SUBAGENT);
 const noneDeny = Array.isArray(noneComputed.deny) ? noneComputed.deny : [];
 const notDeniedWhenUnchecked = uncheckedProtected.filter((name) => !noneDeny.includes(name));
+// ★ 锁住的那几个：**永远**不被收（回归：这次回退没把锁碰掉）
+const lockedLeaked = [...LOCKED].filter((name) => noneDeny.includes(name));
+check(
+  `锁住的那几个（${[...LOCKED].join('、')}）即使「一个都不勾」也**不被收**`,
+  lockedLeaked.length === 0,
+  `${LOCKED.size} 个都不在 deny 名单里`,
+  `被收的有 ${lockedLeaked.length} 个：${lockedLeaked.join('、') || '无'}`,
+);
+// ★★★ 回退的核心断言：受保护但**不锁**的那 4 个现在**能被收起** ★★★
+//   （2026-12-05 task-52 加的「5 个永不收起」已随 2026-12-06 task-56 回退删掉。）
+const REVERTIBLE = ['edit', 'write', 'todo_write', 'skill'];
+const stillKept = REVERTIBLE.filter((name) => !noneDeny.includes(name));
+check(
+  `受保护但不锁的那 4 个（${REVERTIBLE.join('、')}）「一个都不勾」时**被收**（2026-12-06 task-56 回退）`,
+  stillKept.length === 0,
+  '4 个都在 deny 名单里',
+  `没被收的有 ${stillKept.length} 个：${stillKept.join('、') || '无'} ｜ deny=${JSON.stringify(noneDeny)}`,
+);
 check(
   `保护名单里没被勾选的工具全部被收（${uncheckedProtected.length} 个：${uncheckedProtected.join('、')}）`,
   uncheckedProtected.length > 0 && notDeniedWhenUnchecked.length === 0,

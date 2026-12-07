@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-const SRC = 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-dynamic-tools/lib/client.js';
+const SRC = 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-tool-visibility/lib/client.js';
 const code = fs.readFileSync(SRC, 'utf8');
 
 let captured = null;

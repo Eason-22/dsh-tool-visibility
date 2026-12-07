@@ -3,7 +3,7 @@
  * scripts/verify-catalog-scope.mjs —— 清单只列「本会话工具池」里的工具（task-30）。
  *
  * 这条自检证明什么（真事故，一条不多一条不少）：
- *   ① dynamic_tools_list 的清单**不许出现本会话根本不存在**的工具。
+ *   ① tool_visibility_list 的清单**不许出现本会话根本不存在**的工具。
  *      真事故：清单里冒出 exit_plan_mode —— 它是**条件式注册**的
  *      （宿主 executable() 对带 when 条件的工具一律返回空；这一步它根本不在
  *      本会话的可用集合里）。模型拿清单里的名字去调只会得到 unknown tool
@@ -11,7 +11,7 @@
  *   ② 读不到本会话工具池时（view() 读不到）**兜底**：清单不许整个清空
  *      —— 空清单比「多几项可能调不通的名字」更糟。
  *   ③ 反过来：「本会话真被收走的」工具**必须还在**清单里
- *      （它们能经 dynamic_tools_invoke 调 —— 这是这个插件存在的意义）。
+ *      （它们能经 tool_visibility_invoke 调 —— 这是这个插件存在的意义）。
  *
  * ★ 假数据照着**真机**的形状抄（宿主 tools.view 的真实返回）：
  *   { visible: Map, registrations: Map, knownNames: Set, restrictableNames: Set }
@@ -31,7 +31,7 @@ import { fallbackCatalog } from '../lib/index.js';
 const VISIBLE_TOOL = 'ops_bash';
 /** 条件式注册的工具（只在计划模式才有）—— 这一步不在本会话的可用集合里。 */
 const OUT_OF_POOL_TOOL = 'exit_plan_mode';
-/** 本会话真被收走的工具（能被 dynamic_tools_invoke 调）。 */
+/** 本会话真被收走的工具（能被 tool_visibility_invoke 调）。 */
 const HIDDEN_TOOL = 'zz_hidden_tool';
 
 const SCHEMAS = [

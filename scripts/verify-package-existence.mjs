@@ -32,7 +32,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const USAGE_PATH = path.join(HERE, 'usage-raw.json');
 const OWNERSHIP_PATH = path.join(
   process.env.DSH_HOME?.trim() || path.join(os.homedir(), '.dsh'),
-  'storages', 'dsh-dynamic-tools', 'tool-ownership.json',
+  'storages', 'dsh-tool-visibility', 'tool-ownership.json',
 );
 
 /* ---------- 断言小工具 ---------- */
@@ -86,7 +86,7 @@ if (!fs.existsSync(USAGE_PATH)) {
   //   而宿主的插件清单里没有它）。
   const inventory = [
     'dsh-mnemon', 'dsh-intake-gate', 'dsh-secret-vault', 'dsh-goal-contract',
-    'dsh-native-team-shell', 'dsh-codekg', 'dsh-dynamic-tools', 'dsh-agent-teams',
+    'dsh-native-team-shell', 'dsh-codekg', 'dsh-tool-visibility', 'dsh-agent-teams',
     'dsh-plugin-feishu-im', 'dshmarket', 'dsh-autorestart', 'dsh-before-code',
   ];
 

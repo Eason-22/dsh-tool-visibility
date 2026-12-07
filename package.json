@@ -1,9 +1,22 @@
 {
-  "name": "dsh-dynamic-tools",
+  "name": "dsh-tool-visibility",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
-  "description": "动态工具：按你在设置页勾选的名单把工具收窄，需要时用 dynamic_tools_invoke 直接代理调用，省 token。调用次数统计只用于显示，不参与判定。",
+  "description": "DSH plugin that narrows the tool list your model sees down to the tools you tick in the settings page, cutting per-turn token cost while every hidden tool stays callable through the tool_visibility_invoke proxy.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Eason-22/dsh-tool-visibility.git"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "dsh",
+    "cordis-plugin",
+    "tools",
+    "token",
+    "visibility"
+  ],
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
@@ -13,8 +26,15 @@
   "files": [
     "lib",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md",
+    "docs"
   ],
+  "scripts": {
+    "test": "node scripts/run-all-checks.mjs",
+    "build": "node scripts/build-settings-client.mjs",
+    "build:check": "node scripts/build-settings-client.mjs --check"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

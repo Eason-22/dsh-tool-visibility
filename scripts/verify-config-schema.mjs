@@ -171,12 +171,14 @@ const typeMismatch = Object.entries(EXPECTED_TYPES)
 check('每个字段的类型与声明时一致（加/减 volatile 不许改类型）',
   typeMismatch.length === 0, typeMismatch.join(' | '));
 
-// 默认值：能跟 lib/policy.js 的 DEFAULTS 对齐的就跟它对齐（那是唯一真相），
-// 剩下的那个（mainAgentHidden）在 lib/index.js 里自己定义，钉死字面值。
-const EXPECTED_DEFAULTS = {
-  ...Object.fromEntries(Object.entries(DEFAULTS).filter(([key]) => key in EXPECTED_TYPES && key !== 'mainAgentHidden')),
-  mainAgentHidden: ['edit', 'write'],
-};
+// 默认值：**全部**跟 lib/policy.js 的 DEFAULTS 对齐（那是唯一真相）。
+// ★ 2026-12-05（task-54）：mainAgentHidden 不再单独钉字面值 ——
+//   policy.js 的 DEFAULTS 与 lib/index.js 的 schema 现在**都是空数组**
+//   （「空 = 用内置默认名单 edit、write」这条口径写在 EMPTY_MEANS_DEFAULT 里，
+//   由 lib/policy.js 的 normalizeConfig 落地；schema 的默认值只是「没配」时的字面形状）。
+const EXPECTED_DEFAULTS = Object.fromEntries(
+  Object.entries(DEFAULTS).filter(([key]) => key in EXPECTED_TYPES),
+);
 const defaultMismatch = Object.entries(EXPECTED_DEFAULTS)
   .filter(([key, expected]) => {
     const actual = Config?.dict?.[key]?.meta?.default;

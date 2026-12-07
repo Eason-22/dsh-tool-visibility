@@ -27,7 +27,7 @@ const selection = { packages: ['dsh-codekg'], tools: ['ops_bash'] };
 // ── 场景 1：宿主表单未找到 ────────────────────────────────────────────────────
 const ctxFormMissing = {
   configForms: { get: () => undefined },
-  fiber: { entry: 'dsh-dynamic-tools' },
+  fiber: { entry: 'dsh-tool-visibility' },
   get: () => undefined,
 };
 
@@ -45,7 +45,7 @@ const ctxFormRejected = {
 // ── 场景 3：宿主编辑器抛错 ────────────────────────────────────────────────────
 const ctxEditorThrows = {
   configForms: { get: () => undefined },
-  fiber: { entry: 'dsh-dynamic-tools' },
+  fiber: { entry: 'dsh-tool-visibility' },
   get: (key) => (key === 'configEditor'
     ? { edit: async () => { throw new Error('宿主拒绝写入：配置项被锁'); } }
     : undefined),
@@ -82,7 +82,7 @@ check('场景 3 点名「编辑器」并带出原始错误',
 // 成功路径不许被诊断逻辑误伤：宿主表单接受 ⇒ 直接成功。
 const ctxFormOk = {
   configForms: { get: () => ({ set: async () => true }) },
-  fiber: { entry: 'dsh-dynamic-tools' },
+  fiber: { entry: 'dsh-tool-visibility' },
   get: () => undefined,
 };
 const okResult = await saveResidentConfig(ctxFormOk, selection);

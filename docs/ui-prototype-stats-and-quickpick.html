@@ -3,7 +3,7 @@
 <head>
 <meta charset='utf-8'>
 <meta name='viewport' content='width=device-width, initial-scale=1'>
-<title>动态工具设置页 · 三个切换方案原型</title>
+<title>工具可见性设置页 · 三个切换方案原型</title>
 <style>
 :root {
   --bg: oklch(0.975 0.006 265);
@@ -209,7 +209,7 @@ section { scroll-margin-top: 4rem; }
 <div class='wrap'>
 
 <header class='intro card'>
-  <h1>动态工具设置页 · 三个「切换」方案原型</h1>
+  <h1>工具可见性设置页 · 三个「切换」方案原型</h1>
   <p><b>这是原型，不是真页面。</b>数字、勾选、保存都不会真的改到你的 DSH 配置 —— 它只是一张能点的草图，用来先定「长什么样」，再去做真代码。</p>
   <p><b>这一版按你的三条要求重画了：</b>① <b>绝不左右并排</b>（并排那版作废），整页按设置面板真实宽度画 —— <b>600 像素宽</b>，不是大屏；② <b>按前缀分组保留</b>，不分组没法看出漏了哪些；③ <b>勾选列表每一行都带调用次数</b>（这行的工具被用过几次），勾的时候能直接判断留不留。</p>
   <p><b>三个方案都满足同一套控件</b>：统计范围下拉 + 「统计」按钮 + 四个数字、110 行排名表、前 N 名下拉（10/20/30/40/50）、搜索框、已选 N 项、全选 / 清空、保存按钮、不会自动保存的提示。三个方案各点各的、互不干扰。</p>
@@ -305,8 +305,8 @@ section { scroll-margin-top: 4rem; }
   var RAW = [
     'goal_route|261','team_task_get|247','team_task_create|222','send_message|213','goal_complete|208',
     'intake_confirm|195','goal_status|189','ops_bash|178','codekg_impact|156','read|142',
-    'edit|131','write|120','grep|98','glob|87','web_search|76','skill|65','dynamic_tools_list|54',
-    'dynamic_tools_invoke|48','subagent|41','team_task_update|37','ask_user_question|29','present|22',
+    'edit|131','write|120','grep|98','glob|87','web_search|76','skill|65','tool_visibility_list|54',
+    'tool_visibility_invoke|48','subagent|41','team_task_update|37','ask_user_question|29','present|22',
     'todo_write|18','workflow|15','exit_plan_mode|11','create_worktree|8','plugin_manager|6','read_image|4',
     'user_terminal_read|3','session_search|2','goal_item|2','goal_contract|2','goal_query|2','goal_todo|2',
     'goal_lifecycle|2','goal_ask|2','goal_claim|2','goal_update|2','goal_declare|2','team_task_list|2',
@@ -336,7 +336,7 @@ section { scroll-margin-top: 4rem; }
 
   var GROUP_LABEL = {
     goal: '目标与进度', team: '团队协作', intake: '需求确认', ops: '文件与命令',
-    codekg: '代码图谱', dynamic: '动态工具', mnemon: '记忆与文档', cua: '桌面操作',
+    codekg: '代码图谱', dynamic: '工具可见性', mnemon: '记忆与文档', cua: '桌面操作',
     terminal: '终端', job: '后台作业', session: '历史会话', vault: '密钥保管',
     feishu: '飞书', schedule: '定时任务', debug: '排障', web: '网页检索'
   };

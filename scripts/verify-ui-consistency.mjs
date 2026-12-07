@@ -3,7 +3,8 @@
  * scripts/verify-ui-consistency.mjs —— **显示层**守卫自检（task-41）。
  *
  * 这条自检证明什么：
- *   现有 37 条自检**全在数据层**（算得对不对），**没有一条在显示层**（画出来没有）⇒
+ *   **写本条时**（2026-12-05，task-41）：当时的自检**全在数据层**（算得对不对），
+ *   **没有一条在显示层**（画出来没有）⇒
  *   「数据层算对了、显示层没画出来」这一类回归自检全绿。今天出了 4 个同类的：
  *     ① 统计页只显示 7 行（容器高度写死 260 像素）
  *     ② 统计条读老数据结构、列表读新分组数据 ⇒ 全选了却显示「隐藏 213 个」
@@ -20,7 +21,7 @@
  *   ⇒ 所以本自检**绝不**断言「统计表必须等于实时数据」（统计表就该是快照），
  *     也**绝不**断言「勾选列表必须等于快照」（列表就该是实时的）。
  *
- * 四组断言（详见下面 ①②③④ 四段）：
+ * 六组断言（详见下面 ①②③④⑤⑥ 六段）：
  *   ① 统计条与列表口径一致：全选时隐藏=0、覆盖=100%；全不勾时常驻=0、覆盖=0；
  *     「已选 N 项」必须等于列表里实际勾上的项数；常驻+隐藏必须等于实时列表的工具总数。
  *   ② 算出来的必须画出来：每个分组（含独立工具组）的组头都要在渲染结果里找得到；
@@ -29,6 +30,12 @@
  *     快照里有、实时列表里已没有的工具（插件被关掉）不计入「隐藏」。
  *   ④ 口径必须写给人看：渲染结果里必须能找到「哪次统计 / 什么时间窗 / 快照时间」
  *     「不点统计它不会自己更新」「关掉插件后工具会从列表消失」。
+ *   ⑤ 点一下必须真的取消（2026-12-05 task-44 加的）：「全部勾选」状态下取消一个工具，
+ *     框必须真的变成未勾选、它必须真的不再常驻 —— 通配态不许把它加回来；
+ *     取消有前缀组里的一个时，同组其余工具仍常驻（不许整组被取消）。
+ *   ⑥ 老配置（residentPackages 装的是**包名**）下取消一个工具，宿主侧也必须真的不常驻
+ *     （2026-12-05 task-46 加的）：写回的配置里那个老包名必须被摘掉，
+ *     同包其余工具逐个点名保留 —— 不许只改页面不改宿主。
  *
  * ★ 被测的是**页面实际走的那条口径**（不是已经没人用的老口径）：
  *   页面 buildViewModel 调的是 summarize(rows, sel, { source: 'groups' }) ⇒ 走 summarizeGroups（新口径）。
@@ -57,9 +64,14 @@ import {
   buildRows,
   buildViewModel,
   computeStats,
+  materializeSelection,
   renderToHtml,
+  selectionFromConfig,
+  selectionToConfig,
+  toggleSelection,
+  toolIsResident,
 } from '../lib/settings-page.js';
-import { setRuntimeOwnership } from '../lib/packages.js';
+import { isResident, setRuntimeOwnership } from '../lib/packages.js';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const SCRIPT_NAME = path.basename(SCRIPT_PATH);
@@ -73,6 +85,12 @@ const SCRIPT_NAME = path.basename(SCRIPT_PATH);
  *   注释里写着某个关键词，自检里那句「渲染结果里必须能找到它」的断言就会误判成「还在」⇒ 假绿。
  *   所以这里一律用「/* 变异：这一行已删 *\/」这种不含任何标识符的写法。
  *
+ * ★★ expect 必须是**失败行独有的整句**（2026-12-05 task-48 修的就是这个病）：
+ *   失败行原文 = `标签 —— 期望 E，实际 A`；`[过]` 那行**只有标签**。
+ *   ⇒ 只写标签的话，expect 恒出现在输出里 ⇒ out.includes(expect) 恒真 ⇒ 那处变异白测。
+ *   所以下面每条 expect 都写成 `标签 —— 期望 E，实际`（含「—— 期望」这一截 ⇒ 只有失败行有）。
+ *   同一条 expect 里还写清**它钉的是哪一条断言** —— 变异与断言不对应 = 白测（task-45 踩过）。
+ *
  * ★ 只挑**注释掉之后代码仍然合法**的那一行（数组元素 / 对象字段 / if 语句 / 独立语句）：
  *   注释掉一个 const 声明会让后面引用它的地方直接 ReferenceError —— 那是崩，不是「变红」，
  *   证明不了断言本身有没有效。
@@ -82,25 +100,33 @@ const MUTATIONS = [
     name: 'M1 统计条算「隐藏工具数」的那一行（summarizeGroups）',
     needle: '    hiddenTools: totalTools - residentTools,',
     comment: '    /* 变异：这一行已删 */',
-    expect: '全选时隐藏的工具数必须归零',
+    // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
+    //   needle 改的是「隐藏数」那一行 ⇒ 这条钉的是 ①.1（全选时隐藏的工具数必须归零）。
+    expect: '①.1 全选时隐藏的工具数必须归零（用户亲眼见过「全选了却显示隐藏 N 个」） —— 期望 0，实际',
   },
   {
     name: 'M2 统计条算「常驻调用次数」的那一行（summarizeGroups）',
     needle: '      residentCalls += calls;',
     comment: '      /* 变异：这一行已删 */',
-    expect: '全选时覆盖率必须是 100.0%',
+    // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
+    //   needle 改的是「常驻调用次数」那一行 ⇒ 这条钉的是 ①.2（全选时覆盖率必须是 100.0%）。
+    expect: '①.2 全选时覆盖率必须是 100.0% —— 期望 100.0%，实际',
   },
   {
     name: 'M3 统计条算「已选 N 项」的那一行（summarizeGroups）',
     needle: '    else selectedCount += groupResident;',
     comment: '    /* 变异：这一行已删 */',
-    expect: '只勾 alpha_ 组里的一个工具时',
+    // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
+    //   needle 改的是「已选 N 项」的**半选分支** ⇒ 这条钉的是 ①.9（只勾一个工具时 = 1）。
+    expect: '①.9 统计条上的「已选 N 项」必须等于列表里实际勾上的项数（只勾 alpha_ 组里的一个工具时 = 1） —— 期望 列表里实际勾上 1 项，实际',
   },
   {
     name: 'M4 判定「这个工具是不是常驻」的那一行（summarizeGroups）',
     needle: '      if (!toolIsResident(name, selection, rows)) continue;',
     comment: '      /* 变异：这一行已删 */',
-    expect: '全部不勾时常驻工具数必须是 0',
+    // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
+    //   needle 改的是「这个工具是不是常驻」那一行 ⇒ 这条钉的是 ①.3（全不勾时常驻数必须是 0）。
+    expect: '①.3 全部不勾时常驻工具数必须是 0 —— 期望 0，实际',
   },
   {
     name: 'M5 组头画前缀/组名的那一段（buildViewModel 的 groupRow）',
@@ -108,32 +134,44 @@ const MUTATIONS = [
       + "      group.solo ? copy.soloGroupLabel\n"
       + "        : (group.prefix === '' ? copy.noPrefixGroupLabel : group.prefix)));",
     comment: '    /* 变异：这一行已删 */',
-    expect: '每一个分组都必须在渲染结果里找到组头',
+    // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
+    //   needle 改的是「组头画前缀/组名」那一段 ⇒ 这条钉的是 ②.1（组头必须画出来）。
+    //   括号里是**第一个**组（空前缀组「独立工具」）—— 组按前缀排序，它排在最前 ⇒ 它先红。
+    expect: '②.1 每一个分组都必须在渲染结果里找到组头（独立工具） —— 期望 组头「独立工具」，实际',
   },
   {
     name: 'M6 工具行画「调用次数」的那一段（buildViewModel 的 groupToolRow）',
     needle: "          el('span', { className: 'row-calls' },\n"
       + "            `${(Number(meta?.calls) || 0).toLocaleString('zh-CN')} ${copy.timesUnit}`),",
     comment: '          /* 变异：这一行已删 */',
-    expect: '每一行工具都必须在渲染结果里带上调用次数',
+    // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
+    //   needle 改的是「工具行画调用次数」那一段 ⇒ 这条钉的是 ②.4（每行都要带调用次数）。
+    expect: '②.4 每一行工具都必须在渲染结果里带上调用次数 —— 期望 8 行，每行都有调用次数，实际',
   },
   {
     name: 'M7 统计表里画工具名的那一格（buildStatsPanel）',
     needle: "            el('td', { className: 'pkg-name' }, row.name),",
     comment: '            /* 变异：这一行已删 */',
-    expect: '统计表必须来自统计快照',
+    // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
+    //   needle 改的是「统计表里画工具名」那一格 ⇒ 这条钉的是 ③.1（统计表必须来自统计快照）。
+    expect: '③.1 统计表必须来自统计快照（点「统计」那一刻的账，一行不多一行不少） —— 期望 5 行：ghost_tool、beta_one、beta_two、alpha_one、alpha_two，实际',
   },
   {
     name: 'M8 统计条读快照调用次数的那一行（summarizeGroups）',
     needle: "    for (const item of statsResult.top) fromStats.set(String(item?.name || ''), Number(item?.calls) || 0);",
     comment: '      /* 变异：这一行已删 */',
-    expect: '统计条的调用次数必须来自最近一次统计的快照',
+    // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
+    //   needle 改的是「统计条读快照调用次数」那一行 ⇒ 这条钉的是 ①.8（调用次数必须来自统计快照）。
+    expect: '①.8 统计条的调用次数必须来自最近一次统计的快照（不是采集快照） —— 期望 8.5%（快照口径），实际',
   },
   {
     name: 'M9 写「关掉插件后工具会从列表消失」的那一段（buildViewModel）',
     needle: "    el('p', { className: 'summary-note summary-note-live' }, copy.summaryLiveNote),",
     comment: '    /* 变异：这一行已删 */',
-    expect: '关掉插件后工具会从列表消失',
+    // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
+    //   needle 改的是「关掉插件后工具会从列表消失」那一行（summaryLiveNote）
+    //   ⇒ 这条钉的是 ④.4（页面必须写清这句话）；这句话**只**在这一行里 ⇒ 删了它 ④.4 先红。
+    expect: '④.4 页面必须写清「关掉插件后工具会从列表消失」 —— 期望 有一句说明「关掉插件后，它的工具会从列表里消失」，实际',
   },
   {
     name: 'M10 写「调用数来自哪次统计」的那一段（buildViewModel）',
@@ -143,7 +181,10 @@ const MUTATIONS = [
       + "        .replace('{at}', String(statsResult.generatedAt || '未知'))\n"
       + "      : copy.summarySourceNoteNoRun.replace('{at}', String(snapshotAt || '未知'))),",
     comment: '    /* 变异：这一行已删 */',
-    expect: '页面必须写清勾选状态是实时的',
+    // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
+    //   needle 改的是「哪次统计 / 什么时间窗」那一段（summarySourceNote）
+    //   ⇒ 「勾选状态是实时的」这句话**只**在这一段里 ⇒ 删了它 ④.5 先红。
+    expect: '④.5 页面必须写清勾选状态是实时的 —— 期望 有一句说明「勾选状态是实时的」，实际',
   },
   {
     name: 'M11 写「哪次统计 / 什么时间窗 / 不点不会自己更新」的那一段（buildStatsPanel）',
@@ -153,47 +194,120 @@ const MUTATIONS = [
       + "        .replace('{at}', String(result.generatedAt || '未知'))\n"
       + "      : copy.statsNoRunNote.replace('{at}', String(state?.snapshotGeneratedAt || '未知'))),",
     comment: '    /* 变异：这一行已删 */',
-    expect: '不点统计它不会自己更新',
+    // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
+    //   needle 改的是统计面板的「口径说明」那一段（statsSnapshotNote）
+    //   ⇒ 「统计范围 N 天」这句话**只**在这一段里 ⇒ 删了它 ④.1 先红。
+    expect: '④.1 页面必须写清统计范围（哪次统计 / 什么时间窗） —— 期望 「统计范围 5 天」，实际',
+  },
+  {
+    name: 'M12 取消「点名式组」里的工具时关掉「全部勾选」通配的那一行（toggleSelection 的 group-tool 分支）',
+    needle: '        if (pointNamedGroup) next.allPackages = false;',
+    comment: '        /* 变异：这一行已删 */',
+    // ★ expect 用**失败行独有的整句**（带「期望…实际…」）——
+    //   只写标签的话，标签在 [过] 那行里也出现 ⇒ 就算没变红也会被当成抓住了（假绿）。
+    expect: '⑤.1 全选态取消一个无前缀的工具 ⇒ 它的勾选框必须真的变成未勾选（真机：点了没反应，框还是勾着的）'
+      + ' —— 期望 未勾选，实际 还是勾着的',
+  },
+  {
+    name: 'M13 取消整组时关掉「全部勾选」通配的那一行（toggleSelection 的 group 分支）',
+    needle: '      //   ⇒ 取消整组必须把这个通配关掉，否则整组一个都没取消掉（真机表现：点了没反应）。\n'
+      + '      next.allPackages = false;',
+    comment: '      /* 变异：这一行已删 */',
+    expect: '⑤.8 全选态取消整个独立工具组 ⇒ 组里的工具不许再常驻（组勾选框点了没反应就是这里）'
+      + ' —— 期望 不常驻，实际 还是常驻',
+  },
+  {
+    name: 'M14 摘掉「老配置里那个包名」的那一行（detachPackageNames 机制层）',
+    needle: '    next.packages.delete(entry);',
+    comment: '    /* 变异：这一行已删 */',
+    // ★ expect 用**失败行独有的整句**（带「期望…实际…」）——
+    //   只写标签的话，标签在 [过] 那行里也出现 ⇒ 就算没变红也会被当成抓住了（假绿）。
+    expect: '⑥.2 老包名配置下取消一个无前缀的工具 ⇒ 宿主侧读回配置后它不许再常驻（老用户点了取消必须真生效）'
+      + ' —— 期望 不常驻，实际 还是常驻',
   },
 ];
 
 /**
  * 变异自测：把实现**复制**一份到临时目录 → 在副本里注释掉一行 → 跑副本里的自检 →
- * 断言它当场变红（退出码非 0 且报出预期的那条断言）。
+ * 断言它当场变红（退出码非 0 且**第一条红**就是预期的那条断言）。
  *
  * ★ 为什么在**副本**上做（而不是改仓库里的实现）：
  *   仓库里的 lib/settings-page.js 是别人已验收的未提交改动，一个字节都不能动。
  *   在副本上做，跑完删掉临时目录，仓库文件从头到尾没被碰过。
+ *
+ * ★★★ 三条「不许假绿」的硬规矩（2026-12-05 task-48；同一个病 task-45 已在
+ *   scripts/verify-settings-groups.mjs 里治好，这里照抄那一份已验证的实现）：
+ *   ① **零变异对照**：什么都不改先跑一次副本 ⇒ 必须退出码 0、0 条 [FAIL]。
+ *      没有这一条，副本「红了」证明不了是变异造成的（恒红 ⇒ 恒过 = 假绿）。
+ *   ② **expect 用失败行独有的整句**：失败行原文是 `标签 —— 期望 E，实际 A`，
+ *      `[过]` 那行只有标签 ⇒ 只写标签的话 out.includes(expect) 恒真 ⇒ 又是假绿。
+ *   ③ **只认第一条 [FAIL]**：第一条才是「最先被变异打红的那条断言」。
+ *      expect 出现在后面某一行里也算数的话 ⇒ 变异与断言不对应也能算数（白测）。
  */
 function runMutationSelfTest() {
   const repo = path.resolve(path.dirname(SCRIPT_PATH), '..');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-uic-'));
   let bad = 0;
+  let controlOk = false;
   try {
     fs.cpSync(path.join(repo, 'lib'), path.join(tmp, 'lib'), { recursive: true });
-    fs.mkdirSync(path.join(tmp, 'scripts'), { recursive: true });
-    fs.copyFileSync(SCRIPT_PATH, path.join(tmp, 'scripts', SCRIPT_NAME));
+    // ★ scripts/ 要拷**全量**（不是只拷这一个脚本）：
+    //   副本里只放 1 个脚本 ⇒ 「数文件」那类断言必然红 ⇒ 副本恒红 ⇒
+    //   「抓住变异」这件事跟变异无关（恒红 ⇒ 恒过 = 假绿）。
+    fs.cpSync(path.join(repo, 'scripts'), path.join(tmp, 'scripts'), { recursive: true });
     const target = path.join(tmp, 'lib/settings-page.js');
     const orig = fs.readFileSync(target, 'utf8');
-    console.log('== 变异自测：在临时副本上注释掉被测的那些行，看自检会不会当场变红 ==');
+
+    /** 跑副本里那一份自检（cwd 放在副本里 ⇒ 它数的是副本自带的那份 scripts/）。 */
+    const runCopy = () => spawnSync(
+      process.execPath,
+      [path.join(tmp, 'scripts', SCRIPT_NAME)],
+      { encoding: 'utf8', cwd: tmp, maxBuffer: 32 * 1024 * 1024 },
+    );
+
+    /** 数一条输出里有几行 [FAIL]（不用正则 ⇒ 不用跟引号/转义较劲）。 */
+    const countFailLines = (text) => {
+      const s = String(text);
+      let n = 0;
+      let at = s.indexOf('[FAIL]');
+      while (at >= 0) {
+        n += 1;
+        at = s.indexOf('[FAIL]', at + 1);
+      }
+      return n;
+    };
+
+    console.log('== 变异自测：在临时副本上弄坏被测的那些行，看自检会不会当场变红 ==');
     console.log(`临时目录：${tmp}`);
+
+    // ★ 零变异对照（**先**跑）：什么都不改直接跑副本 ⇒ 必须退出码 0、0 条 [FAIL]。
+    const control = runCopy();
+    const controlOut = `${control.stdout ?? ''}${control.stderr ?? ''}`;
+    const controlFailCount = countFailLines(controlOut);
+    controlOk = control.status === 0 && controlFailCount === 0;
+    console.log(
+      `  [${controlOk ? '过' : '不过'}] 零变异对照：什么都不改直接跑副本 —— 退出码 ${control.status}，[FAIL] ${controlFailCount} 条`,
+    );
+    if (!controlOk) console.log(controlOut);
+
     for (const m of MUTATIONS) {
       const idx = orig.indexOf(m.needle);
       if (idx < 0) {
+        // ★ needle 失效必须**响亮**失败：找不到那一行 ⇒ 整轮判失败，不许假装绿。
         console.log(`  [FAIL] ${m.name} —— 没找到要注释掉的那一行（实现改了？自检该同步改）`);
         bad += 1;
         continue;
       }
       fs.writeFileSync(target, orig.slice(0, idx) + m.comment + orig.slice(idx + m.needle.length));
-      const run = spawnSync(
-        process.execPath,
-        [path.join(tmp, 'scripts', SCRIPT_NAME)],
-        { encoding: 'utf8', cwd: tmp, maxBuffer: 32 * 1024 * 1024 },
-      );
+      const run = runCopy();
       const out = `${run.stdout ?? ''}${run.stderr ?? ''}`;
-      const red = run.status !== 0 && out.includes(m.expect);
+      const failLines = out.split('\n').filter((l) => l.includes('[FAIL]'));
+      // ★ 只认**第一条** [FAIL]（最先被变异打红的那条断言）。
+      const firstFail = failLines[0] ?? '';
+      const red = run.status !== 0 && firstFail.includes(m.expect);
       console.log(`  [${red ? '过' : '不过'}] ${m.name} —— 注释掉那一行后，自检退出码 ${run.status}`);
-      for (const line of out.split('\n').filter((l) => l.includes('[FAIL]'))) {
+      console.log(`      第一条红：${firstFail.trim() || '（一条 [FAIL] 都没有）'}`);
+      for (const line of failLines) {
         console.log(`      ${line.trim()}`);
       }
       if (!red) bad += 1;
@@ -203,11 +317,14 @@ function runMutationSelfTest() {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
   console.log('');
-  if (bad === 0) {
-    console.log(`变异自测：${MUTATIONS.length} 处变异全部被自检抓住（每一处都当场变红）。`);
+  if (bad === 0 && controlOk) {
+    console.log(`变异自测：零变异对照通过，${MUTATIONS.length} 处变异全部被自检抓住（每一处都当场变红）。`);
     process.exit(0);
   }
-  console.log(`变异自测：${bad}/${MUTATIONS.length} 处变异没被抓住 —— 断言漏了或太弱。`);
+  console.log(
+    `变异自测：${bad}/${MUTATIONS.length} 处变异没被抓住，零变异对照${controlOk ? '通过' : '没通过'}`
+    + ' —— 断言漏了/太弱，或副本本身就是红的。',
+  );
   process.exit(1);
 }
 
@@ -759,6 +876,240 @@ function runAssertions() {
     summaryBarNumbers(htmlNoRun).hiddenTools === '0',
     '0',
     summaryBarNumbers(htmlNoRun).hiddenTools,
+  );
+
+  /* ═══════════════ ⑤ 点一下必须真的取消（通配态不许把它加回来） ═══════════════ */
+
+  console.log('');
+  console.log('⑤ 点一下必须真的取消（「全部勾选」状态下取消一个工具，框必须真的变成未勾选）');
+
+  // ★ 数据集 A 里四种组各一组：
+  //   alpha_（3 个工具）· beta_（2 个工具）· 空前缀组（noPrefixOne/noPrefixTwo）· 独立工具组（gamma_one）
+  //   「点名式组」= 独立工具组 + 空前缀组 —— 全选时它们是**逐个点名**加回来的（不靠前缀）。
+  //   ⇒ 取消它们里面的某一个时，必须把「全部勾选」这个通配关掉，否则它立刻被加回来
+  //     （真机表现：点了没反应，框还是勾着的 —— task-44 修的就是这个）。
+  const NO_PREFIX_TOOL = 'noPrefixOne';
+  const NO_PREFIX_SIBLING = 'noPrefixTwo';
+  const SOLO_TOOL = 'gamma_one';
+  const PREFIX_TOOL = 'alpha_one';
+  const PREFIX_SIBLINGS = ['alpha_two', 'alpha_three'];
+  const soloGroupA = groupsA.find((g) => g.solo);
+
+  // ── 全选态 + 取消一个**无前缀**的工具 ──
+  const afterNoPrefixOff = toggleSelection(SEL_ALL, { kind: 'group-tool', id: NO_PREFIX_TOOL }, false, rowsA);
+  const matNoPrefixOff = materializeSelection(rowsA, afterNoPrefixOff);
+  const htmlNoPrefixOff = renderPage(rowsA, afterNoPrefixOff, statsA);
+  const tagNoPrefixOff = inputTag(htmlNoPrefixOff, 'group-tool', NO_PREFIX_TOOL);
+
+  check(
+    '⑤.1 全选态取消一个无前缀的工具 ⇒ 它的勾选框必须真的变成未勾选（真机：点了没反应，框还是勾着的）',
+    !!tagNoPrefixOff && !isChecked(tagNoPrefixOff),
+    '未勾选',
+    tagNoPrefixOff ? (isChecked(tagNoPrefixOff) ? '还是勾着的' : '未勾选') : '这一行压根没渲染',
+  );
+  check(
+    '⑤.2 全选态取消一个无前缀的工具 ⇒ 它不许再被「全部勾选」的通配加回来（不许再常驻）',
+    !toolIsResident(NO_PREFIX_TOOL, matNoPrefixOff, rowsA),
+    '不常驻',
+    toolIsResident(NO_PREFIX_TOOL, matNoPrefixOff, rowsA) ? '还是常驻' : '不常驻',
+  );
+  check(
+    '⑤.3 全选态取消一个无前缀的工具 ⇒ 同一组里其余工具仍常驻（不许连坐）',
+    toolIsResident(NO_PREFIX_SIBLING, matNoPrefixOff, rowsA),
+    '仍常驻',
+    toolIsResident(NO_PREFIX_SIBLING, matNoPrefixOff, rowsA) ? '仍常驻' : '跟着丢了',
+  );
+  const cfgNoPrefixOff = selectionToConfig(afterNoPrefixOff);
+  check(
+    '⑤.4 保存后读回配置 ⇒ 被取消的那个工具不在常驻名单里（同组其余还在）',
+    !isResident(NO_PREFIX_TOOL, cfgNoPrefixOff) && isResident(NO_PREFIX_SIBLING, cfgNoPrefixOff),
+    `被取消的不常驻 / ${NO_PREFIX_SIBLING} 仍常驻`,
+    `isResident(${NO_PREFIX_TOOL})=${isResident(NO_PREFIX_TOOL, cfgNoPrefixOff)}`
+      + ` / isResident(${NO_PREFIX_SIBLING})=${isResident(NO_PREFIX_SIBLING, cfgNoPrefixOff)}`,
+  );
+
+  // ── 全选态 + 取消一个**有前缀组**里的工具（task-42 的行为不许被破坏）──
+  const afterPrefixOff = toggleSelection(SEL_ALL, { kind: 'group-tool', id: PREFIX_TOOL }, false, rowsA);
+  const matPrefixOff = materializeSelection(rowsA, afterPrefixOff);
+  const cfgPrefixOff = selectionToConfig(afterPrefixOff);
+
+  check(
+    '⑤.5 全选态取消一个有前缀组里的工具 ⇒ 它不许再常驻',
+    !toolIsResident(PREFIX_TOOL, matPrefixOff, rowsA),
+    '不常驻',
+    toolIsResident(PREFIX_TOOL, matPrefixOff, rowsA) ? '还是常驻' : '不常驻',
+  );
+  check(
+    '⑤.6 全选态取消一个有前缀组里的工具 ⇒ 同组其余工具仍常驻（不许整组被取消）',
+    PREFIX_SIBLINGS.every((n) => toolIsResident(n, matPrefixOff, rowsA)),
+    `同组其余（${PREFIX_SIBLINGS.join('、')}）都仍常驻`,
+    PREFIX_SIBLINGS.filter((n) => !toolIsResident(n, matPrefixOff, rowsA)).join('、') || '都仍常驻',
+  );
+  check(
+    '⑤.7 保存后读回配置 ⇒ 被取消的有前缀工具不在常驻名单里，同组其余还在',
+    !isResident(PREFIX_TOOL, cfgPrefixOff) && PREFIX_SIBLINGS.every((n) => isResident(n, cfgPrefixOff)),
+    `被取消的不常驻 / 同组其余都常驻`,
+    `isResident(${PREFIX_TOOL})=${isResident(PREFIX_TOOL, cfgPrefixOff)}`
+      + ` / ${PREFIX_SIBLINGS.map((n) => `isResident(${n})=${isResident(n, cfgPrefixOff)}`).join(' ')}`,
+  );
+
+  // ── 全选态 + 取消**整个独立工具组**（组勾选框；同一个根因）──
+  const afterSoloGroupOff = toggleSelection(SEL_ALL, soloGroupA, false, rowsA);
+  const matSoloOff = materializeSelection(rowsA, afterSoloGroupOff);
+
+  check(
+    '⑤.8 全选态取消整个独立工具组 ⇒ 组里的工具不许再常驻（组勾选框点了没反应就是这里）',
+    !toolIsResident(SOLO_TOOL, matSoloOff, rowsA),
+    '不常驻',
+    toolIsResident(SOLO_TOOL, matSoloOff, rowsA) ? '还是常驻' : '不常驻',
+  );
+  check(
+    '⑤.9 全选态取消整个独立工具组 ⇒ 别的组不受影响（不许整片清空）',
+    toolIsResident(PREFIX_TOOL, matSoloOff, rowsA) && toolIsResident(NO_PREFIX_TOOL, matSoloOff, rowsA),
+    '别的组仍常驻',
+    `isResident(${PREFIX_TOOL})=${toolIsResident(PREFIX_TOOL, matSoloOff, rowsA)}`
+      + ` / isResident(${NO_PREFIX_TOOL})=${toolIsResident(NO_PREFIX_TOOL, matSoloOff, rowsA)}`,
+  );
+
+  // ── 点名态（非通配）下的取消照旧生效（这次改动不许破坏它）──
+  const SEL_NAMED = { packages: ['alpha_'], tools: ['noPrefixTwo'], allPackages: false, allTools: false };
+  const afterNamedOff = toggleSelection(SEL_NAMED, { kind: 'group-tool', id: NO_PREFIX_SIBLING }, false, rowsA);
+  const matNamedOff = materializeSelection(rowsA, afterNamedOff);
+
+  check(
+    '⑤.10 点名态（非通配）取消一个无前缀的工具 ⇒ 照旧生效（这次改动不许破坏它）',
+    !toolIsResident(NO_PREFIX_SIBLING, matNamedOff, rowsA) && toolIsResident(PREFIX_TOOL, matNamedOff, rowsA),
+    `被取消的不常驻 / ${PREFIX_TOOL} 仍常驻`,
+    `isResident(${NO_PREFIX_SIBLING})=${toolIsResident(NO_PREFIX_SIBLING, matNamedOff, rowsA)}`
+      + ` / isResident(${PREFIX_TOOL})=${toolIsResident(PREFIX_TOOL, matNamedOff, rowsA)}`,
+  );
+
+  // ── 本插件自己的 tool_ 组仍然锁死 ──
+  const ROWS_LOCK = {
+    ...ROWS_A,
+    tools: [{
+      kind: 'tool', id: 'tool_visibility_list', title: 'tool_visibility_list', sub: '',
+      tools: ['tool_visibility_list'], calls: 1, locked: true,
+    }],
+    toolCalls: { ...ROWS_A.toolCalls, tool_visibility_list: 1 },
+  };
+  const rowsLock = { ...ROWS_LOCK, groups: buildGroups(ROWS_LOCK) };
+  const tagLock = inputTag(renderPage(rowsLock, SEL_ALL, statsA), 'group-tool', 'tool_visibility_list');
+
+  check(
+    '⑤.11 tool_ 锁定组的勾选框仍然禁用（点不动）',
+    !!tagLock && /\sdisabled/.test(tagLock),
+    '带 disabled',
+    tagLock ? (/\sdisabled/.test(tagLock) ? '带 disabled' : '没带 disabled') : '这一行压根没渲染',
+  );
+
+  /* ═══════════════ ⑥ 老配置（存的是包名）下取消 ⇒ 宿主侧必须真的不常驻 ═══════════════ */
+
+  console.log('');
+  console.log('⑥ 老配置（residentPackages 装的是**包名**）下取消一个工具 ⇒ 宿主侧必须真的不常驻');
+
+  // ★ 数据集 E：**老配置**里的那个包（**包名** 'fa-pkg-plain'，2026-12-04 之前存的那种）。
+  //   plainTool    = **无前缀**的工具（这次被取消的那个）
+  //   plainSibling = 同包同组的另一个无前缀工具（不许连坐）
+  //   alpha_one    = 同包的**有前缀**工具（对照组：前缀那一路早就是好的）
+  //   alpha_two    = 同包的另一个有前缀工具
+  const ROWS_E = {
+    packages: [
+      {
+        kind: 'package', id: 'fa-pkg-plain', title: 'fa-pkg-plain', sub: 'fa-pkg-plain',
+        tools: ['plainTool', 'plainSibling', 'alpha_one', 'alpha_two'], calls: 30, locked: false,
+      },
+    ],
+    tools: [],
+    anomalies: [],
+    toolCalls: { plainTool: 12, plainSibling: 6, alpha_one: 8, alpha_two: 4 },
+    toolOwners: {
+      plainTool: 'fa-pkg-plain', plainSibling: 'fa-pkg-plain',
+      alpha_one: 'fa-pkg-plain', alpha_two: 'fa-pkg-plain',
+    },
+    balance: null,
+    hasStats: true,
+  };
+  const rowsE = { ...ROWS_E, groups: buildGroups(ROWS_E) };
+  // 宿主侧读配置时带的归属数据（②b 老包名兜底档靠它才认得出「这个工具归那个包」）。
+  const RUNTIME_E = {
+    tools: { ...ROWS_E.toolOwners },
+    hostToolNames: ['plainTool', 'plainSibling', 'alpha_one', 'alpha_two'],
+  };
+  const hostCfgE = (cfg) => ({ ...cfg, runtime: RUNTIME_E });
+  // ★ 老配置：residentPackages 里装的是**包名**（不是前缀）。
+  const OLD_CFG_E = { residentPackages: ['fa-pkg-plain'] };
+  // 页面侧读这份老配置：归属数据不在手上 ⇒ 读出来只剩那个老包名
+  //   （这就是验收者那次看到的读数：packages=["fa-pkg-plain"]）。
+  setRuntimeOwnership(null);
+  const selLegacyE = selectionFromConfig(OLD_CFG_E);
+
+  const afterLegacyOff = toggleSelection(selLegacyE, { kind: 'group-tool', id: 'plainTool' }, false, rowsE);
+  const matLegacyOff = materializeSelection(rowsE, afterLegacyOff);
+  const cfgLegacyOff = selectionToConfig(afterLegacyOff);
+
+  check(
+    '⑥.1 老包名配置下取消一个无前缀的工具 ⇒ 页面侧它不许再常驻（框必须真的变成未勾选）',
+    !toolIsResident('plainTool', matLegacyOff, rowsE),
+    '不常驻',
+    toolIsResident('plainTool', matLegacyOff, rowsE) ? '还是常驻' : '不常驻',
+  );
+  check(
+    '⑥.2 老包名配置下取消一个无前缀的工具 ⇒ 宿主侧读回配置后它不许再常驻（老用户点了取消必须真生效）',
+    !isResident('plainTool', hostCfgE(cfgLegacyOff)),
+    '不常驻',
+    isResident('plainTool', hostCfgE(cfgLegacyOff)) ? '还是常驻' : '不常驻',
+  );
+  check(
+    '⑥.3 老包名配置下取消一个无前缀的工具 ⇒ 写回的配置里那个**老包名**必须被摘掉（不然宿主侧整包都常驻）',
+    !(cfgLegacyOff.residentPackages || []).includes('fa-pkg-plain'),
+    '已摘掉',
+    (cfgLegacyOff.residentPackages || []).includes('fa-pkg-plain') ? '还在（fa-pkg-plain）' : '已摘掉',
+  );
+  check(
+    '⑥.4 老包名配置下取消一个无前缀的工具 ⇒ 同包**其余**工具仍常驻（不许连坐）',
+    isResident('plainSibling', hostCfgE(cfgLegacyOff)),
+    '仍常驻',
+    isResident('plainSibling', hostCfgE(cfgLegacyOff)) ? '仍常驻' : '跟着丢了',
+  );
+
+  // ── 对照组：老包名配置下取消**有前缀**的工具（那一路早就是好的，不许被改坏）──
+  const cfgLegacyPrefix = selectionToConfig(
+    toggleSelection(selLegacyE, { kind: 'group-tool', id: 'alpha_one' }, false, rowsE),
+  );
+  check(
+    '⑥.5 对照组：老包名配置下取消一个**有前缀**的工具 ⇒ 宿主侧它不许再常驻（那一路早就是好的）',
+    !isResident('alpha_one', hostCfgE(cfgLegacyPrefix)),
+    '不常驻',
+    isResident('alpha_one', hostCfgE(cfgLegacyPrefix)) ? '还是常驻' : '不常驻',
+  );
+  check(
+    '⑥.6 对照组：老包名配置下取消一个**有前缀**的工具 ⇒ 它同前缀的兄弟仍常驻（不许整组被取消）',
+    isResident('alpha_two', hostCfgE(cfgLegacyPrefix)),
+    '仍常驻',
+    isResident('alpha_two', hostCfgE(cfgLegacyPrefix)) ? '仍常驻' : '跟着丢了',
+  );
+
+  // ── 整组取消（老包名配置下）也要真生效（组勾选框也是同一个根因）──
+  const noPrefixGroupE = rowsE.groups.find((g) => g.prefix === '');
+  const cfgLegacyGroup = selectionToConfig(
+    toggleSelection(selLegacyE, { kind: 'group', ...noPrefixGroupE }, false, rowsE),
+  );
+  check(
+    '⑥.7 老包名配置下取消**整组** ⇒ 宿主侧组里的工具都不常驻（组勾选框点了没反应也是这里）',
+    !['plainTool', 'plainSibling'].some((n) => isResident(n, hostCfgE(cfgLegacyGroup))),
+    '都不常驻',
+    ['plainTool', 'plainSibling']
+      .filter((n) => isResident(n, hostCfgE(cfgLegacyGroup))).join('、') || '都不常驻',
+  );
+
+  // ── 「什么都不动」不许改用户的配置（老包名原样留着）──
+  const cfgUntouched = selectionToConfig(selLegacyE);
+  check(
+    '⑥.8 打开页面什么都不动就保存 ⇒ 老包名原样留着（不许偷偷改用户存过的东西）',
+    (cfgUntouched.residentPackages || []).includes('fa-pkg-plain'),
+    '还留着',
+    (cfgUntouched.residentPackages || []).includes('fa-pkg-plain') ? '还留着' : '被摘掉了',
   );
 
   finish('verify-ui-consistency');

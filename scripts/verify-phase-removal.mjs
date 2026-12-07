@@ -4,7 +4,7 @@
  * ① **旧机制一个不剩**：lib/ 与 scripts/ 全树里，再也搜不到「阶段门控」的任何痕迹
  *    （工具名、两个配置项、五个内核导出、以及那两个字的中文说法）。
  *    ★ 注意：本文件的注释里也不许出现任何完整关键词 —— 否则它自己就会被那条 grep 命中。
- * ② **可见集只有三个来源**：① 勾选的包/工具 ② 手动常驻名单 ③ 本插件元工具 + run_code
+ * ② **可见集只有三个来源**：① 勾选的包/工具 ② 手动常驻名单 ③ 本插件元工具
  *    —— 阶段那一项已经整个拿掉；统计常驻（decision.resident）也**不再**参与可见性。
  *
  * 背景（为什么第 ② 条这么重要）：
@@ -35,7 +35,7 @@ const check = (name, cond, extra) => {
 
 // 关键词拆开拼：保证本文件不含任何完整关键词（否则它自己就会被命中）。
 const FORBIDDEN = [
-  'dynamic_tools' + '_phase',
+  'tool_visibility' + '_phase',
   'phases' + 'Enabled',
   'DEFAULT_' + 'PHASES',
   'advance' + 'Phase',
@@ -98,13 +98,13 @@ const block = ls.slice(Math.max(start, 0), end + 1).join('\n');
 // ★ 三个来源（2026-12-04 task-105 之后的口径）：
 //   ① packageVisible —— 勾选的包/工具（按插件包常驻）
 //   ② manualResident —— 手动常驻名单（config.resident）
-//   ③ protectNames   —— 本插件元工具 + 宿主保留名 run_code
+//   ③ protectNames   —— 本插件元工具
 //   ★ decision.resident（统计常驻）**不再**参与可见性 —— 它混着统计，
 //     同一份勾选会因调用次数不同而收出不同的名单。
 const sources = ['packageVisible', 'manualResident', 'protectNames'].filter((name) => block.includes(name));
 check('可见集恰好由三个来源填充', sources.length === 3, `实际来源：${sources.join(', ')}`);
 check(
-  '来源是 packageVisible（勾选的包/工具）/ manualResident（手动常驻名单）/ protectNames（元工具 + run_code）',
+  '来源是 packageVisible（勾选的包/工具）/ manualResident（手动常驻名单）/ protectNames（本插件元工具）',
   sources.includes('packageVisible') && sources.includes('manualResident') && sources.includes('protectNames'),
   sources.join(', '),
 );

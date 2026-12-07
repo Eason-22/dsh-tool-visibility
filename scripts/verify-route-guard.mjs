@@ -12,7 +12,7 @@
  *
  * 为什么要有这条（那天出的是真事故）：
  *   2026-12-05：页面显示错 → 用户点保存 → 错误名单被写进配置（residentTools 1 条变 66 条）。
- *   task-33 已在**页面侧**加了保存闸；但**宿主侧**那条路（直接 POST /dsh-dynamic-tools/settings）
+ *   task-33 已在**页面侧**加了保存闸；但**宿主侧**那条路（直接 POST /dsh-tool-visibility/settings）
  *   没人管 —— 绕过页面照样能把任意名单写进配置。这条自检钉的就是宿主侧那道闸。
  *
  * ★ 口径一句话：提交的每个 residentTools 名字都必须出现在宿主**此刻**的工具表里；
@@ -86,7 +86,7 @@ function makeHost({ toolNames = null, schemasThrows = false } = {}) {
   const registered = [];
   const entry = {
     options: {
-      id: 'dsh-dynamic-tools',
+      id: 'dsh-tool-visibility',
       config: { residentPackages: ['old-pkg'], residentTools: [], narrow: true },
     },
   };
@@ -126,7 +126,7 @@ function mount(host, extra = {}) {
   registerSettingsRoute({
     ctx: host.ctx,
     current: { residentPackages: [], residentTools: [] },
-    packageName: 'dsh-dynamic-tools',
+    packageName: 'dsh-tool-visibility',
     ...extra,
   });
   return host.registered[0].handler;

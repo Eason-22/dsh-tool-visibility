@@ -1,7 +1,7 @@
-# dsh-dynamic-tools 设置页数字 vs 实际收窄名单 —— 口径一致性审计
+# dsh-tool-visibility 设置页数字 vs 实际收窄名单 —— 口径一致性审计
 
 - 审计范围：只读。未修改任何源码/配置，未重启 DSH，未装卸插件。
-- 审计对象：`plugins/dsh-dynamic-tools/`（工作区副本），数据目录 `C:/Users/Administrator/.dsh/storages/dsh-dynamic-tools/`
+- 审计对象：`plugins/dsh-tool-visibility/`（工作区副本），数据目录 `C:/Users/Administrator/.dsh/storages/dsh-tool-visibility/`
 - 现场读数时间：2026-12-04（宿主仍在运行，`runtime.json` 会被边跑边改写；下文每个数字都标了取数时刻的来源）
 - 结论一句话：**设置页显示的每一个数字，都不是从「实际生效的收窄名单」那份宿主工具表算出来的。** 它们来自另外三套口径（源码扫描归属表 / 离线调用快照 / 构建期烘焙的快照），因此「勾了什么」与「什么真的常驻」之间存在多处可解释的偏差。
 
@@ -97,10 +97,10 @@
    lib/settings-page.js:848-862  toggleSelection()  → selection.packages / selection.tools
 ② 组装配置载荷
    lib/settings-page.js:830-841  selectionToConfig() → { residentPackages: [...], residentTools: [...] }
-   （包名单恒含 LOCKED_PACKAGES='dsh-dynamic-tools'；工具为空时写哨兵 '__none__'）
+   （包名单恒含 LOCKED_PACKAGES='dsh-tool-visibility'；工具为空时写哨兵 '__none__'）
 ③ 写入（两条通道）
    主通道 lib/settings-page.js:1572-1617  saveResidentConfigViaRoute()
-        POST /dsh-dynamic-tools/settings
+        POST /dsh-tool-visibility/settings
         → 宿主 lib/settings-route.js:152 registerSettingsRoute()
         → lib/settings-route.js:47 resolveConfigEditor() → configEditor.edit(entry, current => merged)
         → 写进 profile 的 patch 行（本机：C:/Users/Administrator/.dsh/profiles/desktop/cordis.patch.yml:1529-1548）
@@ -119,7 +119,7 @@
 
 本机当前生效值（`C:/Users/Administrator/.dsh/profiles/desktop/cordis.patch.yml:1541-1548`）：
 ```yaml
-residentPackages: [dsh-ops, dsh-codekg, dsh-dynamic-tools, dsh-native-team-shell, dsh-goal-contract]
+residentPackages: [dsh-ops, dsh-codekg, dsh-tool-visibility, dsh-native-team-shell, dsh-goal-contract]
 residentTools:   [ask_user_question]
 ```
 
@@ -289,7 +289,7 @@ $ node -e '<读 tool-ownership.json>'
     verdicts=319  tools=100  hostToolNames=196（其中 ops_* 只有 5 个）
 $ grep -n "residentPackages" -A 4 \
     /c/Users/Administrator/.dsh/profiles/desktop/cordis.patch.yml
-    residentPackages: [dsh-ops, dsh-codekg, dsh-dynamic-tools,
+    residentPackages: [dsh-ops, dsh-codekg, dsh-tool-visibility,
                        dsh-native-team-shell, dsh-goal-contract]
     residentTools:   [ask_user_question]
 ```

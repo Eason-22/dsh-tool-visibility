@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>动态工具 · 常驻选择（最终版 A）</title>
+<title>工具可见性 · 常驻选择（最终版 A）</title>
 <script src="https://cdn.tailwindcss.com"></script>
 <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
 <style>
@@ -182,7 +182,7 @@
       </div>
       <div class="search-wrap">
         <i data-lucide="search" class="search-icon"></i>
-        <input type="search" class="search-box" id="search" placeholder="搜插件名或工具名（例如 ops_bash、团队、目标）">
+        <input type="search" class="search-box" id="search" placeholder="搜工具名或前缀（例如 ops_bash、mnemon_、记忆）">
       </div>
     </div>
 
@@ -228,8 +228,8 @@ const PKGS = [
   { id:'dsh-codekg', zh:'代码知识图谱', official:false, calls:671, solid:false,
     tools:['codekg_build','codekg_diff','codekg_impact','codekg_rebuild','codekg_status','codekg_workflow','codekg_query','codekg_doc'],
     note:'改代码查影响面' },
-  { id:'dsh-dynamic-tools', zh:'动态工具', official:false, calls:33, solid:true,
-    tools:['dynamic_tools_status','dynamic_tools_invoke','dynamic_tools_phase','dynamic_tools_search'],
+  { id:'dsh-tool-visibility', zh:'工具可见性', official:false, calls:33, solid:true,
+    tools:['tool_visibility_status','tool_visibility_invoke','tool_visibility_phase','tool_visibility_search'],
     note:'本插件，不可取消' }
 ];
 
@@ -263,14 +263,14 @@ const STANDALONE = [
 
 const checked = new Set([
   'dsh-ops','dsh-tool-goal','dsh-tool-agent-team','dsh-tool-subagent',
-  'dsh-codekg','dsh-dynamic-tools','ask_user_question'
+  'dsh-codekg','dsh-tool-visibility','ask_user_question'
 ]);
 
 function fmt(n){ return n.toLocaleString('zh-CN'); }
 
 function pkgRow(p){
   const on = checked.has(p.id);
-  const self = p.id === 'dsh-dynamic-tools';
+  const self = p.id === 'dsh-tool-visibility';
   return `
   <label class="row">
     <input type="checkbox" ${on?'checked':''} ${self?'disabled':''} data-id="${p.id}">

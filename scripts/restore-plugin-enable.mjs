@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 把 dsh-dynamic-tools 从「应急停用态」恢复成崩溃前的启用态。
+// 把 dsh-tool-visibility 从「应急停用态」恢复成崩溃前的启用态。
 //
 // ★ 背景：2026-12-05 13:41 DSH 启动崩溃，根因是 cordis.patch.yml 被**文本工具**改坏
 //   （吞掉了 agent-default-model 条目的起始行 → 同一条目出现两个 name 键）。
@@ -26,7 +26,7 @@ const opt = (name) => {
 };
 const APPLY = args.includes('--apply');
 const profileDir = opt('--profile') || 'C:/Users/Administrator/.dsh/profiles/desktop';
-const PLUGIN_ID = 'dsh-dynamic-tools';
+const PLUGIN_ID = 'dsh-tool-visibility';
 
 const overlayPath = path.join(profileDir, 'cordis.patch.yml');
 const pkgPath = path.join(profileDir, 'package.json');
@@ -190,5 +190,5 @@ if (after.code !== 0) {
 say('');
 say('恢复完成。现在可以重启 DSH，然后确认：');
 say('  · DSH 能起来、logs 目录没有新的 crash-*-host.log');
-say('  · 设置页里能看到「动态工具」这一项');
+say('  · 设置页里能看到「工具可见性」这一项');
 process.exit(0);

@@ -97,7 +97,7 @@ const FAKE_TOOLS = [
   //    ★ status 工具已整条删掉（task-113）⇒ 这里只剩 list / invoke 两个。
   //      「元工具永不被收」这条断言**没有**被删掉 —— 由下面 OWN_META_TOOLS
   //      里**还存在的**那两个继续守（见 N7 那条）。
-  'dynamic_tools_list', 'dynamic_tools_invoke',
+  'tool_visibility_list', 'tool_visibility_invoke',
   // ⑥ 常驻包的工具（归属用 packageOverrides 造 ⇒ 与真机无关）
   'zz_fake_resident_by_package',
   // ⑦ 显式常驻名单里的工具
@@ -123,7 +123,7 @@ const PROTECTED_BY_POLICY = FAKE_TOOLS.filter((name) => isProtectedToolName(name
  *   （task-113），这边同步删掉 ⇒ 这条「元工具永不被收」的断言守的是
  *   **还存在的**那两个（list / invoke），不是「没人守了」。
  */
-const OWN_META_TOOLS = ['dynamic_tools_list', 'dynamic_tools_invoke'];
+const OWN_META_TOOLS = ['tool_visibility_list', 'tool_visibility_invoke'];
 
 /** 「永不该被收」的全集 = 保护名单 ∪ 我们的元工具。 */
 const NEVER_HIDDEN = [...new Set([...PROTECTED_BY_POLICY, ...OWN_META_TOOLS])];
@@ -245,7 +245,7 @@ const FIXED_OWNERSHIP = {
 // ★ 装夹具（**这一行是本自检唯一的归属来源**）：固定归属装进模块级槽位。
 setRuntimeOwnership(FIXED_OWNERSHIP);
 
-/** 假代理：子代理（委派深度 1）—— 主代理偏只读那条语义对它不生效。 */
+/** 假代理：子代理（委派深度 1）—— 「主代理只读」那条语义对它不生效。 */
 const FAKE_SUBAGENT = {
   id: 'fake-subagent',
   session: { header: { delegationDepth: 1, origin: 'subagent' } },

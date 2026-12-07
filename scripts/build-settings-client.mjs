@@ -72,11 +72,11 @@ const usagePath = path.join(SCRIPTS, 'usage-raw.json');
  *   exports，扫描器读不动 ⇒ verdict = 'unknown'）。以前设置页只看宿主清单，
  *   于是 ops_bash 这类工具被误判成「归属异常：ops_bash → dsh-ops」。
  *
- * 读的是宿主启动时算好的那份（<DSH_HOME>/storages/dsh-dynamic-tools/tool-ownership.json）；
+ * 读的是宿主启动时算好的那份（<DSH_HOME>/storages/dsh-tool-visibility/tool-ownership.json）；
  * 读不到就退回「只看宿主清单」的老口径 —— 页面照常渲染，不白屏。
  */
 /**
- * 读宿主算好的那份运行时归属（<DSH_HOME>/storages/dsh-dynamic-tools/tool-ownership.json）。
+ * 读宿主算好的那份运行时归属（<DSH_HOME>/storages/dsh-tool-visibility/tool-ownership.json）。
  * 读不到 ⇒ 空结果（浏览器半侧退回「没有归属」，**不猜**）。
  */
 function readOwnershipPayload() {
@@ -98,7 +98,7 @@ function readOwnershipPayload() {
 
 const ownershipPath = path.join(
   process.env.DSH_HOME?.trim() || path.join(os.homedir(), '.dsh'),
-  'storages', 'dsh-dynamic-tools', 'tool-ownership.json');
+  'storages', 'dsh-tool-visibility', 'tool-ownership.json');
 
 /**
  * 把一个 ES module 源码转成可以直接当 classic script 用的源码：
@@ -537,7 +537,7 @@ async function main() {
     '<head>',
     '<meta charset="UTF-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1.0">',
-    '<title>动态工具 · 常驻选择（预览）</title>',
+    '<title>工具可见性 · 常驻选择（预览）</title>',
     '<style>',
     bodyCss,
     PAGE_CSS,

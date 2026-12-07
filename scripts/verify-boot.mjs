@@ -4,7 +4,7 @@
  * 这条验证证明什么：
  *   1. lib/index.js 能被 import，导出的 name / inject / apply 形状正是宿主要的；
  *   2. package.json 的 main 与 dsh.bundle.patch 指向的文件真实存在（宿主按这两个字段加载插件）；
- *   3. cordis.patch.yml 里写着 id: dsh-dynamic-tools 与 name: dsh-dynamic-tools（宿主按 id 认插件）；
+ *   3. cordis.patch.yml 里写着 id: dsh-tool-visibility 与 name: dsh-tool-visibility（宿主按 id 认插件）；
  *   4. DEFAULTS 含 enabled/narrow 两个键，且**不含**已删除的 autoPolicy/minCalls/minSessionRatio
  *      （宿主用它渲染配置项；已删的键不许复活）；
  *   5. 用假 ctx 跑一次 apply()，确认事件钩子（**不含已删掉的「组装」那条路**）与三个工具都注册上了，
@@ -179,7 +179,7 @@ try {
 }
 
 if (plugin) {
-  check('1.2 name === "dsh-dynamic-tools"', plugin.name === 'dsh-dynamic-tools', `实际是 ${String(plugin.name)}`);
+  check('1.2 name === "dsh-tool-visibility"', plugin.name === 'dsh-tool-visibility', `实际是 ${String(plugin.name)}`);
   check(
     '1.3 inject 是含 "tools" 的数组',
     Array.isArray(plugin.inject) && plugin.inject.includes('tools'),
@@ -228,13 +228,13 @@ try {
 
 if (patchText) {
   check(
-    '3.2 cordis.patch.yml 含 "id: dsh-dynamic-tools"',
-    /^[ \t]*-[ \t]*id:[ \t]*dsh-dynamic-tools[ \t]*$/m.test(patchText),
+    '3.2 cordis.patch.yml 含 "id: dsh-tool-visibility"',
+    /^[ \t]*-[ \t]*id:[ \t]*dsh-tool-visibility[ \t]*$/m.test(patchText),
     '没找到 id 行',
   );
   check(
-    '3.3 cordis.patch.yml 含 "name: dsh-dynamic-tools"',
-    /^[ \t]*name:[ \t]*dsh-dynamic-tools[ \t]*$/m.test(patchText),
+    '3.3 cordis.patch.yml 含 "name: dsh-tool-visibility"',
+    /^[ \t]*name:[ \t]*dsh-tool-visibility[ \t]*$/m.test(patchText),
     '没找到 name 行',
   );
 }
@@ -314,7 +314,7 @@ if (plugin && typeof plugin.apply === 'function') {
   // ★ 2026-12-02 task-88：搜索工具整个删掉了（用户拍板「只留 3 个工具，一个搜索都不要」）。
   // ★ 2026-12-04 task-113/114：status 工具也整条删掉了 ⇒ 期望集合缩成 **2 个**。
   //   这里跟着改成新的期望集合：**恰好**这两个，多一个少一个都要报出来。
-  const expectedTools = ['dynamic_tools_list', 'dynamic_tools_invoke'];
+  const expectedTools = ['tool_visibility_list', 'tool_visibility_invoke'];
   const extraTools = toolNames.filter((name) => !expectedTools.includes(name));
   check(
     `5.3 注册的工具恰好是这 ${expectedTools.length} 个（${expectedTools.join(', ')}）`,

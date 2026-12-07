@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * scripts/audit-tools.mjs —— dsh-dynamic-tools 的「工具真实使用量」统计（只读脚本）
+ * scripts/audit-tools.mjs —— dsh-tool-visibility 的「工具真实使用量」统计（只读脚本）
  *
  * 它做什么：
  *   1. **只读**扫描 <DSH_HOME>/sessions 下的会话存档（zstd 解压，逐行读 JSONL 事件）；
@@ -21,7 +21,7 @@
  *   - 不联网，不引入第三方依赖（只用 node: 内置模块）。
  *
  * **产物写到哪里（为什么没有 <profile> 子目录）**：
- *   默认写到 `<DSH_HOME>/storages/dsh-dynamic-tools/policy.json`（**单一位置，不带 profile 层**）。
+ *   默认写到 `<DSH_HOME>/storages/dsh-tool-visibility/policy.json`（**单一位置，不带 profile 层**）。
  *   原因：宿主进程里的 `DSH_PROFILE` 环境变量并不可靠（宿主没设时会回落成 'default'），
  *   而这个脚本是人工在命令行跑的，它的进程环境和宿主未必一致。两边各拼一份 profile 目录，
  *   就会出现「统计写 desktop、插件读 default」这种**静默失配** —— 脚本看着成功、插件却一个工具
@@ -48,7 +48,7 @@ import { PROTECT_TOOLS, estimateTokens } from '../lib/policy.js'
 
 const CFG = {
   dshHome: process.env.DSH_HOME || path.join(os.homedir(), '.dsh'),
-  // 默认空 = 输出到 <DSH_HOME>/storages/dsh-dynamic-tools/policy.json（单一位置，不带 profile 层）。
+  // 默认空 = 输出到 <DSH_HOME>/storages/dsh-tool-visibility/policy.json（单一位置，不带 profile 层）。
   // 非空 = 高级用法：写到 <...>/<profile>/policy.json 子目录。理由见文件头注释。
   profile: '',
   days: 7,
@@ -406,7 +406,7 @@ function main() {
   const header = padEnd('工具名', nameWidth) + '  ' + padStart('调用次数', 10) + '  ' +
     padStart('会话覆盖', 10) + '  ' + padStart('定义字符', 10) + '  ' + padEnd('建议', 6)
   const out = []
-  out.push('[dsh-dynamic-tools 工具使用统计] ' + new Date(now).toISOString())
+  out.push('[dsh-tool-visibility 工具使用统计] ' + new Date(now).toISOString())
   out.push('  窗口：最近 ' + cfg.days + ' 天；扫描会话存档 ' + files.length + ' 个（有工具调用的会话 ' +
     totalSessions + ' 个，工具调用 ' + scanned.totalCalls + ' 次，解压失败跳过 ' + scanned.readErrors + ' 个）')
   out.push('  当前注册表：' + liveNames.length + ' 个工具（取自 ' + String(live.source.session) +
@@ -450,10 +450,10 @@ function main() {
     payload.tools[row.name] = { calls: row.calls, sessions: row.sessions, bytes: row.bytes }
   }
 
-  // 默认输出：<DSH_HOME>/storages/dsh-dynamic-tools/policy.json（**不带 profile 子目录**）。
+  // 默认输出：<DSH_HOME>/storages/dsh-tool-visibility/policy.json（**不带 profile 子目录**）。
   // 理由见文件头注释：宿主进程里的 DSH_PROFILE 不可靠，两边各拼一份 profile 目录会静默失配。
   // --profile 保留为高级用法：显式要一个子目录时才拼上去。
-  const storageDir = path.join(cfg.dshHome, 'storages', 'dsh-dynamic-tools')
+  const storageDir = path.join(cfg.dshHome, 'storages', 'dsh-tool-visibility')
   const outFile = cfg.out
     ? path.resolve(cfg.out)
     : path.join(storageDir, ...(cfg.profile ? [cfg.profile] : []), 'policy.json')

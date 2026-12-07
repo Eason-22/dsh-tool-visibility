@@ -5,7 +5,7 @@
  *   1. lib/packages.js 的常驻判定按**插件包**走：ops / 目标 / 团队 / 代码图谱 / 本插件
  *      这几个包的工具一律常驻，而且配置能覆盖默认名单；
  *   2. 不属于任何包的普通工具（edit / write / vault_run）**不常驻** ——
- *      它们要么被收起，要么走 dynamic_tools_invoke 代理调用；
+ *      它们要么被收起，要么走 tool_visibility_invoke 代理调用；
  *   3. 工具名到包名的归类是对的（packageOf），中文包名对得上（describePackage），
  *      没登记的包如实返回 null 而不是编一个；
  *   4. 主代理隐藏名单恰好是 edit / write，提示文案同时给出「派子代理」与「代理调用」两条路。
@@ -41,7 +41,7 @@ const RT = Object.freeze({
     ops_bash: 'dsh-ops',
     goal_contract: 'dsh-goal-contract',
     codekg_workflow: 'dsh-codekg',
-    dynamic_tools_invoke: 'dsh-dynamic-tools',
+    tool_visibility_invoke: 'dsh-tool-visibility',
   },
   hostPackageTools: {},
   hostToolNames: [],
@@ -92,7 +92,7 @@ eq('2. isResident("goal_contract") 为 true（dsh-goal-contract 包常驻）', i
 eq('3. isResident("subagent") 为 true（dsh-native-team-shell 包常驻）', isResident('subagent', { runtime: RT }), true);
 eq('4. isResident("send_message") 为 true（dsh-native-team-shell 包常驻）', isResident('send_message', { runtime: RT }), true);
 eq('5. isResident("codekg_workflow") 为 true（dsh-codekg 包常驻）', isResident('codekg_workflow', { runtime: RT }), true);
-eq('6. isResident("dynamic_tools_invoke") 为 true（本插件自身常驻）', isResident('dynamic_tools_invoke', { runtime: RT }), true);
+eq('6. isResident("tool_visibility_invoke") 为 true（本插件自身常驻）', isResident('tool_visibility_invoke', { runtime: RT }), true);
 eq('7. isResident("ask_user_question") 为 true（独立工具白名单）', isResident('ask_user_question'), true);
 
 /* ---------- ⑧⑨ 独立工具（不属于任何常驻包）在**两档口径**下的常驻判定 ----------
@@ -229,14 +229,14 @@ eq('12. describePackage 对未登记的包返回 null', describePackage('不存�
 /* ---------- ⑬ 主代理隐藏提示 ---------- */
 
 const editHint = hiddenToolHint('edit');
-const hintHasInvoke = typeof editHint === 'string' && editHint.includes('dynamic_tools_invoke');
+const hintHasInvoke = typeof editHint === 'string' && editHint.includes('tool_visibility_invoke');
 const hintHasDispatch = typeof editHint === 'string' && editHint.includes('派子代理');
 
 check(
-  '13. hiddenToolHint("edit") 同时包含 dynamic_tools_invoke 与「派子代理」',
+  '13. hiddenToolHint("edit") 同时包含 tool_visibility_invoke 与「派子代理」',
   hintHasInvoke && hintHasDispatch,
-  '包含 dynamic_tools_invoke=true, 包含 派子代理=true',
-  `包含 dynamic_tools_invoke=${hintHasInvoke}, 包含 派子代理=${hintHasDispatch}`,
+  '包含 tool_visibility_invoke=true, 包含 派子代理=true',
+  `包含 tool_visibility_invoke=${hintHasInvoke}, 包含 派子代理=${hintHasDispatch}`,
 );
 
 /* ---------- ⑭ 主代理隐藏名单 ---------- */

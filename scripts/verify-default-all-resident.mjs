@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 自检：出厂默认必须是「全部工具都常驻」（dsh-dynamic-tools）
+// 自检：出厂默认必须是「全部工具都常驻」（dsh-tool-visibility）
 //
 // ★ 为什么要有这个脚本（2026-12-05 事故复盘）：
 //   本插件的产品负责人要求：发插件市场时，**出厂默认必须是「全部工具都勾选常驻」**，
@@ -46,7 +46,7 @@ const PROFILE_DIR = profileArgIndex >= 0 && argv[profileArgIndex + 1]
 const OVERLAY_PATH = path.join(PROFILE_DIR, 'cordis.patch.yml');
 // ★ 插件**自带**的挂载文件 = 发到插件市场后新用户装上拿到的东西（4a 守的就是它）
 const PLUGIN_PATCH_PATH = path.join(HERE, '..', 'cordis.patch.yml');
-const PLUGIN_ID = 'dsh-dynamic-tools';
+const PLUGIN_ID = 'dsh-tool-visibility';
 const ALL_SELECTED = '__all__';
 const NONE_SELECTED = '__none__';
 
@@ -65,7 +65,7 @@ const SAMPLE_TOOLS = [
 ];
 
 // 插件自己的元工具（唯一锁死、永远常驻的一类：收掉就没有自救通路了）
-const META_TOOLS = ['dynamic_tools_list', 'dynamic_tools_invoke'];
+const META_TOOLS = ['tool_visibility_list', 'tool_visibility_invoke'];
 
 // ── 断言记账 ────────────────────────────────────────────────────────────
 let passed = 0;
@@ -166,7 +166,7 @@ function showList(value) {
 }
 
 /**
- * 在 YAML 解析出来的结构里找出 id === 'dsh-dynamic-tools' 那条目的 config。
+ * 在 YAML 解析出来的结构里找出 id === 'dsh-tool-visibility' 那条目的 config。
  * ★ 插件自带的 cordis.patch.yml 是 `- insert: [{id:…, config:…}]` 的结构，
  *   profile 那份是 `- {id:…, config:…}` —— 结构不一样，所以递归找，不写死路径。
  */
@@ -280,7 +280,7 @@ function readShippedConfig() {
 // ── 主体 ────────────────────────────────────────────────────────────────
 function main() {
   console.log('════════════════════════════════════════════════════════════');
-  console.log(' dsh-dynamic-tools 自检：出厂默认必须是「全部工具都常驻」');
+  console.log(' dsh-tool-visibility 自检：出厂默认必须是「全部工具都常驻」');
   console.log('════════════════════════════════════════════════════════════');
   console.log('判定全部走真函数 lib/packages.js 的 isResident()，本脚本不重写判定逻辑。');
   console.log('');

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * scripts/verify-list-hidden.mjs —— dynamic_tools_list 的两条命脉自检（task-12）。
+ * scripts/verify-list-hidden.mjs —— tool_visibility_list 的两条命脉自检（task-12）。
  *
  * 这条自检证明什么（用户拍板的两件事，一条不多一条不少）：
  *   ① **被收起的工具能出现在 list 结果里** —— 老口径用 `ctx.tools.executable()` 过滤，
@@ -397,4 +397,4 @@ check('META_TOOLS 还在（元工具名单没被删）', () => SRC.includes('exp
 check('buildCapabilityCatalog 没被改（用户已否掉「列完整」方案）', () => SRC.includes('export function buildCapabilityCatalog('));
 check('PREFIX_CAPABILITY 没被改（能力目录一个字没动）', () => SRC.includes('const PREFIX_CAPABILITY = {'));
 
-finish('verify-list-hidden：dynamic_tools_list 的两条命脉');
+finish('verify-list-hidden：tool_visibility_list 的两条命脉');

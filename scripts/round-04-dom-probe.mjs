@@ -1,5 +1,5 @@
-// 重启后验证 v2：不点按钮，直接在 DOM 里找「动态工具」设置页
-const OUT = 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-dynamic-tools/docs';
+// 重启后验证 v2：不点按钮，直接在 DOM 里找「工具可见性」设置页
+const OUT = 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-tool-visibility/docs';
 const FS = await import('node:fs');
 const acc = JSON.parse(FS.readFileSync('C:/Users/Administrator/.dsh/storages/dsh-autorestart/access.json', 'utf8'));
 
@@ -43,7 +43,7 @@ const domProbe = await page.evaluate(() => {
     .map((b) => (b.getAttribute('aria-label') || b.textContent || '').trim())
     .filter(Boolean);
   return {
-    hasDyntools: pick('动态工具'),
+    hasDyntools: pick('工具可见性'),
     hasResident: pick('常驻工具选择'),
     hasStats: pick('工具调用次数统计'),
     hasOpsZh: pick('系统运维'),
@@ -73,7 +73,7 @@ const afterSettings = await page.evaluate(() => {
     .map((b) => (b.getAttribute('aria-label') || b.textContent || '').trim())
     .filter(Boolean);
   return {
-    hasDyntools: bodyText.includes('动态工具'),
+    hasDyntools: bodyText.includes('工具可见性'),
     hasResident: bodyText.includes('常驻工具选择'),
     hasStats: bodyText.includes('工具调用次数统计'),
     hasOpsZh: bodyText.includes('系统运维'),

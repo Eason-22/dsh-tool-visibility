@@ -11,7 +11,7 @@
  *   （活文件只读一次），再用这份稳定副本做断言 —— 断言阶段不再碰活文件。
  *   归档用「最长的可解前缀」解码：宿主正写到半个帧上时，前半份照样能用。
  *
- * 用法：node plugins/dsh-dynamic-tools/scripts/verify-live-narrow.mjs [--quiet]
+ * 用法：node plugins/dsh-tool-visibility/scripts/verify-live-narrow.mjs [--quiet]
  */
 
 import fs from 'node:fs';
@@ -19,9 +19,11 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
-import { META_TOOLS } from '../lib/index.js';
+import { META_TOOLS, isMainAgent, mainAgentHiddenToolNames, plainConfig } from '../lib/index.js';
+import { normalizeConfig } from '../lib/policy.js';
 
 const QUIET = process.argv.includes('--quiet');
 const say = (line = '') => { if (!QUIET) console.log(line); };
@@ -34,7 +36,7 @@ const check = (ok, label, detail) => {
 };
 
 const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
-const DATA_DIR = process.env.DSH_DYNAMIC_TOOLS_DIR || path.join(DSH_HOME, 'storages', 'dsh-dynamic-tools');
+const DATA_DIR = process.env.DSH_TOOL_VISIBILITY_DIR || path.join(DSH_HOME, 'storages', 'dsh-tool-visibility');
 
 /** 保护名单：从 lib/policy.js 的导出取，避免两份真相 */
 async function loadProtectNames() {
@@ -47,14 +49,82 @@ async function loadProtectNames() {
   return [];
 }
 
-/** 主代理隐藏名单：从 lib/index.js 的导出取，避免两份真相（隐藏名单变了断言自动跟上） */
-async function loadHiddenNames() {
+/* ── 真机生效的「主代理只读」配置（只读，不写任何东西） ────────────────────── */
+
+/** 本插件在 profile 里的条目 id（读 profile 配置时按它找那一条）。 */
+const PLUGIN_ID = 'dsh-tool-visibility';
+
+/**
+ * profile 目录：--profile 参数 > DSH_PROFILE_DIR 环境变量 > <DSH_HOME>/profiles/<DSH_PROFILE|desktop>。
+ * ★ 三种写法都给，是为了「真机跑」与「拿假 profile 跑对照」都能用同一份代码。
+ */
+const PROFILE_DIR = (() => {
+  const flagIndex = process.argv.indexOf('--profile');
+  const fromFlag = flagIndex >= 0 ? process.argv[flagIndex + 1] : undefined;
+  const fromEnv = process.env.DSH_PROFILE_DIR?.trim();
+  const profileName = process.env.DSH_PROFILE?.trim() || 'desktop';
+  return fromFlag || fromEnv || path.join(DSH_HOME, 'profiles', profileName);
+})();
+
+/** yaml 包：优先 profile 的 node_modules，其次当前工作目录（抄 scripts/verify-profile-overlay.mjs 的写法）。 */
+function loadYaml() {
+  for (const base of [PROFILE_DIR, process.cwd()]) {
+    try {
+      const YAML = createRequire(path.join(base, 'noop.js'))('yaml');
+      if (YAML) return YAML;
+    } catch { /* 试下一个 */ }
+  }
+  return null;
+}
+
+/**
+ * 读**真机生效**的「主代理只读」开关与**生效的隐藏名单**。
+ *
+ * ★ 走的是**生产代码同一条路**（一份真相，不另造口径）：
+ *   profile 的 cordis.patch.yml 里 dsh-tool-visibility 那条目的 config
+ *     → plainConfig()（把宿主给 volatile 叶子用的盒子拆成真值）
+ *     → normalizeConfig()（lib/policy.js：生产判定用的就是它，「空 = 用默认名单」的口径也在那）
+ *     → mainAgentHiddenToolNames()（lib/index.js：把本插件自己的元工具滤掉）
+ *   ⇒ 用户改了开关或改了名单，这里读到的就是**真机生效的那一份**。
+ *
+ * ★ 为什么不用 runtime.json：那份读数**不记 config**（顶层只有 at/version/diagnose）——
+ *   要让它记就得改 lib/index.js（不在本单写区）。这里读 profile 配置，**只读、不写**。
+ *
+ * ★ 读不到时 readOnly = null（既不是「开」也不是「关」）——**不许当成「关」**：
+ *   读不到开关状态就不能说这条规则适用或不适用，判据必须如实说「读不到」。
+ *
+ * @returns {{readOnly: boolean|null, hidden: string[], error: string|null, source: string}}
+ */
+function loadEffectiveMainAgentConfig() {
+  const file = path.join(PROFILE_DIR, 'cordis.patch.yml');
+  let text;
   try {
-    const mod = await import('../lib/index.js');
-    const names = mod.mainAgentHiddenToolNames();
-    if (Array.isArray(names)) return names;
-  } catch { /* 取不到就退化成空数组，下面的检查会如实报出来 */ }
-  return [];
+    text = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    return { readOnly: null, hidden: [], error: `读不到 profile 配置 ${file}（${error.code || error.message}）`, source: file };
+  }
+  const YAML = loadYaml();
+  if (!YAML) {
+    return { readOnly: null, hidden: [], error: '找不到 yaml 包（profile 与 cwd 的 node_modules 里都没有）', source: file };
+  }
+  let entries;
+  try {
+    entries = YAML.parse(text);
+  } catch (error) {
+    return { readOnly: null, hidden: [], error: `profile 配置解析失败：${error.message}`, source: file };
+  }
+  const list = Array.isArray(entries) ? entries : [];
+  const entry = list.find((item) => item && (item.id === PLUGIN_ID || item.name === PLUGIN_ID));
+  if (!entry) {
+    return { readOnly: null, hidden: [], error: `profile 配置里找不到 ${PLUGIN_ID} 那一条`, source: file };
+  }
+  const normalized = normalizeConfig(plainConfig(entry.config ?? {}), null);
+  return {
+    readOnly: normalized.mainAgentReadOnly === true,
+    hidden: mainAgentHiddenToolNames({ config: normalized }),
+    error: null,
+    source: file,
+  };
 }
 
 function snapshotRuntime() {
@@ -134,7 +204,8 @@ function collectHeaders(text) {
   let baseline = null;
   // ★ everSeen：这个会话里**曾经出现过**的工具名（所有请求头的并集）。
   //   用途：判断「宿主工具表里本来就有没有它」——
-  //   宿主保留名 run_code 有时根本不出现在请求头里，那时不强求它必须留下。
+  //   宿主自己拒收的那几个名字（生产代码靠宿主报错认出来的）有时根本不出现在请求头里，
+  //   那时不强求它们必须留下。
   const everSeen = new Set();
   for (const line of text.split('\n')) {
     if (!line.includes('"request/header"')) continue;
@@ -152,6 +223,62 @@ function collectHeaders(text) {
     } catch { /* 跳过坏行 */ }
   }
   return { latest, baseline, everSeen: [...everSeen] };
+}
+
+/**
+ * 从归档**开头**解出「会话头」事件（type=session）——
+ *   主代理：没有 origin 字段、delegationDepth=0；
+ *   子代理：origin='subagent'、delegationDepth≥1（真机写盘的读数，见 lib/index.js 的 isMainAgent）。
+ *
+ * ★ 判据与生产同源：下面用 lib/index.js 的 isMainAgent() 判（它看的就是这两个字段），
+ *   不在这里另写一套「什么算主代理」。
+ * @param {string} text 已经解出来的归档开头
+ * @returns {{origin: string|null, delegationDepth: number, id: string|null}|null}
+ */
+function parseSessionHeader(text) {
+  const lines = text.split('\n');
+  // 最后一段可能还没收全（活文件正写到一半）⇒ 不拿它当完整事件
+  if (!text.endsWith('\n')) lines.pop();
+  for (const line of lines) {
+    if (!line.includes('"type":"session"')) continue;
+    try {
+      const event = JSON.parse(line);
+      if (event?.type !== 'session') continue;
+      return {
+        origin: typeof event.origin === 'string' ? event.origin : null,
+        delegationDepth: Number.isSafeInteger(event.delegationDepth) ? event.delegationDepth : 0,
+        id: typeof event.id === 'string' ? event.id : null,
+      };
+    } catch { /* 坏行 */ }
+  }
+  return null;
+}
+
+/**
+ * 只读归档**开头那一段**（解到第一块就停）——几十 MB 的归档不必整份解开。
+ * @param {string} sessionFile
+ * @returns {Promise<{origin: string|null, delegationDepth: number, id: string|null}|null>}
+ */
+function readSessionHeader(sessionFile) {
+  return new Promise((resolve) => {
+    let buf;
+    try { buf = fs.readFileSync(sessionFile); } catch { resolve(null); return; }
+    const dec = zlib.createZstdDecompress();
+    const chunks = [];
+    let settled = false;
+    const finish = (value) => { if (settled) return; settled = true; resolve(value); };
+    dec.on('data', (chunk) => {
+      chunks.push(chunk);
+      const header = parseSessionHeader(Buffer.concat(chunks).toString('utf8'));
+      if (header) {
+        finish(header);
+        try { dec.destroy(); } catch { /* 已经拿到，剩下的不用解了 */ }
+      }
+    });
+    dec.on('end', () => finish(parseSessionHeader(Buffer.concat(chunks).toString('utf8'))));
+    dec.on('error', () => finish(parseSessionHeader(Buffer.concat(chunks).toString('utf8'))));
+    dec.end(buf);
+  });
 }
 
 /** 列出全部会话归档（按 mtime 从新到旧） */
@@ -184,45 +311,83 @@ function newestSession() {
 }
 
 /**
- * 从新到旧遍历候选会话，返回**第一个**归档里真有 `request/header` 的。
+ * 挑一份会话归档做断言对象：**优先挑主代理会话**。
  *
  * ★ 为什么不能只取「最新那个」：
  *   刚创建的会话，第一轮请求头**还没落盘** ⇒ 那份归档里根本没有 request/header
  *   ⇒ 断言必然红 —— **跟代码改动无关也会红**（假红）。
  *   所以这里**挑**一份「确实有请求头」的会话，而不是「最新」的那份。
+ *
+ * ★★ 2026-12-06：还必须**优先挑主代理会话** ——
+ *   「主代理隐藏」这条规则只对主代理成立（lib/index.js 的 isMainAgent：
+ *   origin !== 'subagent' 且 delegationDepth === 0）；
+ *   子代理会话的工具表里 edit / write **本来就该在** ⇒ 拿子代理的表当「主代理表」，
+ *   轻则走「跳过」（其实没查），重则误红（开关开着时子代理表里有 edit/write ⇒ 判红）。
+ *   挑法：先用**便宜**的办法（只解归档开头那一条会话头事件）把候选分成
+ *   「主代理会话」与「别的会话」，再在主代理会话里挑第一个有请求头的。
+ *
  * ★ 找不到就返回 null（并说清看了几个、为什么没挑到）—— **断言照样红**，
  *   判据一点没放宽：我们只是不再因为「挑错会话」而红。
  *
- * @param {number} limit 最多看几个候选（每个归档可能几十 MB，不能全扫）
+ * @param {number} limit 最多**整份解**几个候选（每个归档可能几十 MB，不能全扫）
+ * @param {number} headerLimit 最多**只看开头**几个候选（只解第一段，很便宜）
  * @returns {Promise<{file:string|null, snapshot:object|null, headers:object|null,
- *                    scanned:number, total:number, reason:string|null}>}
+ *                    scanned:number, total:number, isMainAgent:boolean,
+ *                    mainAgentCount:number, reason:string|null}>}
  */
-async function newestSessionWithHeader(limit = 8) {
+async function newestSessionWithHeader(limit = 8, headerLimit = 40) {
   const candidates = listSessions();
   if (candidates.length === 0) {
-    return { file: null, snapshot: null, headers: null, scanned: 0, total: 0, reason: '找不到任何会话归档' };
+    return { file: null, snapshot: null, headers: null, scanned: 0, total: 0, isMainAgent: false, mainAgentCount: 0, reason: '找不到任何会话归档' };
   }
-  const pool = candidates.slice(0, Math.max(1, limit));
-  for (let i = 0; i < pool.length; i += 1) {
-    const snapshot = await snapshotSession(pool[i].file);
+  // ① 只看开头那一条会话头事件 ⇒ 把候选分成「主代理会话」与「别的会话」（这一步很便宜）
+  const headerPool = candidates.slice(0, Math.max(1, headerLimit));
+  const mainAgentPool = [];
+  const otherPool = [];
+  for (const item of headerPool) {
+    const header = await readSessionHeader(item.file);
+    if (header && isMainAgent({ session: { header } })) mainAgentPool.push(item);
+    else otherPool.push(item);
+  }
+  // ② 先在**主代理会话**里挑第一个「有请求头」的
+  for (let i = 0; i < Math.min(mainAgentPool.length, limit); i += 1) {
+    const snapshot = await snapshotSession(mainAgentPool[i].file);
     const headers = snapshot.text ? collectHeaders(snapshot.text) : null;
     if (headers?.latest) {
-      return { file: pool[i].file, snapshot, headers, scanned: i + 1, total: candidates.length, reason: null };
+      return {
+        file: mainAgentPool[i].file, snapshot, headers,
+        scanned: i + 1, total: candidates.length,
+        isMainAgent: true, mainAgentCount: mainAgentPool.length, reason: null,
+      };
+    }
+  }
+  // ③ 兜底：主代理会话里没挑到 ⇒ 退回去找「任意有请求头的会话」，
+  //    但**必须说清**挑到的不是主代理会话（不能让人以为这条断言验的是主代理那一份）。
+  for (let i = 0; i < Math.min(otherPool.length, limit); i += 1) {
+    const snapshot = await snapshotSession(otherPool[i].file);
+    const headers = snapshot.text ? collectHeaders(snapshot.text) : null;
+    if (headers?.latest) {
+      return {
+        file: otherPool[i].file, snapshot, headers,
+        scanned: i + 1, total: candidates.length,
+        isMainAgent: false, mainAgentCount: mainAgentPool.length,
+        reason: `没有主代理会话的请求头（看过的 ${headerPool.length} 个候选里，主代理会话 ${mainAgentPool.length} 个都没有 request/header）`,
+      };
     }
   }
   return {
     file: null, snapshot: null, headers: null,
-    scanned: pool.length, total: candidates.length,
+    scanned: headerPool.length, total: candidates.length,
+    isMainAgent: false, mainAgentCount: mainAgentPool.length,
     reason: '所有会话归档里都没有 request/header'
-      + `（最近的 ${pool.length} 个都看过；本机共有 ${candidates.length} 个会话归档）`,
+      + `（看过的 ${headerPool.length} 个候选里没有；本机共有 ${candidates.length} 个会话归档）`,
   };
 }
 
-say('动态工具 · 真机收窄证据');
+say('工具可见性 · 真机收窄证据');
 say(`数据目录：${DATA_DIR}`);
 
 const protectNames = await loadProtectNames();
-const hiddenNames = await loadHiddenNames();
 const runtime = snapshotRuntime();
 
 if (runtime.error) {
@@ -261,18 +426,43 @@ if (!toolNames) {
 } else {
   const baselineNames = headers.baseline;
   say(`  会话：${path.basename(path.dirname(sessionFile))}`
-    + `（第 ${picked.scanned} 个候选里有请求头的；本机共 ${picked.total} 个会话归档）`);
+    + `（${picked.isMainAgent ? '主代理会话' : '非主代理会话'}；第 ${picked.scanned} 个候选里有请求头的；本机共 ${picked.total} 个会话归档）`);
   say(`  当前请求头工具数：${toolNames.length}${baselineNames ? `（收窄前同一会话是 ${baselineNames.length}）` : ''}`);
   check(toolNames.length < 150, '工具表已被收窄（远小于未收窄时的一百多个）', `${toolNames.length} 个`);
 
-  // ★ 方向一（不变）：主代理隐藏名单里的工具，对主代理就该看不见 ——
+  // ★ 方向一：主代理隐藏名单里的工具，对主代理就该看不见 ——
   //   「隐藏」是**另一种语义**（只对主代理收起、子代理保留），与「勾选决定常驻」无关。
   //   不能拿 PROTECT_TOOLS 全集来比 —— 里面有些工具来自本机没启用的插件，本来就不在表里。
-  if (!baselineNames) {
+  //
+  // ★★ 2026-12-06：这条断言**只在「主代理只读」开关打开时**才适用 ——
+  //   2026-12-05 task-54 起那条规则默认关闭（用户拍板去掉「主代理收起 edit/write」这条特殊规则）：
+  //   主代理与子代理一样，edit / write 照常看得见、照常能直接调。
+  //   开关**关着**时还要求它们从主代理表里消失 ⇒ 守的是一条用户已经取消的规则
+  //   ⇒ 本机恒定红一条（这不是代码坏了，是断言过期了）。
+  //   开关**打开**时，下面那段断言原样保留、一点不放松 ——
+  //   「隐藏真的生效」这条承诺仍然有效，真机这一层的证据不该丢。
+  //
+  // ★ 开关状态与生效隐藏名单**都从真机生效的配置里读**（profile 的配置 ⇒ 生产同一套口径），
+  //   不写死、不用内置默认值：用户改了开关或改了名单，这里读到的就是生效的那一份。
+  const effective = loadEffectiveMainAgentConfig();
+  say(`  （信息）真机生效：主代理只读开关=${effective.readOnly === null ? '读不到' : (effective.readOnly ? '开' : '关')}`
+    + `；生效隐藏名单=${effective.hidden.length ? effective.hidden.join('、') : '（空）'}`
+    + `（来源：${effective.source}）`);
+  let readOnly = null;                       // null = 读不到（既不是「开」，也不是「关」）
+  readOnly = effective.readOnly;              // ★ 变异靶子（M2）：注释掉这一行 ⇒ 开关状态读不到 ⇒ 判红
+  if (readOnly === null) {
+    check(false, '主代理隐藏名单检查（读不到只读开关状态）',
+      effective.error ?? '读不到真机生效的「主代理只读」开关');
+  } else if (readOnly === false) {
+    check(true, '主代理隐藏名单里的工具确实不在主代理表里', '（只读开关关着 ⇒ 本条不适用）');
+  } else if (!picked.isMainAgent) {
+    check(false, '主代理隐藏名单里的工具确实不在主代理表里',
+      `只读开关开着，但挑到的不是主代理会话（${picked.reason ?? '没挑到主代理会话'}）⇒ 无法核实`);
+  } else if (!baselineNames) {
     check(true, '主代理隐藏名单检查', '（归档里找不到未收窄的基准表，此项跳过）');
   } else {
     const protectSet = new Set(protectNames);
-    const hiddenSet = new Set(hiddenNames);
+    const hiddenSet = new Set(effective.hidden);
     const existedBefore = baselineNames.filter((name) => protectSet.has(name));
 
     // 主代理隐藏名单里的工具，对主代理就该看不见 —— 还在表里说明隐藏失效了
@@ -291,28 +481,32 @@ if (!toolNames) {
 //   用户原话：「保护名单就是勾选名单，这两个是一个东西，所以只留第二道关卡就好了，
 //   **不勾的就不保护**」⇒「可见」只由三样东西组成：
 //     ① 勾选的包/工具（packageVisible）② 手动常驻名单（manualResident）
-//     ③ 本插件自己的元工具 + 宿主保留名 run_code（结构上不能收，见 isNeverHidden）
+//     ③ 本插件自己的元工具 + 宿主自己拒收的那几个（结构上不能收，见 isNeverHidden）
 //
 //   ★ 保护名单**不再是第二道关**：PROTECT_HOST_TOOLS 里那些宿主原生工具
 //     （edit / write / todo_write / ask_user_question / skill）**不勾就不保护** ——
 //     被收走是**正常**的，**不能拿来判红**（旧口径就是这么误判的：
 //     少了 skill、todo_write 就报「少了不该少的 2 个」）。
-//   必须一个不少的是「结构上不可收」的那几个：本插件元工具 + 宿主保留名 run_code。
-//     依据：lib/index.js 的 isNeverHidden()（OWN_TOOL_NAMES ∪ run_code）
-//           与 computeDenyList() 里的 protectNames = [...OWN_TOOL_NAMES, 'run_code']。
-//   ★ 期望集合从生产代码取（lib/index.js 导出的 META_TOOLS），不写死名字 ——
-//     生产改了元工具的名字，这条自检自动跟上。
+//   必须一个不少的是「结构上不可收」的那几个：本插件元工具 + 宿主自己拒收的那几个。
+//     依据：lib/index.js 的 isNeverHidden()（锁名单口径）与 restrictWithHostReport()
+//           （宿主不收的名字靠**宿主自己的报错**认出来，生产代码逐名记进
+//            runtime.json 的 diagnose.restrictRejectedNames）。
+//   ★ 期望集合**全部从生产代码/运行读数取，不写死任何工具名** ——
+//     本插件元工具取 lib/index.js 导出的 META_TOOLS，
+//     宿主拒收的那几个取 runtime.json 的读数；
+//     生产改了元工具的名字、或宿主换了保留名，这条自检自动跟上。
 //   ★ 这一段**故意放在 if/else 外面**：工具表读不到时也照样判
 //     （读不到 ≠ 没问题；旧口径在这里会「跳过」，等于放过）。
-const structuralNames = [...META_TOOLS, 'run_code'];
-//   run_code 是「宿主保留的传输名」：宿主表里本来就没有它 ⇒ 不强求
+const structuralNames = [...META_TOOLS];
+//   宿主自己拒收的那几个名字：宿主表里本来就没有它们 ⇒ 不强求
 //   （不能要求宿主造一个不存在的工具）。判据：这个会话的请求头里**出现过**它。
 const everSeen = new Set(headers?.everSeen ?? []);
-const mustStay = structuralNames.filter((name) => (name === 'run_code' ? everSeen.has(name) : true));
+const hostRejected = Array.isArray(diag.restrictRejectedNames) ? diag.restrictRejectedNames : [];
+const mustStay = [...structuralNames, ...hostRejected.filter((name) => everSeen.has(name))];
 const observed = new Set(toolNames ?? []);
 const missingStructural = mustStay.filter((name) => !observed.has(name));
 check(missingStructural.length === 0,
-  '结构上不可收的那几个（本插件元工具 + 宿主保留名）收窄后一个不少',
+  '结构上不可收的那几个（本插件元工具 + 宿主自己拒收的）收窄后一个不少',
   missingStructural.length === 0
     ? `${mustStay.length} 个全在：${mustStay.join('、')}`
     : `少了 ${missingStructural.length} 个：${missingStructural.join('、')}`);
@@ -349,6 +543,14 @@ const MUTATIONS = [
     needle: '      const names = tools.map((tool) => tool.name);',
     comment: '      /* 变异：这一行已删 */',
     expect: '结构上不可收的那几个',
+  },
+  {
+    // ★ 这条守的是「开关状态读不到时必须判红」：把那行注释掉 ⇒ readOnly 仍是 null
+    //   ⇒ 脚本报「读不到只读开关状态」⇒ 当场变红（不许静默当成「开关关着 ⇒ 跳过」）。
+    name: 'M2 读「主代理只读」开关状态那一行',
+    needle: '  readOnly = effective.readOnly;',
+    comment: '  /* 变异：这一行已删 */',
+    expect: '主代理隐藏名单',
   },
 ];
 

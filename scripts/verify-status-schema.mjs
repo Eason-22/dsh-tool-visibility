@@ -8,8 +8,8 @@
  *     · value.lastAssemble must be an object
  *     · value.signalDepth must be an integer
  *   现在插件还活着、还在被改的工具有两个：
- *     · dynamic_tools_list   —— 列出工具清单（概览 / 明细）
- *     · dynamic_tools_invoke —— 按名字代理执行一个当前看不见的工具
+ *     · tool_visibility_list   —— 列出工具清单（概览 / 明细）
+ *     · tool_visibility_invoke —— 按名字代理执行一个当前看不见的工具
  *   所以这个脚本改成守这两个工具：**它们的每一个对象字面量 return 都必须过 pruneNulls**。
  *   （文件名里的 "status" 是历史包袱 —— 那个工具没了，但这个坑还在，别按名字猜它守什么。）
  *
@@ -23,8 +23,8 @@
  * 判据（每条都必须过）：
  *   1. pruneNulls 还在，且语义没变：数字 0 / false / 空串 / 空数组 / 空对象都留；
  *      Buffer / Date 这类非普通对象原样返回；值为 null 的键被删掉。
- *   2. dynamic_tools_list 的 4 个 return 全过 pruneNulls，且没有一个裸的对象字面量 return。
- *   3. dynamic_tools_invoke 的 3 个 return 全过 pruneNulls，且没有一个裸的对象字面量 return。
+ *   2. tool_visibility_list 的 4 个 return 全过 pruneNulls，且没有一个裸的对象字面量 return。
+ *   3. tool_visibility_invoke 的 4 个 return 全过 pruneNulls，且没有一个裸的对象字面量 return。
  *   4. 用这两个工具的**真实返回形状**过一遍 pruneNulls：
  *      自己造的字段里一个 null 都不剩；透传字段（value / content）一个字节都没被动过。
  */
@@ -122,31 +122,34 @@ if (typeof prune === 'function') {
 
   if (listSrc) {
     check(
-      'dynamic_tools_list 的 4 个 return 都过 pruneNulls',
+      'tool_visibility_list 的 4 个 return 都过 pruneNulls',
       countWrapped(listSrc) === 4,
       `实际 ${countWrapped(listSrc)} 处`,
     );
     check(
-      'dynamic_tools_list 没有裸的对象字面量 return',
+      'tool_visibility_list 没有裸的对象字面量 return',
       countBare(listSrc) === 0,
       `实际 ${countBare(listSrc)} 处`,
     );
   }
   if (invokeSrc) {
     check(
-      'dynamic_tools_invoke 的 3 个 return 都过 pruneNulls',
-      countWrapped(invokeSrc) === 3,
+      // ★ 2026-12-05（task-52）：第 4 个 return 是「受保护的底线工具不许走代理」那条拒绝路径
+      //   （edit / write / todo_write / ask_user_question / skill —— 代理调用不产生
+      //   宿主会话事件里的 tool/call ⇒ 下游插件核验同意会永远失败 ⇒ 必须原生调用）。
+      'tool_visibility_invoke 的 4 个 return 都过 pruneNulls',
+      countWrapped(invokeSrc) === 4,
       `实际 ${countWrapped(invokeSrc)} 处`,
     );
     check(
-      'dynamic_tools_invoke 没有裸的对象字面量 return',
+      'tool_visibility_invoke 没有裸的对象字面量 return',
       countBare(invokeSrc) === 0,
       `实际 ${countBare(invokeSrc)} 处`,
     );
   }
 
   // ── ④ 用两个工具的真实返回形状过一遍 ──
-  // dynamic_tools_list 的四个分支（照 lib/index.js 的源码抄的形状）
+  // tool_visibility_list 的四个分支（照 lib/index.js 的源码抄的形状）
   const listShapes = {
     '取不到清单': {
       ok: false, mode: 'detail', keyword: '记忆', package: '', total: 0, matched: 0,
@@ -175,11 +178,11 @@ if (typeof prune === 'function') {
   for (const [name, shape] of Object.entries(listShapes)) {
     const cleaned = prune(shape);
     const nulls = findNullPaths(cleaned);
-    check(`dynamic_tools_list 的「${name}」返回里没有 null`, nulls.length === 0, nulls.join(', '));
+    check(`tool_visibility_list 的「${name}」返回里没有 null`, nulls.length === 0, nulls.join(', '));
   }
   const cleanedDetail = prune(listShapes['明细']);
   check(
-    'dynamic_tools_list 的字段值原样保留',
+    'tool_visibility_list 的字段值原样保留',
     cleanedDetail.total === 214
       && cleanedDetail.matched === 1
       && cleanedDetail.tools[0].name === 'mnemon_recall'
@@ -187,7 +190,7 @@ if (typeof prune === 'function') {
       && cleanedDetail.tools[0].matchedBy === '工具名命中',
   );
 
-  // dynamic_tools_invoke 的四个分支（value / content 是**下游原样透传**，不许动）
+  // tool_visibility_invoke 的四个分支（value / content 是**下游原样透传**，不许动）
   const PASSTHROUGH = ['value', 'content'];
   const invokeShapes = {
     'tool 是空的': {
@@ -206,6 +209,14 @@ if (typeof prune === 'function') {
       ok: false, tool: 'x', isError: true, content: [{ type: 'text', text: 'boom' }],
       value: null, text: 'boom', error: 'boom', note: '「x」自己报了错：看 error（原文）与 content。',
     },
+    // ★ 2026-12-05（task-52）：第 5 个分支 —— 受保护的底线工具不许走代理。
+    //   代理调用不产生宿主会话事件里的 tool/call ⇒ 下游插件（dsh-secret-vault）
+    //   靠那条事件核验「用户同意了」⇒ 代理调用永远 not-approved ⇒ 必须原生调用。
+    '受保护工具被拒': {
+      ok: false, tool: 'ask_user_question', isError: true, content: [], value: null,
+      text: '「ask_user_question」是受保护的宿主工具，必须原生调用，不能走代理。',
+      error: '', note: '已拒绝：「ask_user_question」必须原生调用（它是受保护的宿主工具）。',
+    },
   };
   for (const [name, shape] of Object.entries(invokeShapes)) {
     const cleaned = prune(shape, PASSTHROUGH);
@@ -214,14 +225,14 @@ if (typeof prune === 'function') {
     delete envelope.value;
     delete envelope.content;
     const nulls = findNullPaths(envelope);
-    check(`dynamic_tools_invoke 的「${name}」自己造的字段里没有 null`, nulls.length === 0, nulls.join(', '));
+    check(`tool_visibility_invoke 的「${name}」自己造的字段里没有 null`, nulls.length === 0, nulls.join(', '));
     check(
-      `dynamic_tools_invoke 的「${name}」原样透传 value`,
+      `tool_visibility_invoke 的「${name}」原样透传 value`,
       cleaned.value === shape.value,
       'value 被改动了',
     );
     check(
-      `dynamic_tools_invoke 的「${name}」原样透传 content`,
+      `tool_visibility_invoke 的「${name}」原样透传 content`,
       JSON.stringify(cleaned.content) === JSON.stringify(shape.content),
       'content 被改动了',
     );

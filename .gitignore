@@ -13,3 +13,6 @@ node_modules/
 
 # 网页实测的截图与脚本（临时产物，不提交）
 tmp-webverify/
+
+# 任务临时产物（CodeKG 授权清单 / 临时验证脚本）—— 不进版本库
+scripts/.task-*

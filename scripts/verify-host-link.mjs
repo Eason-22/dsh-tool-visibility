@@ -2,7 +2,7 @@
  * scripts/verify-host-link.mjs —— 宿主加载的是软链，才算「改完生效」。
  *
  * 这条验证证明什么：
- *   1. profile 的 node_modules/dsh-dynamic-tools 存在；
+ *   1. profile 的 node_modules/dsh-tool-visibility 存在；
  *   2. 它是**软链**（不是一份复制品）—— 复制品意味着改源码对宿主没有任何影响；
  *   3. 软链指向的就是本仓库这个插件目录；
  *   4. 宿主那份 lib/index.js 与仓库里这份的 sha256 **完全一致**（同一份文件）；
@@ -68,7 +68,7 @@ const profileDir = process.env.DSH_PROFILE_DIR
       : 'desktop',
   );
 
-const linkPath = path.join(profileDir, 'node_modules', 'dsh-dynamic-tools');
+const linkPath = path.join(profileDir, 'node_modules', 'dsh-tool-visibility');
 const repoIndex = path.join(pluginDir, 'lib', 'index.js');
 
 console.log(`  [信息] 插件源码目录：${pluginDir}`);

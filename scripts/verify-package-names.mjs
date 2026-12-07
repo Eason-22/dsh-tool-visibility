@@ -61,7 +61,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const USAGE_PATH = path.join(HERE, 'usage-raw.json');
 const OWNERSHIP_PATH = path.join(
   process.env.DSH_HOME?.trim() || path.join(os.homedir(), '.dsh'),
-  'storages', 'dsh-dynamic-tools', 'tool-ownership.json',
+  'storages', 'dsh-tool-visibility', 'tool-ownership.json',
 );
 
 /* ---------- 命令行参数 ---------- */

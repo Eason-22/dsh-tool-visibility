@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 把 profile 里 dsh-dynamic-tools 的常驻名单改成「全部勾选」。
+// 把 profile 里 dsh-tool-visibility 的常驻名单改成「全部勾选」。
 //
 // ★ 为什么（2026-12-05）：用户拍板「这个插件要发插件市场，默认就是全部勾选，
 //   让用户自己看统计后取消不勾的」。但当时 profile 里存的是**窄名单**
@@ -32,7 +32,7 @@ const opt = (name) => {
 };
 const APPLY = args.includes('--apply');
 const profileDir = opt('--profile') || 'C:/Users/Administrator/.dsh/profiles/desktop';
-const PLUGIN_ID = 'dsh-dynamic-tools';
+const PLUGIN_ID = 'dsh-tool-visibility';
 const ALL_SELECTED = '__all__';
 
 const overlayPath = path.join(profileDir, 'cordis.patch.yml');

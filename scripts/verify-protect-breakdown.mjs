@@ -50,7 +50,7 @@ const OWNERS = new Map([
   ['goal_query', 'dsh-goal-contract'],
   ['goal_contract', 'dsh-goal-contract'],
   ['codekg_workflow', 'dsh-codekg'],
-  ['dynamic_tools_list', 'dsh-dynamic-tools'],
+  ['tool_visibility_list', 'dsh-tool-visibility'],
   ['continuum_restart', 'dsh-autorestart'],
   // 宿主内置（alwaysResident）—— 这 9 个正是 task-82 漏掉的那批
   ['subagent', 'dsh-native-team-shell'],
@@ -105,7 +105,7 @@ check(
 
 // ★ 2026-12-05（task-36）：这 9 个改前靠 HOST_BUILTIN_TOOLS[...].alwaysResident 受保护；
 //   那个字段同时把设置页里的它们**锁死**（取消不了）⇒ task-36 删了它
-//   （用户原话：只有本插件自己的 dynamic_tools_* 才锁死，其它工具一律用户可取消）。
+//   （用户原话：只有本插件自己的 tool_visibility_* 才锁死，其它工具一律用户可取消）。
 //   ⇒ 现在它们是「默认勾选、用户可取消」⇒ 保护集合里**不该**有它们。
 //   ★ 锁死范围本身的钉子在 scripts/verify-lock-scope.mjs。
 console.log('② 官方协作工具那 9 个不再受保护（用户可取消）');
@@ -141,7 +141,7 @@ check(
 console.log('④ 关键工具必须受保护');
 
 const MUST_PROTECT = [
-  'goal_query', 'goal_contract', 'codekg_workflow', 'dynamic_tools_list',
+  'goal_query', 'goal_contract', 'codekg_workflow', 'tool_visibility_list',
   'continuum_restart', 'edit', 'write', 'ops_bash',
 ];
 const missingMust = MUST_PROTECT.filter((n) => !setProtected.has(n));
@@ -159,7 +159,7 @@ console.log('⑤ 反证：机制真的在按包展开（去掉一个包 ⇒ 它�
 const withoutCodekg = protectedToolsFrom({
   owners: OWNERS,
   toolNames: TOOL_NAMES,
-  packages: ['dsh-goal-contract', 'dsh-dynamic-tools', 'dsh-autorestart'],
+  packages: ['dsh-goal-contract', 'dsh-tool-visibility', 'dsh-autorestart'],
 });
 check(
   '去掉 dsh-codekg 后，codekg_workflow 失去保护（证明保护来自「按包展开」，不是写死的名单）',
@@ -255,13 +255,16 @@ const FIXED_OWNERSHIP = {
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-breakdown-'));
   process.env.DSH_HOME = tmpHome;   // ★ 诊断与 runtime.json 都落这里（绝不碰真机）
 
-  const { setRuntimeOwnership } = await import('../lib/packages.js');
+  const { setRuntimeOwnership, isLockedToolName } = await import('../lib/packages.js');
   const plugin = await import('../lib/index.js');
+  // ★ 本插件元工具的**唯一出处**（lib/index.js 导出的 META_TOOLS）——
+  //   断言从这里现取，**不写死任何工具名**（方案铁律）。
+  const { META_TOOLS } = plugin;
 
   // 造一份**确定的**工具表：受保护的 + 常驻的 + 该被收的。
   const ALL_NAMES = [
     // 受保护（按包）
-    'goal_query', 'goal_contract', 'codekg_workflow', 'dynamic_tools_list', 'continuum_restart',
+    'goal_query', 'goal_contract', 'codekg_workflow', 'tool_visibility_list', 'continuum_restart',
     // ★ 宿主声明 alwaysResident 的 9 个（task-82 漏掉的就是这批）
     'subagent', 'subagent_fork',
     'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
@@ -273,7 +276,7 @@ const FIXED_OWNERSHIP = {
   ];
   const OWNERS_MAP = new Map([
     ['goal_query', 'dsh-goal-contract'], ['goal_contract', 'dsh-goal-contract'],
-    ['codekg_workflow', 'dsh-codekg'], ['dynamic_tools_list', 'dsh-dynamic-tools'],
+    ['codekg_workflow', 'dsh-codekg'], ['tool_visibility_list', 'dsh-tool-visibility'],
     ['continuum_restart', 'dsh-autorestart'],
     ['subagent', 'dsh-native-team-shell'], ['subagent_fork', 'dsh-native-team-shell'],
     ['team_task_create', 'dsh-native-team-shell'], ['team_task_get', 'dsh-native-team-shell'],
@@ -316,7 +319,9 @@ const FIXED_OWNERSHIP = {
     },
   };
 
-  plugin.apply(fakeCtx, { narrow: true, packageResident: true });
+  // ★ mainAgentReadOnly: true —— 「主代理隐藏」那条规则**默认关着**了（2026-12-05 task-54），
+  //   而本单要验的正是「那条规则开着时 edit / write 对主代理被收」这件事 ⇒ 必须**显式打开**。
+  plugin.apply(fakeCtx, { narrow: true, packageResident: true, mainAgentReadOnly: true });
   // ★ 归属必须**在 apply 之后**再设（apply 内部会算一遍并写进全局槽位）。
   // ★ 固定归属夹具（FIXED_OWNERSHIP）与本脚本自己的 OWNERS_MAP **合并**：
   //   OWNERS_MAP 更具体（含 goal_* / codekg_* / continuum_restart 这些本脚本专用工具名），
@@ -340,7 +345,7 @@ const FIXED_OWNERSHIP = {
   }
 
   // 读它写出来的 runtime.json
-  const runtimePath = path.join(tmpHome, 'storages', 'dsh-dynamic-tools', 'runtime.json');
+  const runtimePath = path.join(tmpHome, 'storages', 'dsh-tool-visibility', 'runtime.json');
   let diag = null;
   try {
     diag = JSON.parse(fs.readFileSync(runtimePath, 'utf8')).diagnose || null;
@@ -358,7 +363,7 @@ const FIXED_OWNERSHIP = {
   const diagProtected = new Set(pb?.protected || []);
   const diagCollectible = new Set(pb?.collectible || []);
   // ★ 例外（用户定的规则，lib/packages.js 的 MAIN_AGENT_HIDDEN）：
-  //   edit / write 对**主代理**是要收起的（主代理偏只读，逼它派活）。
+  //   edit / write 对**主代理**是要收起的（「主代理只读」开关打开时，逼它派活）。
   const MAIN_AGENT_ONLY = new Set(['edit', 'write']);
 
   if (pb) {
@@ -374,29 +379,37 @@ const FIXED_OWNERSHIP = {
       `只在诊断里=${onlyDiag.join('、') || '无'} ｜ 只在真机里=${onlyActual.join('、') || '无'} ｜ 诊断 ${diagCollectible.size} 个 / 真机 ${actualDenied.size} 个`,
     );
 
-    // ★★ 核心判据（**2026-12-04 task-105 之后的口径**）：
-    //   诊断写的「受保护」现在**只是**「结构上不可收」的那几个 ——
-    //   本插件自己的元工具 + 宿主保留名 run_code（lib/index.js 的 OWN_TOOL_NAMES
-    //   与 isNeverHidden）。**保护名单不再是一道独立的关**，
-    //   它的工具去留由「勾选」决定（见 computeDenyList 的 visible 三个来源）。
-    //   ⇒ 这条断言改成钉**当前契约**：诊断报的受保护集合**恰好**是那几个，不多不少。
-    //   ★ 不是把断言放松了：原来那条要求「含 17 个旧保护名单工具」，
-    //     那是**已被拆掉的那道关**（拆第三道关那批单）——留着它就等于要求旧机制复活。
-    const STRUCTURAL_PROTECTED = [
-      'dynamic_tools_list', 'dynamic_tools_invoke', 'run_code',
-    ];
-    const missingProtected = STRUCTURAL_PROTECTED.filter((n) => !diagProtected.has(n));
-    const extraProtected = [...diagProtected].filter((n) => !STRUCTURAL_PROTECTED.includes(n)).sort();
+    // ★★ 核心判据（**2026-12-06 三态口径**）：
+    //   诊断报的「受保护集合」= 三态里 **🟢 常驻中锁住的那批**（本插件自己的元工具）。
+    //   ★ 期望集合**从代码里现取**（lib/index.js 的 META_TOOLS —— 本插件元工具的唯一出处），
+    //     **不写死任何工具名**（方案铁律：不许写死工具名或前缀）。
+    //     旧口径那份手写的名字清单（含宿主保留的传输名）已随「删死代码」那批一起作废 ——
+    //     照抄它 = 把一个已经不存在的东西钉死在这儿。
+    //   ★ 再加一条**锁口径**断言：受保护的每一个都必须满足 isLockedToolName
+    //     （lib/packages.js 的唯一口径）⇒ 它们确实落在「🟢 常驻里锁住的那批」，
+    //     而不是「碰巧被算成受保护」。
+    //   ★ 不是把断言放松了：期望集合仍然要求**不多不少**，
+    //     只是期望值从「手写名单」改成「代码里的唯一出处 + 锁口径」。
+    const EXPECTED_PROTECTED = new Set(META_TOOLS);
+    const missingProtected = [...EXPECTED_PROTECTED].filter((n) => !diagProtected.has(n));
+    const extraProtected = [...diagProtected].filter((n) => !EXPECTED_PROTECTED.has(n)).sort();
     check(
-      `诊断报的受保护集合恰好是「结构上不可收」的那 ${STRUCTURAL_PROTECTED.length} 个（本插件元工具 + run_code）`,
+      `诊断报的受保护集合恰好是本插件自己的元工具（三态里 🟢 常驻中锁住的那批，共 ${EXPECTED_PROTECTED.size} 个）`,
       missingProtected.length === 0 && extraProtected.length === 0,
       '不多不少',
       `少了 ${missingProtected.length} 个：${missingProtected.join('、') || '无'}｜多了 ${extraProtected.length} 个：${extraProtected.join('、') || '无'}`,
     );
+    const notLocked = [...diagProtected].filter((n) => !isLockedToolName(n)).sort();
+    check(
+      '诊断报的受保护集合逐名都满足锁口径（isLockedToolName）⇒ 它们就是「🟢 常驻里锁住的那批」',
+      notLocked.length === 0,
+      '一个都锁着',
+      `没锁住的 ${notLocked.length} 个：${notLocked.join('、') || '无'}`,
+    );
 
     // ★★ 安全性质：受保护的**一个都不许**真被 deny。
     //   ★ 例外（用户定的规则，lib/packages.js 的 MAIN_AGENT_HIDDEN）：
-    //     edit / write 对**主代理**是要收起的（主代理偏只读，逼它派活），
+    //     edit / write 对**主代理**是要收起的（「主代理只读」开关打开时，逼它派活），
     //     它们虽在保护名单里（对子代理可见），主代理这边照样被收。
     //     ⇒ 这两个不算「保护没赢」，它们走的是另一条规则。
     const protectedDenied = [...diagProtected]
@@ -476,7 +489,9 @@ const FIXED_OWNERSHIP = {
       console.log(`  [信息] 只在 provider 里：${onlyProvider.join('、') || '无'}`);
       console.log(`  [信息] 只在诊断里：${onlyDiagnose.join('、') || '无'}`);
       // ★★ 两边的保护集**不再是同一份**（2026-12-04 task-105 之后）：
-      //   · 诊断报的 protected = 「结构上不可收」的那几个（本插件元工具 + run_code）；
+      //   · 诊断报的 protected = 「结构上不可收」的那几个（**本插件自己的元工具**；
+      //     2026-12-06 单 1 起那个宿主保留的传输名**不再写死** ⇒ 宿主不让收的那些
+      //     一律由宿主自己的口径认出来，落在三态的「🟡 收不掉」那一类里）；
       //   · provider 的 protectedNames = 宿主那套「保护名单」口径（逐名 isProtectedTool）。
       //   lib/index.js 的 diagnose 注释里写明了：两者**不要互相校**（口径不同）。
       //   ⇒ 这里改钉**真正要成立的那条**：不存在「一边算保护、另一边算可收」的工具 ——
@@ -581,6 +596,138 @@ const FIXED_OWNERSHIP = {
       && [...tampered].filter((n) => !judged.has(n)).length > 0,
     '既少了 goal_query，又多了 fake_protected_tool',
     `少=${[...judged].filter((n) => !tampered.has(n)).join('、') || '无'} 多=${[...tampered].filter((n) => !judged.has(n)).join('、') || '无'}`,
+  );
+}
+
+/* ---------- ⑪ 三态判定：每个工具恰好一个状态（互斥且完备）+ 判定顺序 + 🟡 零写死名字 ---------- */
+
+console.log('⑪ 三态判定（🟢 常驻 / 🔵 已收起 / 🟡 收不掉）：互斥、完备、判定顺序、🟡 零写死名字');
+
+{
+  const { computeToolStates } = await import('../lib/index.js');
+  const { SELF_TOOL_NAME_PREFIX } = await import('../lib/packages.js');
+
+  // ★ 全部用**合成名字**（仓里任何地方都没有这些名字）——
+  //   守卫**不许写死任何真实工具名或前缀**（方案铁律：不许写死工具名或前缀）。
+  //   「锁住」那一档靠**前缀规则**造出来（自己插件的前缀 + 一个合成后缀），
+  //   「宿主不让收」那一档靠**把名字排除在宿主可收名单之外**造出来 —— 两档都不是写死的名单。
+  const LOCKED_ONLY = `${SELF_TOOL_NAME_PREFIX}zzz_guard_locked`;
+  const LOCKED_AND_HOST = `${SELF_TOOL_NAME_PREFIX}zzz_guard_locked_and_host`;
+  const HOST_ONLY = 'zzz_guard_host_only';
+  const HOST_AND_PICKED = 'zzz_guard_host_and_picked';
+  const PICKED_ONLY = 'zzz_guard_picked_only';
+  const PLAIN = 'zzz_guard_plain';
+
+  const UNIVERSE = [LOCKED_ONLY, LOCKED_AND_HOST, HOST_ONLY, HOST_AND_PICKED, PICKED_ONLY, PLAIN];
+  const RESTRICTABLE = [LOCKED_ONLY, LOCKED_AND_HOST, PICKED_ONLY, PLAIN];
+
+  /** 一份**最小**的假 runtime（判定层要的那几样：config / log / diagnose）。 */
+  const fakeRuntime = (residentTools) => ({
+    config: {
+      narrow: true,
+      packageResident: false,     // 「按包常驻」关掉 ⇒ 只有「按名字勾选」这一档能造出 🟢
+      mainAgentReadOnly: false,
+      residentPackages: [],
+      residentTools,
+      packageOverrides: {},
+    },
+    log: { warn() {}, info() {}, log() {}, debug() {} },
+    diagnose: {},
+    protectErrorsLogged: false,
+  });
+  /** 一份**最小**的假会话 ctx：tools.view(agent) 就是宿主那一轮的视图。 */
+  const fakeScopeCtx = (restrictableNames, knownNames) => ({
+    tools: {
+      view: () => ({ restrictableNames: [...restrictableNames], knownNames: [...knownNames] }),
+    },
+  });
+  const fakeAgent = { id: 'zzz-guard-agent', session: { header: { origin: 'subagent' } } };
+
+  const states = computeToolStates(
+    fakeRuntime([PICKED_ONLY]),
+    fakeScopeCtx(RESTRICTABLE, UNIVERSE),
+    fakeAgent,
+  );
+  const R = states?.resident instanceof Set ? states.resident : new Set();
+  const H = states?.hidden instanceof Set ? states.hidden : new Set();
+  const U = states?.unrestrictable instanceof Set ? states.unrestrictable : new Set();
+  const universe = new Set(Array.isArray(states?.universe) ? states.universe : []);
+
+  check(
+    '三态判定跑通了（没有算错、没有报错）',
+    !states?.error && universe.size > 0,
+    '没有 error',
+    `error=${states?.error ?? '（无）'}｜全集 ${universe.size} 个`,
+  );
+
+  // ① 互斥：同一个工具不会同时落进两类。
+  const overlapRH = [...R].filter((n) => H.has(n));
+  const overlapRU = [...R].filter((n) => U.has(n));
+  const overlapHU = [...H].filter((n) => U.has(n));
+  check(
+    '三态**互斥**（同一个工具不会同时落进两类）',
+    overlapRH.length === 0 && overlapRU.length === 0 && overlapHU.length === 0,
+    '三对交集全空',
+    `常驻∩收起=${overlapRH.join('、') || '无'}｜常驻∩收不掉=${overlapRU.join('、') || '无'}｜收起∩收不掉=${overlapHU.join('、') || '无'}`,
+  );
+
+  // ② 完备：三类加起来 = 宿主这一轮报出来的工具全集（一个不多、一个不少）。
+  const notClassified = [...universe].filter((n) => !(R.has(n) || H.has(n) || U.has(n)));
+  const notInUniverse = [...R, ...H, ...U].filter((n) => !universe.has(n));
+  check(
+    '三态**完备**（三类加起来 = 宿主报出来的工具全集，一个不多一个不少）',
+    notClassified.length === 0 && notInUniverse.length === 0,
+    '并集 == 全集',
+    `没归类的 ${notClassified.length} 个：${notClassified.join('、') || '无'}｜不在全集里的 ${notInUniverse.length} 个：${notInUniverse.join('、') || '无'}｜三类 ${R.size + H.size + U.size} / 全集 ${universe.size}`,
+  );
+
+  // ③ 判定顺序：① 锁名单 → ② 宿主不让收 → ③ 用户勾了 → ④ 都没命中。
+  check(
+    '① 锁名单里的 → 🟢 常驻（哪怕宿主说它收不掉，也仍然是 🟢，**不是** 🟡）',
+    R.has(LOCKED_AND_HOST) && !U.has(LOCKED_AND_HOST),
+    '落在常驻里',
+    `常驻=${R.has(LOCKED_AND_HOST)}｜收不掉=${U.has(LOCKED_AND_HOST)}`,
+  );
+  check(
+    '② 宿主不让收的 → 🟡 收不掉（用户勾了也仍然是 🟡，**不是** 🟢）',
+    U.has(HOST_AND_PICKED) && !R.has(HOST_AND_PICKED),
+    '落在收不掉里',
+    `收不掉=${U.has(HOST_AND_PICKED)}｜常驻=${R.has(HOST_AND_PICKED)}`,
+  );
+  check(
+    '③ 用户勾了 → 🟢 常驻',
+    R.has(PICKED_ONLY) && !H.has(PICKED_ONLY),
+    '落在常驻里',
+    `常驻=${R.has(PICKED_ONLY)}｜收起=${H.has(PICKED_ONLY)}`,
+  );
+  check(
+    '④ 都没命中 → 🔵 已收起',
+    H.has(PLAIN) && !R.has(PLAIN) && !U.has(PLAIN),
+    '落在收起里',
+    `收起=${H.has(PLAIN)}｜常驻=${R.has(PLAIN)}｜收不掉=${U.has(PLAIN)}`,
+  );
+
+  // ⑤ 🟡 零写死名字：**同一批合成名字**，宿主这次说「能收」⇒ 它变成 🔵；
+  //    宿主说「不能收」⇒ 它变成 🟡 ⇒ 判定完全跟着宿主口径走，代码里没有任何写死的名字。
+  const states2 = computeToolStates(
+    fakeRuntime([PICKED_ONLY]),
+    fakeScopeCtx([...RESTRICTABLE, HOST_ONLY, HOST_AND_PICKED], UNIVERSE),
+    fakeAgent,
+  );
+  const H2 = states2?.hidden instanceof Set ? states2.hidden : new Set();
+  const U2 = states2?.unrestrictable instanceof Set ? states2.unrestrictable : new Set();
+  check(
+    '🟡 那一类**零写死工具名**（同一批合成名字：宿主说能收 ⇒ 变 🔵，说不能收 ⇒ 变 🟡 ⇒ 全跟着宿主口径走）',
+    H2.has(HOST_ONLY) && !U2.has(HOST_ONLY),
+    '宿主说能收 ⇒ 它进收起',
+    `收起=${H2.has(HOST_ONLY)}｜收不掉=${U2.has(HOST_ONLY)}（第一轮它是收不掉的：${U.has(HOST_ONLY)}）`,
+  );
+  check(
+    '🟡 那一类**只由宿主口径决定**（宿主没报进可收名单的那些，**全部**落在 🟡 里，一个不落进 🔵）',
+    [...U].every((n) => !R.has(n) && !H.has(n))
+      && [...H].every((n) => RESTRICTABLE.includes(n)),
+    '🟡 与 🔵 互不重叠，且 🔵 全在宿主可收名单里',
+    `🟡=${[...U].join('、') || '无'}｜🔵=${[...H].join('、') || '无'}｜宿主可收名单=${RESTRICTABLE.join('、')}`,
   );
 }
 

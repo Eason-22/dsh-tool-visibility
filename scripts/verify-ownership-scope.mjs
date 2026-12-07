@@ -8,7 +8,7 @@
  *   决定了「哪些工具出现在设置页上」。
  *
  *   口径错一次的后果（真机实测）：发布层工具（dsh-ops 的 ops_*、本插件的
- *   dynamic_tools_*）落在**会话自己那一层**，而 restrictableNames **只收 inherited**
+ *   tool_visibility_*）落在**会话自己那一层**，而 restrictableNames **只收 inherited**
  *   （全局层 + 祖先层）—— 宿主 dsh-tools/src/index.ts:199-227 的 view()：
  *     for (const [name] of inherited) { knownNames.add(name); restrictableNames.add(name); ... }
  *     if (own !== undefined) { for (const [name] of own.tools.entries()) { knownNames.add(name); ... } }
@@ -106,7 +106,7 @@ function functionSource(text, name) {
 const GLOBAL_LAYER = ['ops_bash', 'ops_grep', 'ops_glob'];
 const OWN_LAYER = [
   'ops_discover_tools', 'ops_inspect_local_file',
-  'dynamic_tools_list', 'dynamic_tools_invoke',
+  'tool_visibility_list', 'tool_visibility_invoke',
   'continuum_restart', 'continuum_status',
   'goal_contract',
 ];
@@ -140,7 +140,7 @@ check(
       const got = collectRestrictableNames(fakeAgent(fullView));
       return Array.isArray(got) && got.length === GLOBAL_LAYER.length
         && GLOBAL_LAYER.every((n) => got.includes(n))
-        && !got.includes('dynamic_tools_invoke');
+        && !got.includes('tool_visibility_invoke');
     } catch { return false; }
   })(),
 );

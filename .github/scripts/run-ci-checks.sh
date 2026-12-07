@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# CI 里跑的自检集合（与 scripts/run-all-checks.mjs 的口径一致，但排除两条「需要真实宿主」的自检）。
+#
+# ★ 为什么不直接跑 `node scripts/run-all-checks.mjs`：
+#   下面两条自检要**真实的 DSH 宿主**才能取证，干净的 CI runner 上没有宿主 ⇒ 必然红。
+#   红的是「环境不具备」，不是「代码坏了」—— 那种红留在 CI 里只会让人忽略 CI。
+#     verify-live-narrow  —— 要 runtime.json（宿主真的收窄过一次）+ 会话归档里的 request/header
+#     verify-protect-list  —— 要宿主真实的工具表（要定位到装着本插件的 profile/node_modules）
+#   这两条在维护者的机器上跑 `npm test`（43 条全跑，退出码非 0 即不过）。
+#
+# ★ 排除名单必须与本文件一起改：宿主条件变了（CI 能拿到宿主了）就把这两条加回来。
+#
+# 用法：bash .github/scripts/run-ci-checks.sh
+# 退出码：0 = 全部通过；1 = 有自检挂了。
+set -uo pipefail
+
+cd "$(dirname "$0")/../.." || exit 1
+
+# 需要真实 DSH 宿主才能取证的自检（CI 里跳过，理由见上）
+HOST_ONLY="verify-live-narrow.mjs verify-protect-list.mjs"
+
+# 失败行的识别口径：与 scripts/run-all-checks.mjs 一致
+#   ^\s*\[FAIL\] —— 带缩进的方括号写法
+#   ^\s*FAIL\b  —— 行首就是 FAIL 的老写法
+FAIL_LINE_RE='^[[:space:]]*(\[FAIL\]|FAIL\b)'
+
+total=0
+skipped=0
+failed=0
+
+for f in scripts/verify-*.mjs scripts/verify-client-load.cjs; do
+  name=$(basename "$f")
+  case " $HOST_ONLY " in
+    *" $name "*)
+      skipped=$((skipped + 1))
+      echo "SKIP  $name（需要真实 DSH 宿主，见本文件头的说明）"
+      continue
+      ;;
+  esac
+  total=$((total + 1))
+  out=$(node "$f" 2>&1)
+  code=$?
+  if [ "$code" -ne 0 ]; then
+    failed=$((failed + 1))
+    echo "FAIL  $name（退出码 $code）"
+    printf '%s\n' "$out" | tail -20 | sed 's/^/      /'
+    continue
+  fi
+  if printf '%s\n' "$out" | grep -qE "$FAIL_LINE_RE"; then
+    failed=$((failed + 1))
+    echo "FAIL  $name（有 FAIL 行）"
+    printf '%s\n' "$out" | grep -E "$FAIL_LINE_RE" | head -5 | sed 's/^/      /'
+    continue
+  fi
+  echo "PASS  $name"
+done
+
+echo ""
+echo "共 $total 条 CI 自检：通过 $((total - failed))，失败 $failed，跳过（需要宿主） $skipped"
+if [ "$failed" -ne 0 ]; then
+  echo "结论：FAIL"
+  exit 1
+fi
+echo "结论：PASS"
+exit 0
