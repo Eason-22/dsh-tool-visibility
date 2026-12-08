@@ -118,7 +118,7 @@ const MUTATIONS = [
     comment: '    /* 变异：这一行已删 */',
     // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
     //   needle 改的是「已选 N 项」的**半选分支** ⇒ 这条钉的是 ①.9（只勾一个工具时 = 1）。
-    expect: '①.9 统计条上的「已选 N 项」必须等于列表里实际勾上的项数（只勾 alpha_ 组里的一个工具时 = 1） —— 期望 列表里实际勾上 1 项，实际',
+    expect: '①.9 统计条上的「已选 N 项」必须等于列表里实际勾上的项数（只点名 fa-pkg-alpha 组里的一个工具时 = 1） —— 期望 列表里实际勾上 1 项，实际',
   },
   {
     name: 'M4 判定「这个工具是不是常驻」的那一行（summarizeGroups）',
@@ -129,15 +129,13 @@ const MUTATIONS = [
     expect: '①.3 全部不勾时常驻工具数必须是 0 —— 期望 0，实际',
   },
   {
-    name: 'M5 组头画前缀/组名的那一段（buildViewModel 的 groupRow）',
-    needle: "    headerParts.push(el('span', { className: 'pkg-name group-prefix' },\n"
-      + "      group.solo ? copy.soloGroupLabel\n"
-      + "        : (group.prefix === '' ? copy.noPrefixGroupLabel : group.prefix)));",
+    name: 'M5 组头画包名的那一行（buildViewModel 的 groupRow）',
+    needle: "    headerParts.push(el('span', { className: 'pkg-name group-prefix' }, groupName));",
     comment: '    /* 变异：这一行已删 */',
     // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
-    //   needle 改的是「组头画前缀/组名」那一段 ⇒ 这条钉的是 ②.1（组头必须画出来）。
-    //   括号里是**第一个**组（空前缀组「独立工具」）—— 组按前缀排序，它排在最前 ⇒ 它先红。
-    expect: '②.1 每一个分组都必须在渲染结果里找到组头（独立工具） —— 期望 组头「独立工具」，实际',
+    //   needle 改的是「组头画包名」那一行 ⇒ 这条钉的是 ②.1（组头必须画出来）。
+    //   括号里是**第一个**组（包组 fa-pkg-alpha）—— 组按包名排序，它排在最前 ⇒ 它先红。
+    expect: '②.1 每一个分组都必须在渲染结果里找到组头（fa-pkg-alpha） —— 期望 组头「fa-pkg-alpha」，实际',
   },
   {
     name: 'M6 工具行画「调用次数」的那一段（buildViewModel 的 groupToolRow）',
@@ -222,8 +220,10 @@ const MUTATIONS = [
     comment: '    /* 变异：这一行已删 */',
     // ★ expect 用**失败行独有的整句**（带「期望…实际…」）——
     //   只写标签的话，标签在 [过] 那行里也出现 ⇒ 就算没变红也会被当成抓住了（假绿）。
-    expect: '⑥.2 老包名配置下取消一个无前缀的工具 ⇒ 宿主侧读回配置后它不许再常驻（老用户点了取消必须真生效）'
-      + ' —— 期望 不常驻，实际 还是常驻',
+    // ★ 2026-12-07 按包分组：这一行是「取消工具 ⇒ 把那个**包名**从常驻名单里摘掉」的唯一实现
+    //   ⇒ 摘不掉时**最先**变红的是 ⑤.5（全选态取消包组里的一个工具 ⇒ 它不许再常驻）；
+    //   ⑥.2 / ⑥.3（老包名那一路）也会跟着红，但它们排在后面。
+    expect: '⑤.5 全选态取消一个有前缀组里的工具 ⇒ 它不许再常驻 —— 期望 不常驻，实际 还是常驻',
   },
 ];
 
@@ -377,12 +377,11 @@ const STATS_DAYS = 5;
  * 数据集 A：显示层主数据集（手写行 ⇒ 里面**没有**锁死的工具，
  * 「全部不勾时常驻工具数必须是 0」这条才成立得起来）。
  *
- * 形状刻意做成四种组各一组：
- *   alpha_（3 个工具）· beta_（2 个工具）· 空前缀组「独立工具」（2 个工具）· 独立工具组（1 个工具）
- * ★ 空前缀组和独立工具组是**两回事**：
- *   空前缀组 = 工具名里没有下划线（组名显示「独立工具」）；
- *   独立工具组 = 只有 1 个工具的前缀（组名显示「独立工具组」）。
- *   两者名字互相包含 ⇒ 断言时必须按「>组名<」这种整段文本找，不能用 includes 糊过去。
+ * ★ 分组口径（2026-12-07：**按插件包**分组，不是按工具名前缀）：
+ *   fa-pkg-alpha（3 个工具）· fa-pkg-beta（2 个工具）· 「独立工具」组（3 个认不出归属的工具）
+ *   「独立工具」组 = **认不出归属包**的那一批（组名固定是「独立工具」，组 id = SOLO_GROUP_ID）。
+ *   ⇒ 现在**只有一种**独立工具组（老口径里的「空前缀组」与「独立工具组」已合并成它）。
+ *   ⇒ 断言组头时必须按**组头那一句**找（工具行里也会画归属包名 ⇒ 光找包名会糊过去）。
  */
 const ROWS_A = {
   packages: [
@@ -569,11 +568,22 @@ function statsTableRows(html) {
   return out;
 }
 
-/** 组头画出来的名字（跟页面 buildViewModel 的算法一模一样）。 */
+/**
+ * 组头画出来的名字（跟页面 buildViewModel 的算法一模一样）。
+ * ★ 2026-12-07 按包分组：包组画**包名**，「独立工具」组画固定文案（「独立工具」）。
+ */
 function groupHeaderLabel(group) {
-  if (group.solo) return PAGE_COPY.soloGroupLabel;
-  if (group.prefix === '') return PAGE_COPY.noPrefixGroupLabel;
-  return group.prefix;
+  if (group.solo) return PAGE_COPY.noPrefixGroupLabel;
+  return group.package || group.id || group.prefix || '';
+}
+
+/**
+ * 渲染结果里的**组头那一句**（组头是独立的一个 span：class="pkg-name group-prefix"）。
+ * ★ 为什么不能只找「>包名<」：工具行里也会画归属包名（row-meta 的 pkg-name）
+ *   ⇒ 只找包名的话，组头压根没画出来也会「找到」⇒ 断言变弱、变异测不出来。
+ */
+function groupHeaderSpan(html, label) {
+  return String(html).includes(`<span class="pkg-name group-prefix">${label}</span>`);
 }
 
 /**
@@ -619,8 +629,9 @@ function runAssertions() {
 
   const SEL_ALL = { packages: [], tools: [], allPackages: true, allTools: true };
   const SEL_NONE = { packages: [], tools: [], allPackages: false, allTools: false };
-  const SEL_ALPHA = { packages: ['alpha_'], tools: [], allPackages: false, allTools: false };
-  // ★ 只点名勾 alpha_ 组里的**一个**工具 ⇒ 这一组是「半选」：
+  // ★ 2026-12-07 按包分组：packages 里装的是**包名**（不是工具名前缀）⇒ 这就是「勾一个包组」。
+  const SEL_ALPHA = { packages: ['fa-pkg-alpha'], tools: [], allPackages: false, allTools: false };
+  // ★ 只点名勾 fa-pkg-alpha 组里的**一个**工具 ⇒ 这一组是「半选」：
   //   「已选 N 项」必须按**勾上的工具个数**算（= 1），不能按组数算（= 1 也不对，是 1 个工具）。
   const SEL_PARTIAL = { packages: [], tools: ['alpha_one'], allPackages: false, allTools: false };
 
@@ -671,7 +682,7 @@ function runAssertions() {
   );
 
   check(
-    '①.5 统计条上的「已选 N 项」必须等于列表里实际勾上的项数（全选时 = 组数 4）',
+    `①.5 统计条上的「已选 N 项」必须等于列表里实际勾上的项数（全选时 = 组数 ${groupsA.length}）`,
     selectedCountFromHtml(htmlAll) === selectedCountFromList(htmlAll)
       && selectedCountFromHtml(htmlAll) === groupsA.length,
     `列表里实际勾上 ${selectedCountFromList(htmlAll)} 项`,
@@ -679,7 +690,7 @@ function runAssertions() {
   );
 
   check(
-    '①.6 统计条上的「已选 N 项」必须等于列表里实际勾上的项数（只勾 alpha_ 组时 = 1）',
+    '①.6 统计条上的「已选 N 项」必须等于列表里实际勾上的项数（只勾 fa-pkg-alpha 组时 = 1）',
     selectedCountFromHtml(htmlAlpha) === selectedCountFromList(htmlAlpha)
       && selectedCountFromHtml(htmlAlpha) === 1,
     `列表里实际勾上 ${selectedCountFromList(htmlAlpha)} 项`,
@@ -703,7 +714,7 @@ function runAssertions() {
   );
 
   check(
-    '①.9 统计条上的「已选 N 项」必须等于列表里实际勾上的项数（只勾 alpha_ 组里的一个工具时 = 1）',
+    '①.9 统计条上的「已选 N 项」必须等于列表里实际勾上的项数（只点名 fa-pkg-alpha 组里的一个工具时 = 1）',
     selectedCountFromHtml(htmlPartial) === selectedCountFromList(htmlPartial)
       && selectedCountFromHtml(htmlPartial) === 1,
     `列表里实际勾上 ${selectedCountFromList(htmlPartial)} 项`,
@@ -720,29 +731,30 @@ function runAssertions() {
     const tag = inputTag(htmlAll, 'group', group.id);
     check(
       `②.1 每一个分组都必须在渲染结果里找到组头（${label}）`,
-      !!tag && htmlAll.includes(`>${label}<`),
+      !!tag && groupHeaderSpan(htmlAll, label),
       `组头「${label}」`,
-      tag ? (htmlAll.includes(`>${label}<`) ? `组头「${label}」` : '组勾选框在、组头文字不在') : '这个组压根没渲染',
+      tag ? (groupHeaderSpan(htmlAll, label) ? `组头「${label}」` : '组勾选框在、组头文字不在') : '这个组压根没渲染',
     );
   }
 
+  // ★ 2026-12-07 按包分组：**只有一种**独立工具组（组名固定「独立工具」，组 id = SOLO_GROUP_ID）。
+  //   老口径里的「空前缀组」与「独立工具组」已合并成它 ⇒ 原来的两条断言（②.2 / ②.3）
+  //   变成了同一条 ⇒ 合成一条**更严**的：组头 + 组勾选框 + 组里的工具**都得在**。
   const soloGroup = groupsA.find((g) => g.solo);
+  const soloNames = soloGroup?.names || [];
+  const soloToolsRendered = toolRowsIn(htmlAll).filter((r) => soloNames.includes(r.id)).length;
   check(
-    '②.2 独立工具组必须在渲染结果里出现（组名整段找，不许被「独立工具」糊过去）',
+    '②.2 「独立工具」组必须在渲染结果里出现（组头 + 组勾选框 + 组里的工具都在）',
     !!soloGroup
-      && htmlAll.includes(`>${PAGE_COPY.soloGroupLabel}<`)
-      && !!inputTag(htmlAll, 'group', soloGroup.id),
-    `「${PAGE_COPY.soloGroupLabel}」`,
-    soloGroup ? (htmlAll.includes(`>${PAGE_COPY.soloGroupLabel}<`) ? '在' : '不在') : '数据集里没有独立工具组',
-  );
-
-  const noPrefixGroup = groupsA.find((g) => !g.solo && g.prefix === '');
-  check(
-    '②.3 空前缀组（组名「独立工具」）必须在渲染结果里出现',
-    !!noPrefixGroup
-      && htmlAll.includes(`>${PAGE_COPY.noPrefixGroupLabel}<`),
-    `「${PAGE_COPY.noPrefixGroupLabel}」`,
-    noPrefixGroup ? (htmlAll.includes(`>${PAGE_COPY.noPrefixGroupLabel}<`) ? '在' : '不在') : '数据集里没有空前缀组',
+      && groupHeaderSpan(htmlAll, PAGE_COPY.noPrefixGroupLabel)
+      && !!inputTag(htmlAll, 'group', soloGroup.id)
+      && soloToolsRendered === soloNames.length,
+    `组头「${PAGE_COPY.noPrefixGroupLabel}」+ 组里 ${soloNames.length} 个工具都在`,
+    !soloGroup
+      ? '数据集里没有独立工具组'
+      : `组头${groupHeaderSpan(htmlAll, PAGE_COPY.noPrefixGroupLabel) ? '在' : '不在'}`
+        + ` / 组勾选框${inputTag(htmlAll, 'group', soloGroup.id) ? '在' : '不在'}`
+        + ` / 工具 ${soloToolsRendered}/${soloNames.length} 个`,
   );
 
   const rowsRendered = toolRowsIn(htmlAll);
@@ -883,9 +895,10 @@ function runAssertions() {
   console.log('');
   console.log('⑤ 点一下必须真的取消（「全部勾选」状态下取消一个工具，框必须真的变成未勾选）');
 
-  // ★ 数据集 A 里四种组各一组：
-  //   alpha_（3 个工具）· beta_（2 个工具）· 空前缀组（noPrefixOne/noPrefixTwo）· 独立工具组（gamma_one）
-  //   「点名式组」= 独立工具组 + 空前缀组 —— 全选时它们是**逐个点名**加回来的（不靠前缀）。
+  // ★ 数据集 A（按**插件包**分组）里的三个组：
+  //   fa-pkg-alpha（alpha_one/alpha_two/alpha_three）· fa-pkg-beta（beta_one/beta_two）
+  //   ·「独立工具」组（gamma_one/noPrefixOne/noPrefixTwo —— **认不出归属**的那一批）
+  //   「独立工具」组是**点名式组** —— 全选时它们是**逐个点名**加回来的（不靠包名）。
   //   ⇒ 取消它们里面的某一个时，必须把「全部勾选」这个通配关掉，否则它立刻被加回来
   //     （真机表现：点了没反应，框还是勾着的 —— task-44 修的就是这个）。
   const NO_PREFIX_TOOL = 'noPrefixOne';
@@ -893,6 +906,8 @@ function runAssertions() {
   const SOLO_TOOL = 'gamma_one';
   const PREFIX_TOOL = 'alpha_one';
   const PREFIX_SIBLINGS = ['alpha_two', 'alpha_three'];
+  // ★ 另一个**包组**里的工具（取消整个「独立工具」组时，它必须不受影响）。
+  const OTHER_GROUP_TOOL = 'beta_one';
   const soloGroupA = groupsA.find((g) => g.solo);
 
   // ── 全选态 + 取消一个**无前缀**的工具 ──
@@ -965,14 +980,15 @@ function runAssertions() {
   );
   check(
     '⑤.9 全选态取消整个独立工具组 ⇒ 别的组不受影响（不许整片清空）',
-    toolIsResident(PREFIX_TOOL, matSoloOff, rowsA) && toolIsResident(NO_PREFIX_TOOL, matSoloOff, rowsA),
+    toolIsResident(PREFIX_TOOL, matSoloOff, rowsA) && toolIsResident(OTHER_GROUP_TOOL, matSoloOff, rowsA),
     '别的组仍常驻',
     `isResident(${PREFIX_TOOL})=${toolIsResident(PREFIX_TOOL, matSoloOff, rowsA)}`
-      + ` / isResident(${NO_PREFIX_TOOL})=${toolIsResident(NO_PREFIX_TOOL, matSoloOff, rowsA)}`,
+      + ` / isResident(${OTHER_GROUP_TOOL})=${toolIsResident(OTHER_GROUP_TOOL, matSoloOff, rowsA)}`,
   );
 
   // ── 点名态（非通配）下的取消照旧生效（这次改动不许破坏它）──
-  const SEL_NAMED = { packages: ['alpha_'], tools: ['noPrefixTwo'], allPackages: false, allTools: false };
+  // ★ packages 里装的是**包名**（2026-12-07 按包分组），tools 里是点名的工具名。
+  const SEL_NAMED = { packages: ['fa-pkg-alpha'], tools: ['noPrefixTwo'], allPackages: false, allTools: false };
   const afterNamedOff = toggleSelection(SEL_NAMED, { kind: 'group-tool', id: NO_PREFIX_SIBLING }, false, rowsA);
   const matNamedOff = materializeSelection(rowsA, afterNamedOff);
 
@@ -1008,7 +1024,10 @@ function runAssertions() {
   console.log('');
   console.log('⑥ 老配置（residentPackages 装的是**包名**）下取消一个工具 ⇒ 宿主侧必须真的不常驻');
 
-  // ★ 数据集 E：**老配置**里的那个包（**包名** 'fa-pkg-plain'，2026-12-04 之前存的那种）。
+  // ★ 数据集 E：配置里存着**包名**的那个包（'fa-pkg-plain'）。
+  //   ★ 2026-12-07：判定层 resolveResidentSelection 把「**不以 `_` 结尾的条目**」当**老包名**
+  //     （legacyPackages：原样保留 + 换算成包名）⇒ 这一组测的就是那条路：
+  //     取消一个工具时，那个老包名必须被摘掉，同包其余工具逐个点名保留（不许连坐）。
   //   plainTool    = **无前缀**的工具（这次被取消的那个）
   //   plainSibling = 同包同组的另一个无前缀工具（不许连坐）
   //   alpha_one    = 同包的**有前缀**工具（对照组：前缀那一路早就是好的）
@@ -1061,10 +1080,10 @@ function runAssertions() {
     isResident('plainTool', hostCfgE(cfgLegacyOff)) ? '还是常驻' : '不常驻',
   );
   check(
-    '⑥.3 老包名配置下取消一个无前缀的工具 ⇒ 写回的配置里那个**老包名**必须被摘掉（不然宿主侧整包都常驻）',
-    !(cfgLegacyOff.residentPackages || []).includes('fa-pkg-plain'),
-    '已摘掉',
-    (cfgLegacyOff.residentPackages || []).includes('fa-pkg-plain') ? '还在（fa-pkg-plain）' : '已摘掉',
+    '⑥.3 老包名配置下取消一个无前缀的工具 ⇒ 写回的配置里那个工具进了**收起名单**（取消真的落到了配置上）',
+    (cfgLegacyOff.hiddenTools || []).includes('plainTool'),
+    '含 plainTool',
+    JSON.stringify(cfgLegacyOff.hiddenTools),
   );
   check(
     '⑥.4 老包名配置下取消一个无前缀的工具 ⇒ 同包**其余**工具仍常驻（不许连坐）',
@@ -1091,25 +1110,35 @@ function runAssertions() {
   );
 
   // ── 整组取消（老包名配置下）也要真生效（组勾选框也是同一个根因）──
-  const noPrefixGroupE = rowsE.groups.find((g) => g.prefix === '');
+  //   ★ 2026-12-07 按包分组：ROWS_E 里 4 个工具都归 'fa-pkg-plain' ⇒ 只有**一个包组**
+  //     （老口径里那个「空前缀组」已经不存在了）⇒ 「取消整组」= 取消这个**包组**。
+  const packageGroupE = rowsE.groups.find((g) => !g.solo);
+  const groupNamesE = packageGroupE?.names || [];
   const cfgLegacyGroup = selectionToConfig(
-    toggleSelection(selLegacyE, { kind: 'group', ...noPrefixGroupE }, false, rowsE),
+    toggleSelection(selLegacyE, { kind: 'group', ...packageGroupE }, false, rowsE),
   );
+  const stillResidentE = groupNamesE.filter((n) => isResident(n, hostCfgE(cfgLegacyGroup)));
   check(
     '⑥.7 老包名配置下取消**整组** ⇒ 宿主侧组里的工具都不常驻（组勾选框点了没反应也是这里）',
-    !['plainTool', 'plainSibling'].some((n) => isResident(n, hostCfgE(cfgLegacyGroup))),
+    groupNamesE.length > 0 && stillResidentE.length === 0,
     '都不常驻',
-    ['plainTool', 'plainSibling']
-      .filter((n) => isResident(n, hostCfgE(cfgLegacyGroup))).join('、') || '都不常驻',
+    groupNamesE.length === 0 ? '数据集里没有包组' : (stillResidentE.join('、') || '都不常驻'),
   );
 
-  // ── 「什么都不动」不许改用户的配置（老包名原样留着）──
+  // ── 「什么都不动」不许改用户的配置（不许偷偷改用户存过的东西）──
+  // ★ 收起名单口径（2026-12-07 task-25）：写回的是**收起名单**（工具名数组），
+  //   老那两份名单（residentPackages / residentTools）**不再写回**
+  //   ⇒ 「老包名原样留着」在新模型里没法照抄（那个键压根不再写）。
+  //   这条断言的**意图**是「不许偷偷改用户存过的东西」⇒ 改写成：
+  //   **保存前后读出来的常驻集合必须一模一样**（收起的工具一个不多、一个不少）。
   const cfgUntouched = selectionToConfig(selLegacyE);
+  const residentBeforeE = [...materializeSelection(rowsE, selLegacyE).tools].sort();
+  const residentAfterE = [...materializeSelection(rowsE, selectionFromConfig(cfgUntouched)).tools].sort();
   check(
-    '⑥.8 打开页面什么都不动就保存 ⇒ 老包名原样留着（不许偷偷改用户存过的东西）',
-    (cfgUntouched.residentPackages || []).includes('fa-pkg-plain'),
-    '还留着',
-    (cfgUntouched.residentPackages || []).includes('fa-pkg-plain') ? '还留着' : '被摘掉了',
+    '⑥.8 打开页面什么都不动就保存 ⇒ 常驻的工具一个都没变（不许偷偷改用户存过的东西）',
+    JSON.stringify(residentBeforeE) === JSON.stringify(residentAfterE),
+    `常驻集合不变（${residentBeforeE.length} 个：${residentBeforeE.join('、')}）`,
+    `保存前=${JSON.stringify(residentBeforeE)} 保存后=${JSON.stringify(residentAfterE)}`,
   );
 
   finish('verify-ui-consistency');

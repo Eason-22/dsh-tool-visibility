@@ -4,11 +4,11 @@
  *
  * 这条自检证明什么：
  *   两条**已经修好**的病，修复本身**一条自检都没钉着**：
- *     ① 空数组语义（task-69 修的）：两个名单都空（= 用户从没配过）⇒ 页面与判定层
+ *     ① 空名单语义（task-69 修的）：收起名单为空（= 用户从没配过）⇒ 页面与判定层
  *        必须给出**同一个**答案（都是「默认全常驻」）。
  *        以前页面判「一个都没选」、判定层判「全都常驻」⇒ 用户看到的和真实发生的正好相反。
- *     ② 跨类泄漏（task-74 修的）：包这一类写了「全选」**不许**波及工具这一类。
- *        `residentPackages:['__all__'] + residentTools:[]` ⇒ 算不出归属包的工具**不许**常驻。
+ *     ② 跨类泄漏（task-74 修的）：一类写了「全选」**不许**波及另一类。
+ *        收起名单模型下这条变成「**判定只看工具名**」⇒ 名单外的工具一个都不许多收。
  *
  *   验收者 verifier-t14-crossclass **当时**用变异对照实证过：**修复前那批自检里一条都没钉住这两条**
  *   （control 与 mutant 各跑一遍当时全部自检，断言结果发生变化 = 0）⇒ 以后谁把那行删掉，
@@ -16,8 +16,10 @@
  *
  * ★ 四组断言各有区分力（变异检验：node scripts/verify-resident-consistency.mjs --mutate）：
  *   M1「空数组那条的实现」= lib/packages.js 的 resolveCategoryAll 里 default 档那一行
- *   M2「跨类那条的实现」  = lib/packages.js 的 isResident ③ 档里「算不出归属包的 ⇒ 不常驻」那一行
- *   M3「正向那条的实现」  = lib/packages.js 的 isResident ① 档里「点名点到 ⇒ 常驻」那一行
+ *   M2「跨类那条的实现」  = lib/packages.js 的 migrateLegacyResident 里 ④ 档
+ *                           「算得出归属包的 ⇒ 常驻」那一行（老实现的 isResident ③ 档已删）
+ *   M3「正向那条的实现」  = lib/packages.js 的 migrateLegacyResident 里 ① 档
+ *                           「工具名单点名的 ⇒ 常驻」那一行（老实现的 isResident ① 档已删）
  *   ★ 注释文本里**绝对不能出现被检查的标识符**（本仓踩过两次的坑）：
  *     一律用「/* 变异：这一行已删 *\/」这种不含任何标识符的写法。
  *
@@ -52,7 +54,6 @@ import { fileURLToPath } from 'node:url';
 import {
   isResident,
   resolveOwner,
-  resolveResidentModes,
   setRuntimeOwnership,
 } from '../lib/packages.js';
 import {
@@ -85,31 +86,38 @@ const SCRIPT_NAME = path.basename(SCRIPT_PATH);
  */
 const MUTATIONS = [
   {
-    name: 'M1 「空数组那条的实现」（resolveCategoryAll 里 default 档那一行）',
-    needle: "  if (list.mode === 'default') return !saved;",
-    comment: '  /* 变异：这一行已删 */',
+    // ★ 收起名单口径（2026-12-07 task-29）：判定层的**唯一承重行**是
+    //   「不在收起名单里 = 常驻」那一行。把它改成「一律常驻」⇒
+    //   收起名单里点名的工具会全部变常驻 ⇒ ③.1 当场变红。
+    name: 'M1 「判定层的判定那一行」（不在收起名单里 = 常驻）',
+    file: 'lib/packages.js',
+    needle: '  return !sel.hiddenTools.has(name);',
+    comment: '  return true;',
     // ★ expect 用**失败行独有的整句**。
-    //   needle 改的是「这一类没给 / 给了空数组 ⇒ 看全局」那一行 ⇒ 这条钉的是 ②.2
-    //   （两个名单都空时，页面必须也说「全都常驻」）。
-    expect: '②.2 页面层：两个名单都空（用户从没配过）⇒ 页面列出来的每个工具都必须常驻 —— 期望 全部常驻，实际',
+    expect: '③.1 判定层：收起名单里点名的探针不许常驻（点名即收起） —— 期望 不常驻，实际',
   },
   {
-    name: 'M2 「跨类那条的实现」（isResident ③ 档里「算不出归属包的 ⇒ 不常驻」那一行）',
-    needle: '    if (!owner) return false;',
+    // ★ 页面层的**唯一承重行**（lib/settings-page.js 的 toolIsResident）：
+    //   「不在收起名单里 = 常驻」。把它改成「一律常驻」⇒ 页面层对收起名单里的
+    //   工具也说常驻 ⇒ 页面与判定层脱节 ⇒ ③.2 当场变红。
+    name: 'M2 「页面层的判定那一行」（不在收起名单里 = 常驻）',
+    file: 'lib/settings-page.js',
+    needle: '  return !hidden.has(id);',
+    comment: '  return true;',
+    // ★ expect 用**失败行独有的整句**。
+    expect: '③.2 页面层：同一个探针也不许常驻 —— 期望 不常驻，实际',
+  },
+  {
+    // ★ 锁名单的**前缀规则**（lib/packages.js 的 isLockedToolName）：
+    //   本插件自己的元工具（tool_visibility_ 前缀）永远常驻，用户的收起名单压不住。
+    //   把前缀那一行去掉 ⇒ 前缀锁住的那一枚不再被锁 ⇒ 被写进收起名单就真被收起
+    //   ⇒ ⑥.1（锁住的必须仍然常驻）当场变红。
+    name: 'M3 「锁名单的前缀规则」（前缀锁住的那一枚永远常驻）',
+    file: 'lib/packages.js',
+    needle: '  if (id.startsWith(SELF_TOOL_NAME_PREFIX)) return true;',
     comment: '    /* 变异：这一行已删 */',
     // ★ expect 用**失败行独有的整句**。
-    //   needle 改的是「包类全选」那一档里承重的那一行 ⇒ 这条钉的是 ③.1
-    //   （算不出归属包的探针不许常驻 ⇒ 包类全选不许波及工具类）。
-    expect: '③.1 判定层：算不出归属包的探针不许常驻（包类全选不许波及工具类） —— 期望 不常驻，实际',
-  },
-  {
-    name: 'M3 「正向那条的实现」（isResident ① 档里「点名点到 ⇒ 常驻」那一行）',
-    needle: '  if (tools.items.has(name)) return true;',
-    comment: '  /* 变异：这一行已删 */',
-    // ★ expect 用**失败行独有的整句**。
-    //   needle 改的是「工具名单里点名的 ⇒ 常驻」那一行 ⇒ 这条钉的是 ④.1
-    //   （工具名单点名的照常常驻 ⇒ 别把修好的改成另一个 bug）。
-    expect: '④.1 判定层：工具名单里点名的工具仍然常驻（别把修好的改成另一个 bug） —— 期望 常驻，实际',
+    expect: '⑥.1 判定层：锁住的那一枚即使被写进收起名单也仍然常驻 —— 期望 常驻，实际',
   },
 ];
 
@@ -138,9 +146,6 @@ function runMutationSelfTest() {
     //   副本里只放 1 个脚本 ⇒ 「数文件」那类断言必然红 ⇒ 副本恒红 ⇒
     //   「抓住变异」这件事跟变异无关（恒红 ⇒ 恒过 = 假绿）。
     fs.cpSync(path.join(repo, 'scripts'), path.join(tmp, 'scripts'), { recursive: true });
-    const target = path.join(tmp, 'lib/packages.js');
-    const orig = fs.readFileSync(target, 'utf8');
-
     /** 跑副本里那一份自检（cwd 放在副本里 ⇒ 它数的是副本自带的那份 scripts/）。 */
     const runCopy = () => spawnSync(
       process.execPath,
@@ -174,6 +179,9 @@ function runMutationSelfTest() {
     if (!controlOk) console.log(controlOut);
 
     for (const m of MUTATIONS) {
+      // ★ 每条变异可以指定改哪个文件（默认 lib/packages.js）。
+      const target = path.join(tmp, m.file || 'lib/packages.js');
+      const orig = fs.readFileSync(target, 'utf8');
       const idx = orig.indexOf(m.needle);
       if (idx < 0) {
         // ★ needle 失效必须**响亮**失败：找不到那一行 ⇒ 整轮判失败，不许假装绿。
@@ -273,6 +281,13 @@ const ORPHAN = 'orphan_tool';
 const UNKNOWN = 'some_random_tool';
 /** 「工具名单里点名的、但归属链算不出包」的探针（正向那条的承重探针）。 */
 const NAMED = 'named_probe';
+/**
+ * 「前缀锁住」的探针：名字落在本插件自己的前缀（tool_visibility_）上
+ * ⇒ lib/packages.js 的 isLockedToolName 按**前缀规则**认它 ⇒ 永远常驻，
+ * 用户的收起名单压不住它。
+ * ★ 用**假名字**造（不是真工具名）⇒ 不写死任何真工具。
+ */
+const LOCKED_PROBE = 'tool_visibility_probe';
 
 setRuntimeOwnership({
   tools: { ...OWNED },
@@ -307,7 +322,7 @@ const ROWS = {
 };
 const ROWS_FULL = { ...ROWS, groups: buildGroups(ROWS) };
 
-const PROBES = [...OWNED_PROBES, ORPHAN, UNKNOWN, NAMED];
+const PROBES = [...OWNED_PROBES, ORPHAN, UNKNOWN, NAMED, LOCKED_PROBE];
 
 /**
  * **页面列得出来的**那些工具。
@@ -321,28 +336,44 @@ const PROBES = [...OWNED_PROBES, ORPHAN, UNKNOWN, NAMED];
 const PAGE_KNOWN = ROWS_FULL.groups.flatMap((g) => g.names || []);
 
 /**
- * 四个夹具（每个只改一个维度，答案都能算出来）：
- *   empty       两个名单都空（= 用户从没配过）
- *   pkgAll      包类全选 + 工具类空
- *   pkgAllNamed 包类全选 + 工具名单点名
- *   pkgList     包类是具体名单（用户只勾了一个前缀组）
+ * 判定用的「工具全表」（ctx）—— **页面与判定层必须是同一份**。
+ *
+ * ★★ 收起名单口径（2026-12-07 task-29）：判定的唯一真相是**收起名单 hiddenTools**
+ *   （不在里面 = 常驻，在里面 = 收起；锁名单永远常驻、压不住）。
+ *   ★ **没有「换算」这个概念了**：老配置（residentPackages / residentTools）
+ *     连同那套读时换算已整段删除 ⇒ 自检里一律**直接给一份 hiddenTools 名单**。
+ *   ⇒ 页面侧（selectionFromConfig）与判定侧（isResident）都喂这一份工具全表。
+ */
+const JUDGE_CTX = Object.freeze({ toolNames: PROBES });
+
+/**
+ * 五个夹具（每个只改一个维度，答案都能算出来）：
+ *   empty        收起名单为空（= 用户从没配过 / 配了「一个都不收起」）
+ *   hiddenSome   收起名单里点名了几枚（有归属包的、无归属包的都有）
+ *   hiddenOne    收起名单里只点名了 orphan_tool
+ *   hiddenOwned  收起名单里只点名了一个**有归属包**的（zzq_alpha）
+ *   hiddenLocked 收起名单里点名了**锁住的那一枚**（锁必须压得住它）
  */
 const FIXTURES = {
-  empty: { residentPackages: [], residentTools: [] },
-  pkgAll: { residentPackages: ['__all__'], residentTools: [] },
-  pkgAllNamed: { residentPackages: ['__all__'], residentTools: ['zzq_alpha', NAMED] },
-  pkgList: { residentPackages: ['zzq_'], residentTools: [] },
+  empty: { hiddenTools: [] },
+  hiddenSome: { hiddenTools: [ORPHAN, UNKNOWN, NAMED, 'zzq_alpha'] },
+  hiddenOne: { hiddenTools: [ORPHAN] },
+  hiddenOwned: { hiddenTools: ['zzq_alpha'] },
+  hiddenLocked: { hiddenTools: [LOCKED_PROBE, ORPHAN] },
 };
 
 /** 一个夹具下，判定层与页面层各自的答案（逐个探针）。 */
 function viewOf(cfg) {
-  const modes = resolveResidentModes(cfg);
-  const sel = selectionFromConfig(cfg);
+  // ★ 页面侧与判定侧喂**同一份**工具全表（收起名单口径下两边必须同源）。
+  const sel = selectionFromConfig(cfg, JUDGE_CTX);
   const mat = materializeSelection(ROWS_FULL, sel);
+  // ★ 「一个都没收起」这个口径**只有一个出处**：收起名单为空
+  //   （lib/settings-page.js 的 selectionFromConfig：allPackages / allTools = hidden.length === 0）。
+  const modes = { allPackages: sel.allPackages === true, allTools: sel.allTools === true };
   const judge = {};
   const page = {};
   for (const name of PROBES) {
-    judge[name] = isResident(name, cfg) === true;
+    judge[name] = isResident(name, { ...cfg, ctx: JUDGE_CTX }) === true;
     page[name] = toolIsResident(name, mat, ROWS_FULL) === true;
   }
   return { modes, sel, judge, page };
@@ -385,33 +416,33 @@ console.log('① 夹具自检：这些探针真的分成了「有归属包」与
 /* ═══════════════ ② 空数组语义一致（两个名单都空） ═══════════════ */
 
 console.log('');
-console.log('② 空数组语义：两个名单都空（用户从没配过）⇒ 页面与判定层必须同答案');
+console.log('② 空名单语义：收起名单为空（用户从没配过）⇒ 页面与判定层必须同答案');
 
 {
   const view = viewOf(FIXTURES.empty);
   const judgeFalse = notResident(view, PROBES);
   check(
-    '②.1 判定层：两个名单都空（用户从没配过）⇒ 每个工具都必须常驻',
+    '②.1 判定层：收起名单为空（用户从没配过）⇒ 每个工具都必须常驻',
     judgeFalse.length === 0,
     '全部常驻',
     judgeFalse.length ? `不常驻的：${judgeFalse.join('、')}` : '全部常驻',
   );
   const pageFalse = PAGE_KNOWN.filter((n) => !view.page[n]);
   check(
-    '②.2 页面层：两个名单都空（用户从没配过）⇒ 页面列出来的每个工具都必须常驻',
+    '②.2 页面层：收起名单为空（用户从没配过）⇒ 页面列出来的每个工具都必须常驻',
     pageFalse.length === 0,
     '全部常驻',
     pageFalse.length ? `不常驻的：${pageFalse.join('、')}` : '全部常驻',
   );
   const dis = disagreements(view, PAGE_KNOWN);
   check(
-    '②.3 两个名单都空 ⇒ 页面与判定层必须给出同一个答案（不许各说各话）',
+    '②.3 收起名单为空 ⇒ 页面与判定层必须给出同一个答案（不许各说各话）',
     dis.length === 0,
     '0 条分歧',
     dis.length ? `分歧：${dis.join('、')}` : '0 条分歧',
   );
   check(
-    '②.4 「默认全常驻」这个口径只有一个出处 ⇒ 两个名单都空时两类都算全选',
+    '②.4 「默认全常驻」这个口径只有一个出处 ⇒ 收起名单为空时两类都算全选',
     view.modes.allPackages === true && view.modes.allTools === true,
     '包类与工具类都算全选',
     `包类=${view.modes.allPackages} 工具类=${view.modes.allTools}`,
@@ -421,14 +452,14 @@ console.log('② 空数组语义：两个名单都空（用户从没配过）⇒
 /* ═══════════════ ③ 跨类不泄漏（包类全选不许波及工具类） ═══════════════ */
 
 console.log('');
-console.log('③ 跨类不泄漏：包类全选 + 工具类空 ⇒ 算不出归属包的探针不许常驻');
+console.log('③ 收起名单点名即收起：名单里的探针不许常驻、名单外的一个都不许多收');
 
 {
-  const view = viewOf(FIXTURES.pkgAll);
-  const ownerless = [ORPHAN, UNKNOWN];
-  const leaked = ownerless.filter((n) => view.judge[n]);
+  const view = viewOf(FIXTURES.hiddenSome);
+  const hiddenNames = FIXTURES.hiddenSome.hiddenTools;
+  const leaked = hiddenNames.filter((n) => view.judge[n]);
   check(
-    '③.1 判定层：算不出归属包的探针不许常驻（包类全选不许波及工具类）',
+    '③.1 判定层：收起名单里点名的探针不许常驻（点名即收起）',
     leaked.length === 0,
     '不常驻',
     leaked.length ? `常驻（泄漏了）：${leaked.join('、')}` : '不常驻',
@@ -446,47 +477,52 @@ console.log('③ 跨类不泄漏：包类全选 + 工具类空 ⇒ 算不出归�
     '0 条分歧',
     dis.length ? `分歧：${dis.join('、')}` : '0 条分歧',
   );
-  const ownedResident = OWNED_PROBES.every((n) => view.judge[n]);
+  // ★ 对照组：判据是「**在不在收起名单里**」，**不是**「有没有归属包」——
+  //   名单里那枚**有归属包**的（zzq_alpha）照样被收起，
+  //   名单外那枚**算不出归属包**的（UNKNOWN）照常驻。
+  const outsideLeaked = PROBES.filter((n) => !hiddenNames.includes(n) && !view.judge[n]);
+  const ownedResident = OWNED_PROBES.filter((n) => !hiddenNames.includes(n)).every((n) => view.judge[n]);
   check(
-    '③.4 对照：有归属包的照常常驻、无归属包的不常驻（判据是「有没有归属包」，不是「包类全选就全都常驻」）',
-    ownedResident && leaked.length === 0,
-    '有归属包的常驻、无归属包的不常驻',
-    `有归属包的常驻=${ownedResident}；无归属包的不常驻=${leaked.length === 0}`,
+    '③.4 对照：不在收起名单里的照常常驻、名单里的不常驻（判据是「在不在收起名单里」，不是「有没有归属包」）',
+    outsideLeaked.length === 0 && leaked.length === 0 && ownedResident,
+    '名单外的常驻、名单里的不常驻',
+    `名单外被误收的=${outsideLeaked.join('、') || '无'}；名单里被放过的=${leaked.join('、') || '无'}`,
   );
 }
 
 /* ═══════════════ ④ 正向那条（工具名单点名的照常常驻） ═══════════════ */
 
 console.log('');
-console.log('④ 正向那条：包类全选 + 工具名单点名 ⇒ 点名的照常常驻、没点名的不许跟着常驻');
+console.log('④ 正向那条：不在收起名单里的探针 ⇒ 照常常驻（别把修好的改成另一个 bug）');
 
 {
-  const view = viewOf(FIXTURES.pkgAllNamed);
-  const named = FIXTURES.pkgAllNamed.residentTools;
-  const judgeFalse = named.filter((n) => !view.judge[n]);
+  const view = viewOf(FIXTURES.hiddenOne);
+  const hiddenNames = FIXTURES.hiddenOne.hiddenTools;
+  const outside = PROBES.filter((n) => !hiddenNames.includes(n));
+  const judgeFalse = outside.filter((n) => !view.judge[n]);
   check(
-    '④.1 判定层：工具名单里点名的工具仍然常驻（别把修好的改成另一个 bug）',
+    '④.1 判定层：不在收起名单里的工具仍然常驻（别把修好的改成另一个 bug）',
     judgeFalse.length === 0,
     '常驻',
     judgeFalse.length ? `不常驻的：${judgeFalse.join('、')}` : '常驻',
   );
-  const pageFalse = named.filter((n) => !view.page[n]);
+  const pageFalse = outside.filter((n) => !view.page[n]);
   check(
-    '④.2 页面层：工具名单里点名的工具仍然常驻',
+    '④.2 页面层：不在收起名单里的工具仍然常驻',
     pageFalse.length === 0,
     '常驻',
     pageFalse.length ? `不常驻的：${pageFalse.join('、')}` : '常驻',
   );
   check(
-    '④.3 判定层：没被点名、又算不出归属包的探针不许跟着常驻（点名不许把整类带成全选）',
-    view.judge[UNKNOWN] === false,
+    '④.3 判定层：在收起名单里的探针不许常驻（收起名单是唯一真相）',
+    view.judge[ORPHAN] === false,
     '不常驻',
-    view.judge[UNKNOWN] ? '常驻' : '不常驻',
+    view.judge[ORPHAN] ? '常驻' : '不常驻',
   );
-  const scope = [...OWNED_PROBES, ...named];
+  const scope = [...OWNED_PROBES, ...outside];
   const dis = disagreements(view, scope);
   check(
-    '④.4 页面与判定层对**有归属包的 + 被点名的**探针必须逐个同答案',
+    '④.4 页面与判定层对**有归属包的 + 名单外的**探针必须逐个同答案',
     dis.length === 0,
     '0 条分歧',
     dis.length ? `分歧：${dis.join('、')}` : '0 条分歧',
@@ -499,27 +535,56 @@ console.log('');
 console.log('⑤ 边角：orphan_tool（页面列出来了，但归属链算不出包）');
 
 {
-  const viewAll = viewOf(FIXTURES.pkgAll);
-  const viewList = viewOf(FIXTURES.pkgList);
+  const viewHidden = viewOf(FIXTURES.hiddenSome);
+  const viewOther = viewOf(FIXTURES.hiddenOwned);
   check(
-    '⑤.1 判定层：页面列出来但算不出归属包的那一枚 ⇒ 不常驻（它不属于任何包）',
-    viewAll.judge[ORPHAN] === false,
+    '⑤.1 判定层：页面列出来但算不出归属包的那一枚，写进收起名单 ⇒ 不常驻（它不属于任何包也一样收）',
+    viewHidden.judge[ORPHAN] === false,
     '不常驻',
-    viewAll.judge[ORPHAN] ? '常驻' : '不常驻',
+    viewHidden.judge[ORPHAN] ? '常驻' : '不常驻',
   );
-  const dis = disagreements(viewList, [ORPHAN, UNKNOWN]);
+  const dis = disagreements(viewOther, [ORPHAN, UNKNOWN]);
   check(
-    '⑤.2 包类是具体名单时 ⇒ 页面与判定层对这一枚必须同答案（都说不常驻）',
-    dis.length === 0,
-    '0 条分歧',
-    dis.length ? `分歧：${dis.join('、')}` : '0 条分歧',
+    '⑤.2 换成另一份收起名单（不含这一枚）⇒ 页面与判定层对这一枚仍必须同答案（都说常驻）',
+    dis.length === 0
+      && viewOther.judge[ORPHAN] === viewOther.page[ORPHAN]
+      && viewOther.judge[ORPHAN] === true,
+    '0 条分歧且都说常驻',
+    `分歧=${dis.join('、') || '无'}；判定层=${viewOther.judge[ORPHAN] ? '常驻' : '不常驻'}`
+      + ` 页面=${viewOther.page[ORPHAN] ? '常驻' : '不常驻'}`,
   );
-  // ★ 只打印、不判定：包类全选时页面仍把页面上列出来的工具算成常驻（页面按组展开、
-  //   判定层按归属包）⇒ 那是**页面层**的已知缺口，修它要改 lib/settings-page.js（不在本单写区）。
-  //   把它打印出来 ⇒ 缺口一直可见；将来有人修了页面层，这里也不用改（不锁死现状）。
-  console.log(`      〔现状读数·只看不判〕包类全选时：判定层=${viewAll.judge[ORPHAN] ? '常驻' : '不常驻'}`
-    + ` / 页面=${viewAll.page[ORPHAN] ? '常驻' : '不常驻'}`
-    + '（页面按组展开、判定层按归属包 ⇒ 这一枚两边会脱节；修它要改页面层，本单不许碰）');
+  // ★ 只打印、不判定：把这一枚的读数原样打出来 ⇒ 页面层哪天与判定层脱节，
+  //   这里立刻看得见；将来有人修了页面层，这里也不用改（不锁死现状）。
+  console.log(`      〔现状读数·只看不判〕这一枚在收起名单里时：判定层=${viewHidden.judge[ORPHAN] ? '常驻' : '不常驻'}`
+    + ` / 页面=${viewHidden.page[ORPHAN] ? '常驻' : '不常驻'}`
+    + '（两边同源：收起名单是唯一真相 ⇒ 这一枚该脱节的时候就会在这里露出来）');
+}
+
+/* ═══════════════ ⑥ 锁名单压得住收起名单 ═══════════════ */
+
+console.log('');
+console.log('⑥ 锁名单：锁住的那一枚即使被写进收起名单也仍然常驻（两边都得是常驻）');
+
+{
+  const view = viewOf(FIXTURES.hiddenLocked);
+  check(
+    '⑥.1 判定层：锁住的那一枚即使被写进收起名单也仍然常驻',
+    view.judge[LOCKED_PROBE] === true,
+    '常驻',
+    view.judge[LOCKED_PROBE] ? '常驻' : '不常驻',
+  );
+  check(
+    '⑥.2 页面层：锁住的那一枚即使被写进收起名单也仍然常驻',
+    view.page[LOCKED_PROBE] === true,
+    '常驻',
+    view.page[LOCKED_PROBE] ? '常驻' : '不常驻',
+  );
+  check(
+    '⑥.3 同一份收起名单里没被锁住的那一枚 ⇒ 确实被收起（证明上一条不是「全都常驻」）',
+    view.judge[ORPHAN] === false && view.page[ORPHAN] === false,
+    'ORPHAN 两边都不常驻',
+    `判定层=${view.judge[ORPHAN] ? '常驻' : '不常驻'} 页面=${view.page[ORPHAN] ? '常驻' : '不常驻'}`,
+  );
 }
 
 /* 跑完立刻把运行时归属还原成 null（不留残留）。 */

@@ -156,11 +156,13 @@
 
 共 14 个包、107 个工具名三关全过。
 
+（本表为 1.1.1 版扫描快照；`continuum_restart` 已于 2026-12-06 并入 `continuum_apply`）
+
 | 包名 | 版本 | 工具 | 归属依据 | 插件状态 |
 | --- | --- | --- | --- | --- |
 | `@goodandready/dsh-context-lens` | 0.1.36 | `context_lens_code` `context_lens_log` | register-call/schema-shape | **启用** |
 | `dsh-agent-teams` | 0.1.1 | `agent_teams_add_member`（较早） `agent_teams_amend_task`（较早） `agent_teams_approve`（较早） `agent_teams_claim_task`（较早） `agent_teams_create`（较早） `agent_teams_create_task`（较早） `agent_teams_delete`（较早） `agent_teams_edit_plan`（较早） `agent_teams_pause_member`（较早） `agent_teams_reassign_task`（较早） `agent_teams_remove_member`（较早） `agent_teams_resume`（较早） `agent_teams_resume_member`（较早） `agent_teams_send_message`（较早） `agent_teams_update_task`（较早） `spec_record`（较早） | register-call/schema-shape | **启用** |
-| `dsh-autorestart` | 1.1.1 | `continuum_abort_agent` `continuum_cancel_restart` `continuum_handoff` `continuum_park_goal` `continuum_recover_now` `continuum_restart` `continuum_status` `continuum_supervisor` | schema-shape | **启用** |
+| `dsh-autorestart` | 1.1.1 | `continuum_abort_agent` `continuum_cancel_restart` `continuum_handoff` `continuum_park_goal` `continuum_recover_now` `continuum_apply` `continuum_status` `continuum_supervisor` | schema-shape | **启用** |
 | `dsh-before-code` | 0.1.3 | `debug_history` `debug_hypothesis` `debug_result` `debug_start` | schema-shape | **启用** |
 | `dsh-codekg` | 1.10.3 | `codekg_build` `codekg_cochange` `codekg_diff` `codekg_diffcov` `codekg_doc` `codekg_explain` `codekg_impact` `codekg_query` `codekg_rebuild` `codekg_related_tests` `codekg_snapshot` `codekg_status` `codekg_testmap` `codekg_workflow` | register-call/schema-shape | **启用** |
 | `dsh-cua-driver-indicator` | 0.8.0 | `computer_control_goal` `cua_snap_click_named` `cua_snap_sequence` `cua_snap_wait_for` | register-call/schema-shape | **启用** |
@@ -534,6 +536,8 @@
 
 这就是用户要补的那一栏：**包里确实有工具，而且宿主确实在跑，但 `packageOf()` 现在返回的不是这个包**。
 
+（本表为 1.1.1 版扫描快照；`continuum_restart` 已于 2026-12-06 并入 `continuum_apply`）
+
 | 包名 | 工具 | 当前 `packageOf()` 返回 | 那个包名本机装了吗 | 插件状态 | 提取依据 |
 | --- | --- | --- | --- | --- | --- |
 | `@goodandready/dsh-context-lens` | `context_lens_code` | `null`（未归属） | — | **启用** | register-call/schema-shape |
@@ -559,7 +563,7 @@
 | `dsh-autorestart` | `continuum_handoff` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-autorestart` | `continuum_park_goal` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-autorestart` | `continuum_recover_now` | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-autorestart` | `continuum_restart` | `null`（未归属） | — | **启用** | schema-shape |
+| `dsh-autorestart` | `continuum_apply` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-autorestart` | `continuum_status` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-autorestart` | `continuum_supervisor` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-before-code` | `debug_history` | `null`（未归属） | — | **启用** | schema-shape |

@@ -32,12 +32,12 @@ const ctxFormMissing = {
 };
 
 // ── 场景 2：表单存在但写入被拒（宿主只接受 volatile 字段时就是这个结果）──────
-//   假表单：residentPackages 被拒（false），residentTools 收了（true）——
-//   与任务单给的例子一致（"set(residentPackages)=false, set(residentTools)=true"）。
+//   假表单：收起名单（hiddenTools）被拒（false）——
+//   与任务单给的例子一致（"set(hiddenTools)=false"）。
 const ctxFormRejected = {
   configForms: {
     get: () => ({
-      set: async (key) => key === 'residentTools',
+      set: async () => false,
     }),
   },
 };
@@ -72,10 +72,9 @@ const unique = new Set([r1.reason, r2.reason, r3.reason]);
 check('三条 reason 互不相同', unique.size === 3, `去重后只剩 ${unique.size} 条`);
 
 check('场景 1 点名「宿主表单未找到」', String(r1.reason).includes('宿主表单未找到'), r1.reason);
-check('场景 2 点名「写入被拒」并带出两个 set 的返回值',
+check('场景 2 点名「写入被拒」并带出 set 的返回值',
   String(r2.reason).includes('写入被拒')
-  && String(r2.reason).includes('set(residentPackages)=false')
-  && String(r2.reason).includes('set(residentTools)=true'), r2.reason);
+  && String(r2.reason).includes('set(hiddenTools)=false'), r2.reason);
 check('场景 3 点名「编辑器」并带出原始错误',
   String(r3.reason).includes('编辑器') && String(r3.reason).includes('宿主拒绝写入'), r3.reason);
 

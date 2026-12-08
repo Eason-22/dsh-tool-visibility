@@ -169,6 +169,9 @@ One-line analogy: plugins are shops in a mall, host built-ins are the mall's own
 ```bash
 node scripts/audit-tools.mjs --dry-run   # print the current ownership and call statistics
 node scripts/verify-ownership-scope.mjs  # ownership self-check (reading rule: must use the host's full tool table)
+node scripts/verify-rename-inference.mjs          # rename inference: same package 1-out-1-in counts as a rename (new name inherits the old state); anything ambiguous is never guessed
+node scripts/verify-resident-consistency.mjs      # the settings page and the judgement layer agree tool-by-tool (0 divergence)
+node scripts/verify-settings-newtool-ui.mjs       # settings page: "new tools default" switch (resident by default), attribution-missing note only on the solo group, "possibly renamed" badge only when ambiguous is non-empty
 ```
 
 The ownership cache lands in `<DSH_HOME>/storages/dsh-tool-visibility/tool-ownership.json`.
@@ -227,7 +230,7 @@ Apart from these three, every other tool is yours to tick or untick freely.
 
 ## Self-checks
 
-There are now **43** self-checks under `scripts/` (42 `verify-*.mjs` + 1 `verify-client-load.cjs`), and one command runs them all:
+There are now **49** self-checks under `scripts/` (48 `verify-*.mjs` + 1 `verify-client-load.cjs`), and one command runs them all:
 
 ```bash
 node scripts/run-all-checks.mjs            # run them all, report pass/fail per script, print the total at the end
@@ -236,7 +239,7 @@ node scripts/run-all-checks.mjs --verbose  # also print each script's output
 
 Any script with a non-zero exit code means it did not pass. **The rule: when `verify-host-link` does not pass, you may not claim "the change took effect"** — that means the host is running a different copy.
 
-To run one on its own (the 43 below are the real contents of `ls scripts/verify-*`, one for one with the files in the repository):
+To run one on its own (the 49 below are the real contents of `ls scripts/verify-*`, one for one with the files in the repository):
 
 ```bash
 node scripts/verify-artifact-freshness.mjs        # the package verdict table baked into the artifact lib/client.js must be detected when stale
@@ -277,6 +280,10 @@ node scripts/verify-save-reason.mjs               # when saving fails, the reaso
 node scripts/verify-settings-count.mjs            # settings page "counts": is the tool count on a package row correct
 node scripts/verify-settings-groups.mjs           # settings page groups by prefix, groups expand for per-tool untick, list comes from the host tool table
 node scripts/verify-settings-route.mjs            # the host-side settings route really registers with webServer
+node scripts/verify-stats-filter-ui.mjs            # leaderboard: the "removed" badge + the all-tools / current-tools filter
+node scripts/verify-stats-source.mjs               # the stats must come from the on-disk snapshot (not the one baked into the artifact); results persist and are readable on reopen
+node scripts/verify-stats-daily.mjs                # per-day detail (10 days) + bookmark-style incremental scan: rescanning the same session must not double-count
+node scripts/verify-stats-daily-ui.mjs             # settings page per-day stats: the day dropdown is usable again, "N days" means "N days back from today", today is never faked with yesterday's numbers
 node scripts/verify-status-schema.mjs             # tool return values must not contain null (the host's schema is strict)
 node scripts/verify-syntax.mjs                    # the three key source files can be parsed by Node (node --check)
 node scripts/verify-ui-consistency.mjs            # display-layer guard (what the page shows and what actually happens say the same thing)

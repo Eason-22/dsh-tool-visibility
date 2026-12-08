@@ -37,8 +37,8 @@ const check = (name, ok, detail) => {
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-local-config-'));
 try {
-  // ── ① 写：writeLocalConfig 落一份 {residentPackages:['dsh-codekg']} ──────────
-  const written = writeLocalConfig(tmpDir, { residentPackages: ['dsh-codekg'] });
+  // ── ① 写：writeLocalConfig 落一份 {hiddenTools:['dsh-codekg']} ──────────
+  const written = writeLocalConfig(tmpDir, { hiddenTools: ['dsh-codekg'] });
   check('writeLocalConfig 返回 ok', written.ok === true, JSON.stringify(written));
 
   const file = path.join(tmpDir, LOCAL_CONFIG_FILE);
@@ -46,35 +46,38 @@ try {
 
   // ── ② 读文件确认内容真的在里面 ────────────────────────────────────────────
   const onDisk = JSON.parse(fs.readFileSync(file, 'utf8'));
-  check('config.json 里真的有 residentPackages=["dsh-codekg"]',
-    Array.isArray(onDisk.residentPackages)
-    && onDisk.residentPackages.length === 1
-    && onDisk.residentPackages[0] === 'dsh-codekg',
+  check('config.json 里真的有 hiddenTools=["dsh-codekg"]',
+    Array.isArray(onDisk.hiddenTools)
+    && onDisk.hiddenTools.length === 1
+    && onDisk.hiddenTools[0] === 'dsh-codekg',
     JSON.stringify(onDisk));
 
   check('localConfigPath 指向同一个文件', localConfigPath(tmpDir) === file, localConfigPath(tmpDir));
 
   // ── ③ 走合并逻辑：normalizeConfig 读回来 ─────────────────────────────────
   const normalized = normalizeConfig({ dataDir: tmpDir });
-  check('normalizeConfig 读回的 residentPackages 就是 ["dsh-codekg"]',
-    Array.isArray(normalized.residentPackages)
-    && normalized.residentPackages.length === 1
-    && normalized.residentPackages[0] === 'dsh-codekg',
-    JSON.stringify(normalized.residentPackages));
+  check('normalizeConfig 读回的 hiddenTools 就是 ["dsh-codekg"]',
+    Array.isArray(normalized.hiddenTools)
+    && normalized.hiddenTools.length === 1
+    && normalized.hiddenTools[0] === 'dsh-codekg',
+    JSON.stringify(normalized.hiddenTools));
 
   // ── ④ 原子写：不能留下 .tmp 中间文件 ─────────────────────────────────────
   const leftovers = fs.readdirSync(tmpDir).filter((name) => name.includes('.tmp-'));
   check('原子写没留下 .tmp 中间文件', leftovers.length === 0, leftovers.join(', '));
 
   // ── ⑤ 两个来源不打架：宿主有非空值时以宿主为准 ───────────────────────────
-  const withHost = normalizeConfig({ dataDir: tmpDir, residentPackages: ['dsh-ops'] });
+  const withHost = normalizeConfig({ dataDir: tmpDir, hiddenTools: ['dsh-ops'] });
   check('宿主配置已有非空值时以宿主为准（本地文件不覆盖它）',
-    Array.isArray(withHost.residentPackages)
-    && withHost.residentPackages.length === 1
-    && withHost.residentPackages[0] === 'dsh-ops',
-    JSON.stringify(withHost.residentPackages));
+    Array.isArray(withHost.hiddenTools)
+    && withHost.hiddenTools.length === 1
+    && withHost.hiddenTools[0] === 'dsh-ops',
+    JSON.stringify(withHost.hiddenTools));
 
   // ── ⑥ 端到端：设置页那条路 → 退路写入 → 宿主读回 ─────────────────────────
+  // ★ 收起名单口径（2026-12-07 task-24/25/29）：设置页写回的是**收起名单 hiddenTools**
+  //   （不在里面 = 常驻）；老那两份名单（residentPackages / residentTools）不再写。
+  //   ⇒ 退路写进去的也必须是**收起名单**，读回来时宿主读到的也必须是它。
   const e2eDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-local-config-e2e-'));
   try {
     const ctxBroken = {
@@ -82,18 +85,42 @@ try {
       fiber: { entry: 'dsh-tool-visibility' },
       get: () => undefined,
     };
-    const result = await saveResidentConfig(ctxBroken, { packages: ['dsh-codekg'], tools: [] }, {
-      write: async (values) => writeLocalConfig(e2eDir, values),
+    /** 退路写入桥**收到**的那一份值（写进去的是收起名单）。 */
+    let writtenValues = null;
+    const result = await saveResidentConfig(ctxBroken, { hiddenTools: ['dsh-codekg'] }, {
+      write: async (values) => {
+        writtenValues = values;
+        return writeLocalConfig(e2eDir, values);
+      },
     });
     check('宿主两条都失败时，退路写入成功（channel=local-config）',
       result.ok === true && result.channel === 'local-config', JSON.stringify(result));
     const e2eFile = path.join(e2eDir, LOCAL_CONFIG_FILE);
     check('退路真的产出了 config.json', fs.existsSync(e2eFile), e2eFile);
-    const e2eNormalized = normalizeConfig({ dataDir: e2eDir });
+    check('退路写进去的是**收起名单**（hiddenTools），老那两份名单不再写',
+      Array.isArray(writtenValues?.hiddenTools)
+      && writtenValues.hiddenTools.includes('dsh-codekg')
+      && !('residentPackages' in (writtenValues || {}))
+      && !('residentTools' in (writtenValues || {})),
+      JSON.stringify(writtenValues));
+    // 「写进去了但读不出来」等于没做 —— 读回：宿主下次装载时读到的那份收起名单。
+    const e2eNormalized = normalizeConfig({ dataDir: e2eDir, ...(writtenValues || {}) });
     check('退路写进去的值被 normalizeConfig 读回',
-      Array.isArray(e2eNormalized.residentPackages)
-      && e2eNormalized.residentPackages.includes('dsh-codekg'),
-      JSON.stringify(e2eNormalized.residentPackages));
+      Array.isArray(e2eNormalized.hiddenTools)
+      && e2eNormalized.hiddenTools.includes('dsh-codekg'),
+      JSON.stringify(e2eNormalized.hiddenTools));
+    // ★ 「没配 hiddenTools」这条语义也要钉住：收起名单是**唯一真相**，
+    //   键不存在 ⇒ **空集** ⇒ 一个都不收起（不是「回落成默认全开」，也不是「走换算那条路」——
+    //   老配置换算那条路已随 task-29 整段删除，代码里不再有「老格式」这个概念）。
+    // ★ 必须用一个**干净的**空目录：前面刚往 e2eDir 里写过退路配置（含 hiddenTools），
+    //   若这里继续传 e2eDir，本地退路会把那个键又捞回来 ⇒ 测的就不是「没给键」这件事了。
+    const cleanDir = path.join(e2eDir, 'clean-for-no-key');
+    fs.mkdirSync(cleanDir, { recursive: true });
+    const noKeyNormalized = normalizeConfig({ dataDir: cleanDir });
+    check('配置里没有 hiddenTools 这个键 ⇒ 收起名单为空（一个都不收起，新装插件的默认状态）',
+      Array.isArray(noKeyNormalized.hiddenTools) && noKeyNormalized.hiddenTools.length === 0,
+      `hiddenTools=${JSON.stringify(noKeyNormalized.hiddenTools)}`,
+      JSON.stringify(Object.keys(noKeyNormalized)));
   } finally {
     fs.rmSync(e2eDir, { recursive: true, force: true });
   }
@@ -110,7 +137,7 @@ try {
       fs.readdirSync(brokenDir).join(', '));
     const brokenNormalized = normalizeConfig({ dataDir: brokenDir }, { warn: () => {} });
     check('坏文件时 normalizeConfig 仍返回正常形状（不崩）',
-      Array.isArray(brokenNormalized.residentPackages), JSON.stringify(brokenNormalized));
+      Array.isArray(brokenNormalized.hiddenTools), JSON.stringify(brokenNormalized));
   } finally {
     fs.rmSync(brokenDir, { recursive: true, force: true });
   }

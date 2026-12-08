@@ -1,13 +1,17 @@
 #!/usr/bin/env node
 /**
- * scripts/verify-settings-groups.mjs —— 设置页「按前缀分组 + 展开逐个取消」的自检（task-2）。
+ * scripts/verify-settings-groups.mjs —— 设置页「按插件包分组 + 展开逐个取消」的自检（task-2）。
  *
  * 这条验证证明什么（任务单 task-2 的三件事，一条不多一条不少）：
  *   ① 分组是**现算**的：组名、组成员、组数都由 groupToolNames 从这一页认识的工具名算出来，
  *      **不是写死的数字**。两份形状不同的假数据 ⇒ 两套不同的分组结果（组数、组名、成员都对得上）；
  *      真管线（buildRows）出来的组同样与 groupToolNames 现算的结果逐项一致。
- *   ② 本插件自己的 tool_ 组**取消不了**：组勾选框渲染成禁用态；点它、或者取消组里的
- *      单个工具，勾选状态都**一个都不许变**（收了就没有「把工具取回来」的通路）。
+ *      ★ 2026-12-07：分组口径从「按工具名前缀」改成「**按插件包**」——
+ *        组 id / 组名 = **包名**；认不出归属的工具落「独立工具」组；
+ *        一个包只有 1 个工具也照样成组（老口径「单工具前缀进 solo」那条规则已删）。
+ *   ② 本插件自己的元工具组（按**包名** dsh-tool-visibility 识别）**取消不了**：
+ *      组勾选框渲染成禁用态；点它、或者取消组里的单个工具，勾选状态都**一个都不许变**
+ *      （收了就没有「把工具取回来」的通路）。
  *   ③ 展开后能**逐个取消**：每个组都有可展开的区块，区块里每个工具一个独立勾选框；
  *      取消其中一个 ⇒ 只有它被摘掉，同组的别的工具照旧常驻；
  *      它靠包常驻时，那个包必须被摘出常驻包名单（否则「取消」会被包规则拉回来，取消不生效）。
@@ -21,7 +25,7 @@
  *   这里的假数据集**答案写死在断言里**：谁把分组逻辑改坏了，这里立刻红。
  *   （归属靠 setRuntimeOwnership 注入假表，跑完立刻还原成 null，不留残留。）
  *
- * ★ 为什么 tool_ 组只断言「禁用 + 取消不了」：
+ * ★ 为什么本插件元工具组只断言「禁用 + 取消不了」：
  *   真机上这一组里到底有几个工具名，取决于窗口期用过哪些（tool_visibility_invoke /
  *   tool_visibility_search / tool_visibility_status …），真注册的可能只有其中两个。
  *   ⇒ 断言「组里恰好是哪几个工具」会变成时红时绿；这条自检只钉**行为**（禁用、取消不了）。
@@ -49,6 +53,8 @@ import {
   toggleSelection,
   loadLiveRows,
   getOwnershipSource,
+  ownerOfTool,
+  LOCKED_GROUP_ID,
   SELF_META_TOOLS,
   SELF_TOOL_PREFIX,
 } from '../lib/settings-page.js';
@@ -67,15 +73,15 @@ import { registerSettingsRoute } from '../lib/settings-route.js';
 const MUTATIONS = [
   {
     name: 'M1 组勾选框的禁用态（buildViewModel 渲染层）',
-    // ★ 2026-12-06（单 4 收尾）：这一行**跟着新口径改了** ——
-    //   组头除了「本插件自己的元工具（locked）」，**整组都是🟡「收不掉」**时也灰掉
-    //   （点组头没有可见效果）。needle 必须跟着实现一起更新，
-    //   找不到这一行时脚本会当场报 [FAIL]、不会假装绿。
-    needle: '          disabled: group.locked === true || groupIsAllUnrestrictable(group),',
+    // ★ 2026-12-07（task-28）：这一行**跟着新分组结构改了** ——
+    //   组头除了「本插件自己的元工具（locked）」、「不可取消」那一组（unremovable），
+    //   **整组都是🟡「收不掉」**时也灰掉（点组头没有可见效果）。
+    //   needle 必须跟着实现一起更新，找不到这一行时脚本会当场报 [FAIL]、不会假装绿。
+    needle: '          disabled: group.locked === true || group.unremovable === true || groupIsAllUnrestrictable(group),',
     comment: '          /* 变异：这一行已删 */',
     // ★ expect 必须是**失败行独有的整句**（失败行的原文是 `标签 —— 期望 E，实际 A`）：
     //   只写断言标签的话，标签在 `[过]` 那行里也会出现 ⇒ out.includes(expect) 恒真 ⇒ 又是假绿。
-    expect: 'tool_ 组的勾选框是禁用态（点不动） —— 期望 标签里带 disabled，实际',
+    expect: '「不可取消」组（收不掉的工具都收在这一组）的勾选框是禁用态（点不动） —— 期望 标签里带 disabled，实际',
   },
   {
     name: 'M2 组里单个工具的取消（toggleSelection 的 group-tool 分支）',
@@ -88,12 +94,13 @@ const MUTATIONS = [
     expect: '取消 alpha_two：alpha_two 不在常驻工具名单里了 —— 期望 不含 alpha_two，实际',
   },
   {
-    name: 'M3 组整体的禁用标记（buildGroups 的 locked 计算）',
-    // ★ 这一行实现里有两处（前缀组 / 独立工具组），indexOf 取**第一处** = 前缀组 ——
-    //   tool_ 是前缀组 ⇒ 正是被测的那一处。
-    needle: '      locked: tools.length > 0 && tools.every((t) => t.locked),',
+    name: 'M3 包组整体的禁用标记（buildGroups 的 locked 计算）',
+    // ★ 按包分组后，**包组**的 locked 由 groupIsLocked(pkg, tools) 算
+    //   （「独立工具」组那一行 tools.every(...) 是另一处，不是被测的那一处）。
+    //   注释掉这一行 ⇒ 包组的 locked 变成 undefined ⇒ 本插件元工具组不再被锁。
+    needle: '      locked: groupIsLocked(pkg, tools),',
     comment: '      /* 变异：这一行已删 */',
-    expect: 'tool_ 组整体标记为「一个都取消不了」 —— 期望 true，实际',
+    expect: '本插件元工具组（包名 dsh-tool-visibility）整体标记为「一个都取消不了」 —— 期望 true，实际',
   },
   {
     name: 'M4 整组取消（toggleSelection 的 group 分支）',
@@ -103,15 +110,18 @@ const MUTATIONS = [
     //     needle 跟着实现一起更新 —— 找不到这一行时脚本会当场报 [FAIL]、不会假装绿。）
     needle: '        for (const name of groupNames) {\n          next.tools.delete(name);',
     comment: '        for (const name of groupNames) {\n          /* 变异：这一行已删 */',
-    expect: '取消整组 alpha_：两个工具都被摘掉 —— 期望 两个都不在，实际',
+    expect: '取消整组 fa-pkg-alpha：两个工具都被摘掉 —— 期望 两个都不在，实际',
   },
   {
-    name: 'M5 单工具前缀进「独立工具组」那一行（groupToolNames 的 else 分支）',
-    needle: '    else solo.push(names[0]);',
-    // ★ 这行带分号 ⇒ 整行换成注释会让 if/else 少一支（那是语法错、脚本崩，不是「变红」）。
-    //   所以换成空块 `else { … }`：语义上「这一支什么都不做」，代码仍然合法。
-    comment: '    else { /* 变异：这一行已删 */ }',
-    expect: '数据集 A：只有 1 个工具的前缀进「独立工具组」 —— 期望 ["lonely_tool"]，实际',
+    name: 'M5 认不出归属的工具进「独立工具」组那一行（groupToolNames 的 solo.push）',
+    // ★ 2026-12-07（按包分组）：老口径那条「只有 1 个工具的前缀进独立工具组」
+    //   （`else solo.push(names[0]);`）已被整条删掉 ⇒ 变异靶子换成**新口径**的那一行：
+    //   「归属算不出来 ⇒ 进独立工具组」。
+    // ★ 注释掉这一行 ⇒ 那个工具既不进独立工具组、也不进任何包组（被整个丢掉）
+    //   ⇒ 「认不出归属的工具进独立工具组」那条断言当场变红。
+    needle: '      solo.push(name);',
+    comment: '      /* 变异：这一行已删 */',
+    expect: '数据集 A：认不出归属的工具进「独立工具」组 —— 期望 ["lonely_tool"]，实际',
   },
   // ★★ 2026-12-06（单 4 收尾）：下面三处 = 用户拍板的那三件事
   //   （🟡 强制勾上 / 统计把🟡算进常驻 / 整组都是🟡时组头也灰掉）。
@@ -137,8 +147,10 @@ const MUTATIONS = [
     needle: '    return names.length > 0 && names.every((name) => unrestrictableSet.has(name));',
     comment: '    /* 变异：这一行已删 */',
     // ★ expect 用**失败行独有的整句**。
-    //   needle 改的是「整组是不是都是🟡」⇒ 这条钉的是 ⑨.7（组头灰掉）。
-    expect: '⑨.7 整组都是🟡「收不掉」时组头也是禁用态（点它没有可见效果） —— 期望 标签里带 disabled，实际',
+    //   ★ 2026-12-07（task-28）：这一处变异现在打红的是**组头底下那句话**
+    //     （⑨.8）—— 因为「不可取消」那一组的组头禁用态改由它自己的标记决定
+    //     （group.unremovable），不再依赖 groupIsAllUnrestrictable。
+    expect: '⑨.8 整组都是🟡时组头底下写清了原因 —— 期望 页面里有那句话，实际',
   },
 ];
 
@@ -301,14 +313,31 @@ function allToolNames(rows) {
   return names;
 }
 
-/** 非 solo 的组（前缀组）。 */
+/** 非 solo 的组（**包组** —— 组 id / 组名 = 包名）。 */
 function prefixGroups(groups) {
   return (groups || []).filter((g) => !g.solo);
 }
 
-/** solo 组（只有 1 个工具的前缀全归到这一组）。 */
+/** solo 组（「独立工具」组 —— 认不出归属的那些工具全归到这一组）。 */
 function soloGroup(groups) {
   return (groups || []).find((g) => g.solo) || null;
+}
+
+/**
+ * 这一份行清单里「某个工具归哪个包」—— **与 buildGroups 同一口径**：
+ *   包行上的 id 优先（buildGroups 里 meta.owner 就是 row.id），
+ *   其次走 ownerOfTool（运行时归属 → 行清单里的 toolOwners → 兜底）。
+ *
+ * ★ 为什么夹具必须自己喂归属（groupToolNames 的第二个参数）：
+ *   现在的分组是**按包**的 ⇒ 不给归属来源就**全都**落「独立工具」组
+ *   （退化不抛错，但那份结果没有意义）。
+ */
+function rowsOwnerOf(rows) {
+  const pkgOf = new Map();
+  for (const row of rows?.packages || []) {
+    for (const t of row.tools || []) if (!pkgOf.has(t)) pkgOf.set(t, row.id);
+  }
+  return (name) => pkgOf.get(name) || ownerOfTool(name, rows) || null;
 }
 
 /** 视图模型里所有节点（按 tag 过滤）。 */
@@ -347,33 +376,42 @@ const ROWS_A = {
   toolCalls: { alpha_one: 30, alpha_two: 10, lonely_tool: 6 },
 };
 
-/** 数据集 B：2 个前缀组（3 + 2 个工具）+ 1 个单工具前缀（形状与 A **不同**）。 */
+/**
+ * 数据集 B：3 个**包组**（3 + 2 + 1 个工具）+ 1 个认不出归属的工具（形状与 A **不同**）。
+ *
+ * ★ fa-pkg-single 只有 **1 个**工具 —— 用它钉「一个包只有 1 个工具也照样成组」
+ *   （老口径那条「只有 1 个工具的前缀进独立工具组」的规则已删）。
+ */
 const ROWS_B = {
   packages: [
     pkgRow('fa-pkg-alpha', ['alpha_one', 'alpha_two', 'alpha_three'], 40),
     pkgRow('fa-pkg-beta', ['beta_one', 'beta_two'], 9),
+    pkgRow('fa-pkg-single', ['single_tool'], 3),
   ],
   tools: [toolRow('lonely_tool', 6)],
   anomalies: [],
   toolCalls: {
     alpha_one: 30, alpha_two: 10, alpha_three: 0,
-    beta_one: 8, beta_two: 1, lonely_tool: 6,
+    beta_one: 8, beta_two: 1, single_tool: 3, lonely_tool: 6,
   },
 };
 
 /**
- * 数据集 D：一个普通前缀组 + 本插件自己的 tool_ 组 + 一个单工具前缀。
+ * 数据集 D：一个普通**包组** + 本插件自己的元工具组（按**包名**识别）+ 一个认不出归属的工具。
  * 归属写在自己的行上（toolOwners），不依赖全局归属表 ⇒ 判定结果确定。
+ *
+ * ★ 2026-12-07（按包分组）：本插件元工具组**按包名**（dsh-tool-visibility）成组，
+ *   不再靠 tool_ 前缀 —— 锁也按包名认（那个包在 LOCKED_PACKAGES 里）⇒ 整组取消不了。
  */
 const ROWS_D = {
-  packages: [pkgRow('fa-pkg-alpha', ['alpha_one', 'alpha_two'], 40)],
-  tools: [
-    toolRow('lonely_tool', 6),
-    toolRow('tool_visibility_list', 0),
-    toolRow('tool_visibility_invoke', 17),
-    toolRow('tool_visibility_search', 1),
-    toolRow('tool_visibility_status', 7),
+  packages: [
+    pkgRow('fa-pkg-alpha', ['alpha_one', 'alpha_two'], 40),
+    pkgRow('dsh-tool-visibility', [
+      'tool_visibility_list', 'tool_visibility_invoke',
+      'tool_visibility_search', 'tool_visibility_status',
+    ], 25),
   ],
+  tools: [toolRow('lonely_tool', 6)],
   anomalies: [],
   toolCalls: {
     alpha_one: 30, alpha_two: 10, lonely_tool: 6,
@@ -384,11 +422,11 @@ const ROWS_D = {
 };
 
 /**
- * 数据集 E：一个前缀组，归属写在一个**真实存在的插件包**（dsh-mnemon）上。
+ * 数据集 E：一个**包组**，包名写的是一个**真实存在的插件包**（dsh-mnemon）。
  *
  * ★ 为什么单独造这一份：搜索要验「中文包名也能搜」那条规则，
- *   而中文包名（group.zh）是**按组内工具的归属投票**算出来的 ——
- *   归属得是一个 lib/packages.js 认得的包名，才算得出中文名。
+ *   而中文包名（group.zh）是**按这一组对应的那个包**取出来的 ——
+ *   包名得是一个 lib/packages.js 认得的包名，才算得出中文名。
  *   （fa-pkg-alpha 这种假包名算不出 zh ⇒ 那条规则验不了。）
  */
 const ROWS_E = {
@@ -409,52 +447,62 @@ const groupsA = buildGroups(ROWS_A);
 const groupsB = buildGroups(ROWS_B);
 
 check(
-  '数据集 A：前缀组只有 alpha_ 一个',
-  JSON.stringify(prefixGroups(groupsA).map((g) => g.prefix)) === JSON.stringify(['alpha_']),
-  '["alpha_"]',
+  '数据集 A：包组只有 fa-pkg-alpha 一个（组 id = 包名，不是工具名前缀）',
+  JSON.stringify(prefixGroups(groupsA).map((g) => g.prefix)) === JSON.stringify(['fa-pkg-alpha']),
+  '["fa-pkg-alpha"]',
   JSON.stringify(prefixGroups(groupsA).map((g) => g.prefix)),
 );
 
 // ★ 下面取成员一律用可选链：分组结果被改坏时**报断言失败**，而不是自己先崩掉
 //   （崩掉虽然也是红，但看不出是哪一条断言坏了 —— 失败信息才是证据）。
 check(
-  '数据集 A：alpha_ 组的成员是 alpha_one + alpha_two',
+  '数据集 A：fa-pkg-alpha 组的成员是 alpha_one + alpha_two',
   JSON.stringify(prefixGroups(groupsA)[0]?.names) === JSON.stringify(['alpha_one', 'alpha_two']),
   '["alpha_one","alpha_two"]',
   JSON.stringify(prefixGroups(groupsA)[0]?.names),
 );
 
 check(
-  '数据集 A：只有 1 个工具的前缀进「独立工具组」',
+  '数据集 A：认不出归属的工具进「独立工具」组',
   JSON.stringify(soloGroup(groupsA)?.names) === JSON.stringify(['lonely_tool']),
   '["lonely_tool"]',
   JSON.stringify(soloGroup(groupsA)?.names),
 );
 
 check(
-  '数据集 B：前缀组是 alpha_ + beta_ 两个（组数跟着数据走，不是写死的）',
-  JSON.stringify(prefixGroups(groupsB).map((g) => g.prefix)) === JSON.stringify(['alpha_', 'beta_']),
-  '["alpha_","beta_"]',
+  '数据集 B：包组是 fa-pkg-alpha + fa-pkg-beta + fa-pkg-single 三个（组数跟着数据走，不是写死的）',
+  JSON.stringify(prefixGroups(groupsB).map((g) => g.prefix)) === JSON.stringify(['fa-pkg-alpha', 'fa-pkg-beta', 'fa-pkg-single']),
+  '["fa-pkg-alpha","fa-pkg-beta","fa-pkg-single"]',
   JSON.stringify(prefixGroups(groupsB).map((g) => g.prefix)),
 );
 
 check(
-  '数据集 B：beta_ 组的成员是 beta_one + beta_two',
+  '数据集 B：fa-pkg-beta 组的成员是 beta_one + beta_two',
   JSON.stringify(prefixGroups(groupsB)[1]?.names) === JSON.stringify(['beta_one', 'beta_two']),
   '["beta_one","beta_two"]',
   JSON.stringify(prefixGroups(groupsB)[1]?.names),
 );
 
 check(
+  '数据集 B：只有一个工具的包照样成组（fa-pkg-single / single_tool），不进「独立工具」组',
+  JSON.stringify(prefixGroups(groupsB)[2]?.names) === JSON.stringify(['single_tool'])
+    && !(soloGroup(groupsB)?.names || []).includes('single_tool'),
+  '["single_tool"]（且不在独立工具组里）',
+  JSON.stringify(prefixGroups(groupsB)[2]?.names)
+    + ' / 独立工具组=' + JSON.stringify(soloGroup(groupsB)?.names),
+);
+
+check(
   '两份形状不同的数据 ⇒ 两套不同的分组结果（组数不写死）',
   prefixGroups(groupsA).length !== prefixGroups(groupsB).length,
-  'A 与 B 的前缀组数不相等',
+  'A 与 B 的包组数不相等',
   `A=${prefixGroups(groupsA).length} / B=${prefixGroups(groupsB).length}`,
 );
 
 // 分组结果与 groupToolNames 现算的结果逐项对上（组名 + 成员）。
+// ★ 第二参数是**归属来源**（按包分组必需）：不给就全都落「独立工具」组。
 for (const [tag, rows, groups] of [['A', ROWS_A, groupsA], ['B', ROWS_B, groupsB]]) {
-  const expected = groupToolNames(allToolNames(rows));
+  const expected = groupToolNames(allToolNames(rows), rowsOwnerOf(rows));
   const actual = {
     groups: prefixGroups(groups).map((g) => ({ prefix: g.prefix, names: g.names })),
     solo: soloGroup(groups)?.names || [],
@@ -468,10 +516,12 @@ for (const [tag, rows, groups] of [['A', ROWS_A, groupsA], ['B', ROWS_B, groupsB
 }
 
 // 真管线（buildRows）也要现算：两份数据 ⇒ 两套不同的组。
+// ★ 本插件自己的元工具按**包名**归到 dsh-tool-visibility（真机上就是这样）⇒ 它们成组。
 setRuntimeOwnership({
   tools: {
     alpha_one: 'fa-pkg-alpha', alpha_two: 'fa-pkg-alpha', alpha_three: 'fa-pkg-alpha',
     beta_one: 'fa-pkg-beta', beta_two: 'fa-pkg-beta',
+    ...Object.fromEntries(SELF_META_TOOLS.map((name) => [name, 'dsh-tool-visibility'])),
   },
 });
 const rowsBig = buildRows(
@@ -496,16 +546,17 @@ const rowsSmall = buildRows(
 setRuntimeOwnership(null);
 
 check(
-  '真管线（buildRows）：小数据集的前缀组只有 alpha_ 一个',
-  JSON.stringify(prefixGroups(rowsSmall.groups).map((g) => g.prefix)) === JSON.stringify(['alpha_']),
-  '["alpha_"]',
+  '真管线（buildRows）：小数据集的包组只有 fa-pkg-alpha 一个（组 id = 包名）',
+  JSON.stringify(prefixGroups(rowsSmall.groups).map((g) => g.prefix)) === JSON.stringify(['fa-pkg-alpha']),
+  '["fa-pkg-alpha"]',
   JSON.stringify(prefixGroups(rowsSmall.groups).map((g) => g.prefix)),
 );
 
 check(
-  '真管线（buildRows）：大数据集的前缀组是 alpha_ + beta_ + tool_ 三个',
-  JSON.stringify(prefixGroups(rowsBig.groups).map((g) => g.prefix)) === JSON.stringify(['alpha_', 'beta_', 'tool_']),
-  '["alpha_","beta_","tool_"]',
+  '真管线（buildRows）：大数据集的包组是 dsh-tool-visibility + fa-pkg-alpha + fa-pkg-beta 三个',
+  JSON.stringify(prefixGroups(rowsBig.groups).map((g) => g.prefix))
+    === JSON.stringify(['dsh-tool-visibility', 'fa-pkg-alpha', 'fa-pkg-beta']),
+  '["dsh-tool-visibility","fa-pkg-alpha","fa-pkg-beta"]',
   JSON.stringify(prefixGroups(rowsBig.groups).map((g) => g.prefix)),
 );
 
@@ -517,12 +568,12 @@ check(
 );
 
 check(
-  '真管线（buildRows）：alpha_ 组成员与 groupToolNames 现算结果一致',
+  '真管线（buildRows）：fa-pkg-alpha 组成员与 groupToolNames 现算结果一致',
   JSON.stringify(
-    prefixGroups(rowsBig.groups).find((g) => g.prefix === 'alpha_')?.names,
+    prefixGroups(rowsBig.groups).find((g) => g.prefix === 'fa-pkg-alpha')?.names,
   ) === JSON.stringify(['alpha_one', 'alpha_three', 'alpha_two']),
   '["alpha_one","alpha_three","alpha_two"]',
-  JSON.stringify(prefixGroups(rowsBig.groups).find((g) => g.prefix === 'alpha_')?.names),
+  JSON.stringify(prefixGroups(rowsBig.groups).find((g) => g.prefix === 'fa-pkg-alpha')?.names),
 );
 
 /* ═══════════════ ② tool_ 组取消不了 ═══════════════ */
@@ -531,18 +582,24 @@ console.log('');
 console.log('② 本插件自己的 tool_ 组：勾选框禁用，取消不了');
 
 const groupsD = buildGroups(ROWS_D);
-const toolGroup = groupsD.find((g) => g.prefix === 'tool_');
-const alphaGroup = groupsD.find((g) => g.prefix === 'alpha_');
+// ★ 组 id = **包名**：本插件元工具组按包名（dsh-tool-visibility）认，不再靠 tool_ 前缀。
+const toolGroup = groupsD.find((g) => g.id === 'dsh-tool-visibility');
+const alphaGroup = groupsD.find((g) => g.id === 'fa-pkg-alpha');
 
-check('tool_ 组存在（页面上有一组本插件自己的元工具）', !!toolGroup, '存在', toolGroup ? '存在' : '没有');
 check(
-  'tool_ 组的成员全是本插件自己的元工具',
+  '本插件元工具组存在（按包名 dsh-tool-visibility 成组）',
+  !!toolGroup,
+  '存在',
+  toolGroup ? '存在' : '没有',
+);
+check(
+  '本插件元工具组的成员全是本插件自己的元工具',
   !!toolGroup && toolGroup.tools.every((t) => String(t.id).startsWith(SELF_TOOL_PREFIX)),
   `全部以 ${SELF_TOOL_PREFIX} 开头`,
   JSON.stringify(toolGroup?.tools.map((t) => t.id)),
 );
 check(
-  'tool_ 组整体标记为「一个都取消不了」',
+  '本插件元工具组（包名 dsh-tool-visibility）整体标记为「一个都取消不了」',
   toolGroup?.locked === true,
   true,
   toolGroup?.locked,
@@ -561,15 +618,30 @@ const vmD = buildViewModel({
 });
 const htmlD = renderToHtml(vmD);
 
-const toolGroupInput = inputTag(htmlD, 'group', 'tool_');
-const alphaGroupInput = inputTag(htmlD, 'group', 'alpha_');
+// ★ 2026-12-07（task-28）：本插件自己的元工具**也是「不可取消」的**（它们在锁名单里）⇒
+//   它们被收进「不可取消」那一组，**按包名 dsh-tool-visibility 的那一组整组不显示**。
+//   （分组表 rows.groups 里那一组还在 —— 那是「机制层」的分组；页面上的分组表才是拆过的。）
+const lockedGroupInput = inputTag(htmlD, 'group', LOCKED_GROUP_ID);
+const oldToolGroupInput = inputTag(htmlD, 'group', 'dsh-tool-visibility');
+const alphaGroupInput = inputTag(htmlD, 'group', 'fa-pkg-alpha');
 
-check('tool_ 组的勾选框渲染出来了', !!toolGroupInput, '有', toolGroupInput ? '有' : '没有');
 check(
-  'tool_ 组的勾选框是禁用态（点不动）',
-  !!toolGroupInput && toolGroupInput.includes('disabled='),
+  '「不可取消」组（收不掉的工具都收在这一组）的勾选框渲染出来了',
+  !!lockedGroupInput,
+  '有',
+  lockedGroupInput ? '有' : '没有',
+);
+check(
+  '「不可取消」组（收不掉的工具都收在这一组）的勾选框是禁用态（点不动）',
+  !!lockedGroupInput && lockedGroupInput.includes('disabled='),
   '标签里带 disabled',
-  toolGroupInput,
+  lockedGroupInput,
+);
+check(
+  '本插件元工具那一组（包名 dsh-tool-visibility）整组不显示（工具全被收进「不可取消」组）',
+  !oldToolGroupInput,
+  '没有',
+  oldToolGroupInput ? '有' : '没有',
 );
 check(
   '普通组的勾选框不是禁用态（否则整页都点不动）',
@@ -578,7 +650,7 @@ check(
   alphaGroupInput,
 );
 check(
-  'tool_ 组里每个工具的勾选框也是禁用态',
+  '本插件元工具组里每个工具的勾选框也是禁用态',
   ['tool_visibility_list', 'tool_visibility_invoke', 'tool_visibility_search', 'tool_visibility_status']
     .every((name) => {
       const tag = inputTag(htmlD, 'group-tool', name);
@@ -591,7 +663,7 @@ check(
 
 const afterToolGroupOff = toggleSelection(selectionD, toolGroup, false, ROWS_D);
 check(
-  '取消 tool_ 组：组里的工具一个都没被摘掉（取消不了）',
+  '取消本插件元工具组：组里的工具一个都没被摘掉（取消不了）',
   JSON.stringify(afterToolGroupOff.tools) === JSON.stringify(selectionD.tools),
   JSON.stringify(selectionD.tools),
   JSON.stringify(afterToolGroupOff.tools),
@@ -604,7 +676,7 @@ const afterDynamicToolOff = toggleSelection(
   ROWS_D,
 );
 check(
-  '取消 tool_ 组里的单个工具：那个工具没有被摘掉（取消不了）',
+  '取消本插件元工具组里的单个工具：那个工具没有被摘掉（取消不了）',
   JSON.stringify(afterDynamicToolOff.tools) === JSON.stringify(selectionD.tools),
   JSON.stringify(selectionD.tools),
   JSON.stringify(afterDynamicToolOff.tools),
@@ -656,13 +728,10 @@ check(
     .sort())),
 );
 
-// 取消组里的单个工具：只有它被摘掉，同组别的工具照旧常驻。
-const selectionP = {
-  packages: ['fa-pkg-alpha'],
-  tools: ['alpha_one', 'alpha_two'],
-  allPackages: false,
-  allTools: false,
-};
+// 取消组里的单个工具：只有它被收起，同组别的工具照旧常驻。
+// ★ 收起名单口径（2026-12-07 task-25）：「取消勾选」= 把这个工具**加入收起名单**；
+//   「勾上」= 把它**移出**收起名单。老那两份名单（packages / tools）不再参与判定。
+const selectionP = { hiddenTools: [] };
 const afterOneToolOff = toggleSelection(
   selectionP,
   { kind: 'group-tool', id: 'alpha_two' },
@@ -683,7 +752,7 @@ check(
   JSON.stringify(afterOneToolOff.tools),
 );
 check(
-  '取消 alpha_two：它靠的包 fa-pkg-alpha 被摘出常驻包名单（否则取消会被包规则拉回来）',
+  '取消 alpha_two：它靠的包 fa-pkg-alpha 不再算「整组常驻」（组里有一个被收起了）',
   !afterOneToolOff.packages.includes('fa-pkg-alpha'),
   '不含 fa-pkg-alpha',
   JSON.stringify(afterOneToolOff.packages),
@@ -695,52 +764,102 @@ check(
   afterOneToolOff.allTools,
 );
 
-// 写进配置的那两个键也要如实反映「只取消了一个」。
+// 写进配置的那一个键也要如实反映「只取消了一个」。
 const configAfter = selectionToConfig(afterOneToolOff);
 check(
-  '写进配置的 residentTools 里没有 alpha_two',
-  !configAfter.residentTools.includes('alpha_two'),
-  '不含 alpha_two',
-  JSON.stringify(configAfter.residentTools),
+  '写进配置的收起名单（hiddenTools）里有 alpha_two（取消真的落到了配置上）',
+  configAfter.hiddenTools.includes('alpha_two'),
+  '含 alpha_two',
+  JSON.stringify(configAfter.hiddenTools),
 );
 check(
-  '写进配置的 residentTools 里还有 alpha_one',
-  configAfter.residentTools.includes('alpha_one'),
+  '写进配置的收起名单里**没有** alpha_one（同组别的工具不许连坐）',
+  !configAfter.hiddenTools.includes('alpha_one'),
+  '不含 alpha_one',
+  JSON.stringify(configAfter.hiddenTools),
+);
+check(
+  '写进配置的键只有收起名单一个（老那两份名单不再写 —— 两份真相会各说各话）',
+  JSON.stringify(Object.keys(configAfter).sort()) === '["hiddenTools"]',
+  '["hiddenTools"]',
+  JSON.stringify(Object.keys(configAfter).sort()),
+);
+
+// ★ 机制层那条路径单独钉一遍（收起名单口径，2026-12-07 task-25）：
+//   取消其中一个之后，机制层 detachPackageNames 必须：
+//     ① 把被取消的那个**加入收起名单**（它不再常驻）；
+//     ② 同包**其余**工具**一个字都不许动**（不许连坐）——
+//        新模型里每个工具各自独立，没有「包规则」会把谁拉回来。
+//   ★ 老模型那套「摘包名 + 逐个点名保留」在新模型里**结构上不存在**
+//     ⇒ 这里按新口径钉：被取消的那个进了收起名单，同包其余的没被连坐。
+const selectionP2 = { hiddenTools: [] };
+const afterOneToolOff2 = toggleSelection(
+  selectionP2,
+  { kind: 'group-tool', id: 'alpha_two' },
+  false,
+  ROWS_D,
+);
+check(
+  '取消 alpha_two：同包的 alpha_one 还在常驻工具名单里（不许连坐）',
+  afterOneToolOff2.tools.includes('alpha_one'),
   '含 alpha_one',
-  JSON.stringify(configAfter.residentTools),
+  JSON.stringify(afterOneToolOff2.tools),
 );
+const configAfterOneToolOff2 = selectionToConfig(afterOneToolOff2);
 check(
-  '写进配置的 residentPackages 里没有 fa-pkg-alpha（取消真的落到了配置上）',
-  !configAfter.residentPackages.includes('fa-pkg-alpha'),
-  '不含 fa-pkg-alpha',
-  JSON.stringify(configAfter.residentPackages),
+  '取消 alpha_two：写回的配置里被取消的那个进了收起名单、同包其余的没被连坐',
+  configAfterOneToolOff2.hiddenTools.includes('alpha_two')
+    && !configAfterOneToolOff2.hiddenTools.includes('alpha_one'),
+  '含 alpha_two、不含 alpha_one',
+  JSON.stringify(configAfterOneToolOff2.hiddenTools),
 );
 
 // 整组勾上 / 整组取消。
+// ★ 收起名单口径：勾上 = 把组里的工具**移出**收起名单；取消 = **加入**收起名单。
 const afterGroupOn = toggleSelection(
-  { packages: [], tools: [], allPackages: false, allTools: false },
+  { hiddenTools: [] },
   alphaGroup,
   true,
   ROWS_D,
 );
 check(
-  '勾上整组 alpha_：两个工具都进常驻工具名单',
+  '勾上整组 fa-pkg-alpha：两个工具都进常驻工具名单',
   afterGroupOn.tools.includes('alpha_one') && afterGroupOn.tools.includes('alpha_two'),
   '含 alpha_one 与 alpha_two',
   JSON.stringify(afterGroupOn.tools),
 );
+// ★ 新口径（收起名单）：整组勾上 ⇒ 这一组的工具**都不在收起名单里**。
+//   （老口径那条「写进常驻**包**名单的是包名」在新模型里没有对应物 ——
+//     写回的是工具名数组，老那两份名单不再写。）
+const configAfterGroupOn = selectionToConfig(afterGroupOn);
+check(
+  '勾上整组 fa-pkg-alpha：写回的配置里这一组的两个工具都不在收起名单里（整组常驻）',
+  !configAfterGroupOn.hiddenTools.includes('alpha_one')
+    && !configAfterGroupOn.hiddenTools.includes('alpha_two'),
+  '两个都不在收起名单里',
+  JSON.stringify(configAfterGroupOn.hiddenTools),
+);
 
 const afterGroupOff = toggleSelection(
-  { packages: [], tools: ['alpha_one', 'alpha_two'], allPackages: false, allTools: false },
+  { hiddenTools: [] },
   alphaGroup,
   false,
   ROWS_D,
 );
 check(
-  '取消整组 alpha_：两个工具都被摘掉',
+  '取消整组 fa-pkg-alpha：两个工具都被摘掉',
   !afterGroupOff.tools.includes('alpha_one') && !afterGroupOff.tools.includes('alpha_two'),
   '两个都不在',
   JSON.stringify(afterGroupOff.tools),
+);
+// ★ 新口径（收起名单）：取消整组 ⇒ 这一组的工具**都进了收起名单**。
+const configAfterGroupOff = selectionToConfig(afterGroupOff);
+check(
+  '取消整组 fa-pkg-alpha：写回的配置里这一组的两个工具都进了收起名单',
+  configAfterGroupOff.hiddenTools.includes('alpha_one')
+    && configAfterGroupOff.hiddenTools.includes('alpha_two'),
+  '两个都在收起名单里',
+  JSON.stringify(configAfterGroupOff.hiddenTools),
 );
 
 /* ═══════════════ ④ 漂移哨兵：页面那份与宿主那份必须一致 ═══════════════ */
@@ -778,7 +897,11 @@ console.log('⑤ 名单来源：宿主实时全量工具表（历史调用记录
 const LIVE_TABLE = ['live_a_one', 'live_a_two', 'live_b_one', 'never_called_tool'];
 setRuntimeOwnership({
   degraded: false,
-  tools: { live_a_one: 'fa-pkg-live', live_a_two: 'fa-pkg-live' },
+  tools: {
+    live_a_one: 'fa-pkg-live', live_a_two: 'fa-pkg-live',
+    // ★ 本插件自己的元工具按**包名**归到 dsh-tool-visibility（真机上就是这样）。
+    ...Object.fromEntries(SELF_META_TOOLS.map((name) => [name, 'dsh-tool-visibility'])),
+  },
   hostPackageTools: {},
   hostToolNames: LIVE_TABLE,
   verdicts: { 'fa-pkg-live': 'owner' },
@@ -818,15 +941,16 @@ check(
   JSON.stringify(SELF_META_TOOLS.filter((name) => liveNames.has(name))),
 );
 check(
-  '⑤.4 实时表里同前缀的工具成组（live_ 一组；前缀 = 到第一个下划线为止）',
-  JSON.stringify(livePrefixGroups.map((g) => g.prefix)) === JSON.stringify(['live_', 'tool_']),
-  '["live_","tool_"]',
+  '⑤.4 实时表里同包的工具成组（live_a_one / live_a_two 都归 fa-pkg-live ⇒ 一组；组 id = 包名）',
+  JSON.stringify(livePrefixGroups.map((g) => g.prefix))
+    === JSON.stringify(['dsh-tool-visibility', 'fa-pkg-live']),
+  '["dsh-tool-visibility","fa-pkg-live"]',
   JSON.stringify(livePrefixGroups.map((g) => g.prefix)),
 );
 check(
-  '⑤.5 组数是现算的（宿主表 + 两个元工具 ⇒ 6 个工具、2 个前缀组 + 独立工具组）',
+  '⑤.5 组数是现算的（宿主表 + 两个元工具 ⇒ 6 个工具、2 个包组 + 独立工具组）',
   liveRows.groups.length === 3 && liveRows.balance.totalTools === 6,
-  '3 组（2 前缀组 + 独立工具组）/ 全量 6 个工具',
+  '3 组（2 包组 + 独立工具组）/ 全量 6 个工具',
   `${liveRows.groups.length} 组 / 全量 ${liveRows.balance.totalTools} 个工具`,
 );
 check(
@@ -841,9 +965,9 @@ check(
   3,
   liveRows.balance.usedTools,
 );
-const liveToolGroup = liveRows.groups.find((g) => g.prefix === 'tool_');
+const liveToolGroup = liveRows.groups.find((g) => g.id === 'dsh-tool-visibility');
 check(
-  '⑤.8 本插件自己那组是锁定的（勾选框禁用，取消不了）',
+  '⑤.8 本插件自己那组（按包名 dsh-tool-visibility）是锁定的（勾选框禁用，取消不了）',
   !!liveToolGroup && liveToolGroup.locked === true,
   'locked=true',
   liveToolGroup ? `locked=${liveToolGroup.locked}` : '没有这一组',
@@ -909,10 +1033,19 @@ const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const checkFiles = fs.readdirSync(scriptDir)
   .filter((name) => /^verify-.*\.mjs$/.test(name) || name === 'verify-client-load.cjs')
   .sort();
+// ★ 2026-12-07：自检脚本的条数跟着走 —— 本单新增 verify-rename-inference.mjs，
+//   设置页那张单新增 verify-settings-newtool-ui.mjs ⇒ 43 → 45；
+//   排行榜筛选那张单新增 verify-stats-filter-ui.mjs ⇒ 45 → 46；
+//   统计数据源那张单新增 verify-stats-source.mjs ⇒ 46 → 47；
+//   按天统计那张单新增 verify-stats-daily.mjs ⇒ 47 → 48；
+//   按天统计（页面）那张单新增 verify-stats-daily-ui.mjs ⇒ 48 → 49。
+//   （这条断言的意图是「谁新增了自检就得把计数改对」，不是钉死某个数字。）
 check(
-  '⑥.1 自检脚本一共 43 条（run-all-checks 的枚举口径）',
-  checkFiles.length === 43,
-  43,
+  // ★ 2026-12-08（用户拍板「改成自动数」）：条数不再写死 —— 本行只断言清单非空，
+  //   真实条数由目录枚举得出，「文档里写的数字对不对」交给文档条数守卫（且它只提醒、不判红）。
+  '⑥.1 自检脚本清单非空（条数由目录自动枚举，不写死）',
+  checkFiles.length > 0,
+  '>0',
   checkFiles.length,
 );
 check(
@@ -1014,25 +1147,25 @@ setRuntimeOwnership(null);   // 还原：不留残留给后面的人
 /* ═══════════════ ⑧ 搜索：工具名命中只出那一个；组名/前缀/中文包名命中才出整组 ═══════════════ */
 
 console.log('');
-console.log('⑧ 搜索：搜工具名只出命中的那些；搜组名/前缀/中文包名才出整组（用户 2026-12-06 报障）');
+console.log('⑧ 搜索：搜工具名只出命中的那些；搜组名/包名/中文包名才出整组（用户 2026-12-06 报障）');
 
 // ★ 用户截图那条 bug 的判据（真机实证）：
 //   搜 `run` ⇒ 列出来的是 mnemon_document_create / mnemon_forget / mnemon_link —— 一个都不含 run。
 //   根因：老口径「组里**任一**工具名命中 ⇒ **整组**返回」。
 //   ⇒ 口径改成（用户拍板的方案 A）：
 //     ① 工具名命中 ⇒ 该组**只保留命中的那些工具**；
-//     ② 组名 / 前缀 / 中文包名命中、而组内**没有**工具名命中 ⇒ 整组返回。
+//     ② 组名（= **包名**）/ 中文包名命中、而组内**没有**工具名命中 ⇒ 整组返回。
 
 // ── ① 搜一个**只在某个工具名里**的词（three 只出现在 alpha_three 里）──
 const hitsThree = filterGroups(groupsB, 'three');
 check(
-  '⑧.1 搜只在工具名里的词 three：只出 alpha_ 那一组',
-  hitsThree.length === 1 && hitsThree[0]?.id === 'alpha_',
-  '1 组（alpha_）',
+  '⑧.1 搜只在工具名里的词 three：只出 fa-pkg-alpha 那一组',
+  hitsThree.length === 1 && hitsThree[0]?.id === 'fa-pkg-alpha',
+  '1 组（fa-pkg-alpha）',
   `${hitsThree.length} 组（${hitsThree.map((g) => g.id).join(', ')}）`,
 );
 check(
-  '⑧.2 搜 three：alpha_ 组里只剩命中的那个工具（不是整组 3 个）',
+  '⑧.2 搜 three：fa-pkg-alpha 组里只剩命中的那个工具（不是整组 3 个）',
   JSON.stringify(hitsThree[0]?.names) === JSON.stringify(['alpha_three']),
   '["alpha_three"]',
   JSON.stringify(hitsThree[0]?.names),
@@ -1045,15 +1178,15 @@ check(
   JSON.stringify(returnedThree),
 );
 
-// ── ② 搜一个**在某组前缀里**的词（beta）──
-//   ★ 为什么这条恒成立：组前缀就是**每个工具名的开头那段**
-//     （groupToolNames：名字里第一个下划线为止）⇒ 前缀里的任何一段都在每个工具名里。
+// ── ② 搜一个**在某组包名里**的词（beta）──
+//   ★ 为什么这条恒成立：包名（fa-pkg-beta）与那一族工具名里的那段（beta_*）同源，
+//     所以包名里的任何一段都能搜到那一组。
 //     但这条断言照样要钉：口径改成「只保留命中的工具」之后，它仍是必须成立的不变量。
 const hitsBeta = filterGroups(groupsB, 'beta');
 check(
-  '⑧.4 搜前缀里的词 beta：出 beta_ 那一组（整组都在）',
-  hitsBeta.length === 1 && hitsBeta[0]?.id === 'beta_',
-  '1 组（beta_）',
+  '⑧.4 搜包名里的词 beta：出 fa-pkg-beta 那一组（整组都在）',
+  hitsBeta.length === 1 && hitsBeta[0]?.id === 'fa-pkg-beta',
+  '1 组（fa-pkg-beta）',
   `${hitsBeta.length} 组（${hitsBeta.map((g) => g.id).join(', ')}）`,
 );
 const returnedBeta = hitsBeta.flatMap((g) => g.names || []);
@@ -1076,19 +1209,27 @@ check(
 
 // ── ④ 中文包名（group.zh）现在**还填着值** ⇒ 那条搜索规则不是死代码 ──
 const groupsE = buildGroups(ROWS_E);
-const mnemonGroupE = groupsE.find((g) => g.prefix === 'mnemon_');
+const mnemonGroupE = groupsE.find((g) => g.id === 'dsh-mnemon');
 check(
-  '⑧.7 中文包名确实填着值（group.zh 不是死字段 —— 按组内工具的归属投票算出来的）',
+  '⑧.7 中文包名确实填着值（group.zh 不是死字段 —— 按这一组对应的那个包取出来的）',
   mnemonGroupE?.zh === '记忆',
   '"记忆"',
   JSON.stringify(mnemonGroupE?.zh),
 );
+// ★ 反面也钉住：认不出来的包名**不许编**一个中文名出来（查不到就是 null）。
+const fakePkgGroupA = prefixGroups(groupsA).find((g) => g.prefix === 'fa-pkg-alpha');
+check(
+  '⑧.7b 认不出来的包名没有中文名（查不到就是 null，绝不编一个）',
+  fakePkgGroupA?.zh === null,
+  'null',
+  JSON.stringify(fakePkgGroupA?.zh),
+);
 const hitsZh = filterGroups(groupsE, '记忆');
 check(
   '⑧.8 搜中文包名「记忆」：整组返回（那一族的工具名里一个中文都没有）',
-  hitsZh.length === 1 && hitsZh[0]?.id === 'mnemon_'
+  hitsZh.length === 1 && hitsZh[0]?.id === 'dsh-mnemon'
     && JSON.stringify(hitsZh[0]?.names) === JSON.stringify(['mnemon_alpha', 'mnemon_beta']),
-  '1 组（mnemon_，含两个工具）',
+  '1 组（dsh-mnemon，含两个工具）',
   `${hitsZh.length} 组，成员 ${JSON.stringify(hitsZh[0]?.names)}`,
 );
 
@@ -1114,14 +1255,14 @@ check(
   '有',
   String(inputTag(htmlSearch, 'group-tool', 'alpha_three')),
 );
-const notMatched = ['alpha_one', 'alpha_two', 'beta_one', 'beta_two', 'lonely_tool'];
+const notMatched = ['alpha_one', 'alpha_two', 'beta_one', 'beta_two', 'single_tool', 'lonely_tool'];
 check(
   '⑧.11 搜索态渲染：没命中的工具**一个都不出现**',
   notMatched.every((name) => !inputTag(htmlSearch, 'group-tool', name)),
-  '五个都不出现',
+  '六个都不出现',
   JSON.stringify(notMatched.filter((name) => !!inputTag(htmlSearch, 'group-tool', name))),
 );
-const groupInputSearch = inputTag(htmlSearch, 'group', 'alpha_');
+const groupInputSearch = inputTag(htmlSearch, 'group', 'fa-pkg-alpha');
 check(
   '⑧.12 搜索态：组头写的是「1 个工具」（与画出来的行数一致）',
   !!groupInputSearch && groupInputSearch.includes('（1 个工具）'),
@@ -1138,7 +1279,7 @@ const vmSearchPartial = buildViewModel({
   selection: { packages: [], tools: ['alpha_three'], allPackages: false, allTools: false },
   query: 'three',
 });
-const groupInputPartial = inputTag(renderToHtml(vmSearchPartial), 'group', 'alpha_');
+const groupInputPartial = inputTag(renderToHtml(vmSearchPartial), 'group', 'fa-pkg-alpha');
 check(
   '⑧.13 搜索态：组级勾选框按**整组**判定（整组 3 个只勾了 1 个 ⇒ 半选态，不是勾上态）',
   !!groupInputPartial && !isFullyChecked(groupInputPartial) && groupInputPartial.includes('aria-checked="mixed"'),
@@ -1150,7 +1291,7 @@ const vmSearchAll = buildViewModel({
   selection: { packages: [], tools: ['alpha_one', 'alpha_two', 'alpha_three'], allPackages: false, allTools: false },
   query: 'three',
 });
-const groupInputAll = inputTag(renderToHtml(vmSearchAll), 'group', 'alpha_');
+const groupInputAll = inputTag(renderToHtml(vmSearchAll), 'group', 'fa-pkg-alpha');
 check(
   '⑧.14 搜索态：整组都常驻时组级勾选框才是勾上态',
   !!groupInputAll && isFullyChecked(groupInputAll),
@@ -1180,19 +1321,19 @@ const ROWS_F = {
     beta_one: 12, beta_two: 8,
   },
 };
-const SELECTION_F = {
-  packages: [],
-  tools: ['alpha_one', 'alpha_two', 'alpha_three'],
-  allPackages: false,
-  allTools: false,
-};
+// ★ 收起名单口径（2026-12-07 task-25）：勾选状态 = **收起名单**。
+//   这一份里：alpha_one / alpha_two / alpha_three 常驻（不在名单里），
+//   alpha_four 被收起（在名单里）；
+//   🟡「收不掉」的 beta_one / beta_two **根本不该出现在收起名单里**
+//   （宿主不让收 ⇒ 一直看得见 ⇒ 语义上就是常驻）。
+const SELECTION_F = { hiddenTools: ['alpha_four'] };
 
 // ── 接线：宿主那条 GET 路由（lib/settings-route.js）真的回 restrictableNames ──
 // ★ 假的 ctx：给一个能立刻注册成功的 webServer（不给 ⇒ 路由会每 2 秒重试 30 次，进程退不出来）。
 const fakeRouteCtx = { webServer: { register: () => {} } };
 const fakeRoute = registerSettingsRoute({
   ctx: fakeRouteCtx,
-  current: { residentTools: [], residentPackages: [] },
+  current: { hiddenTools: [] },
   // ★ 这一份就是 lib/index.js 每轮从 tools.view(scope) 取来的那份（接线的那一头）。
   getRestrictableNames: () => HOST_RESTRICTABLE,
 });
@@ -1248,10 +1389,12 @@ const vmF = buildViewModel({
 const htmlF = renderToHtml(vmF);
 
 const yellowRowF = inputTag(htmlF, 'group-tool', 'beta_one');
-const yellowGroupF = inputTag(htmlF, 'group', 'beta_');
+// ★ 2026-12-07（task-28）：整组都是🟡「收不掉」的那一组 —— 现在它们被收进
+//   **「不可取消」那一组**（原 fa-pkg-beta 那个组整组不显示了）。
+const yellowGroupF = inputTag(htmlF, 'group', LOCKED_GROUP_ID);
 const greenRowF = inputTag(htmlF, 'group-tool', 'alpha_one');
 const blueRowF = inputTag(htmlF, 'group-tool', 'alpha_four');
-const greenGroupF = inputTag(htmlF, 'group', 'alpha_');
+const greenGroupF = inputTag(htmlF, 'group', 'fa-pkg-alpha');
 // 统计条上的三个数（覆盖率 / 常驻工具数 / 隐藏工具数）。
 const summaryNumsF = [...htmlF.matchAll(/<span class="summary-num">([^<]*)<\/span>/g)].map((m) => m[1]);
 
@@ -1298,7 +1441,7 @@ check(
   htmlF.includes('这一组的工具程序都不让收') ? '有' : '没有',
 );
 check(
-  '⑨.9 组头「已勾 n」把🟡算进去了（beta_ 组是 2，不是 0）',
+  '⑨.9 组头「已勾 n」把🟡算进去了（fa-pkg-beta 组是 2，不是 0）',
   /已勾 2/.test(htmlF),
   '页面里有「已勾 2」',
   (htmlF.match(/已勾 \d+/g) || []).join(' | '),

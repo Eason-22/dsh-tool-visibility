@@ -9,12 +9,11 @@
  *        · 找得到 ⇒ **报出来**（rejected 点名 + reason 里点名）+ 从这一跳剔掉重试 ⇒ 其余照收；
  *        · 剔完仍不行 ⇒ **整体不收**（这一跳一个都不收）+ 宿主报错原样带出；
  *        · 探针**成功即撤销**，不许留副作用；探针次数是**二分**级的（不随名单长度线性涨）。
- *   ② lib/policy.js 的老字段迁移（老字段 → residentTools）分三档：
- *        ① residentTools 非空 ⇒ 老名字**追加**在后面，原口径不动；
- *        ② residentTools 空、residentPackages 非空 ⇒ 老名单就是点名名单，**不带**「全选」哨兵；
- *        ③ 两个都空 ⇒ **必须带「全选」哨兵**，把「全部常驻」的口径保住。
- *      ★ 第③档是最大的坑：老名字直接塞进空的 residentTools ⇒ 用户从「全部常驻」变成
- *        「只留这几个」⇒ 可见工具凭空少一大片（静默失效）。这一档有专门断言。
+ *   ② lib/policy.js 的配置规整：**唯一真相 = 收起名单 hiddenTools**（2026-12-07 task-29）。
+ *        · 不在 hiddenTools 里 = 常驻，在里面 = 收起；锁名单永远常驻、压不住。
+ *        · 老那两份名单（residentTools / residentPackages）**不再参与判定**，
+ *          normalizeConfig 也不产出它们 ⇒ 写进去的老键**被忽略**（不是被搬运）。
+ *      ★ 这一档有专门断言（见 ⑪⑫⑬）：老键不许偷偷被搬成收起名单。
  *
  * ★ 为什么用「假宿主」驱动（不碰真宿主）：
  *   宿主认哪些名字是**宿主的事**，插件代码里不许写死任何工具名。
@@ -145,7 +144,6 @@ async function loadSubject() {
     fs.writeFileSync(target, `${source}\nexport { ${names.join(', ')} };\n`, 'utf8');
   };
   addExports('index.js', ['restrictWithHostReport', 'findHostRejectedNames', 'probeHostRestrict']);
-  addExports('policy.js', ['mergeLegacyResidentNames']);
   const index = await import(pathToFileURL(path.join(dir, 'index.js')).href);
   const policy = await import(pathToFileURL(path.join(dir, 'policy.js')).href);
   const packages = await import(pathToFileURL(path.join(dir, 'packages.js')).href);
@@ -164,7 +162,7 @@ try {
 }
 
 const { restrictWithHostReport, findHostRejectedNames, probeHostRestrict } = subject.index;
-const { mergeLegacyResidentNames, normalizeConfig } = subject.policy;
+const { normalizeConfig } = subject.policy;
 const { isResident, ALL_SELECTED } = subject.packages;
 
 console.log('');
@@ -357,119 +355,93 @@ scenario('⑨ 二分找被拒的名字', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// ③ 老字段读时迁移：mergeLegacyResidentNames 的三档
+// ③ 收起名单（hiddenTools）口径：唯一真相 + 老键被忽略
 // ─────────────────────────────────────────────────────────────────────────────
 
 /** 用来算「可见集」的一组假工具名（都不是真实工具名） */
 const PROBE_TOOLS = ['fakealpha', 'fakebravo', 'fakecharlie', 'fakedelta', 'fakeecho'];
 
 /**
- * 按给定的常驻名单，算出「哪些工具还看得见」（= 判定层 isResident 的口径）。
- * @param {string[]} residentTools
- * @param {string[]} residentPackages
+ * 按给定的**收起名单**，算出「哪些工具还看得见」（= 判定层 isResident 的口径）。
+ *
+ * ★★ 收起名单口径（2026-12-07 task-29）：判定的唯一真相是 **hiddenTools**
+ *   （不在里面 = 常驻，在里面 = 收起；锁名单永远常驻）。
+ *   ★ **没有「换算」这个概念了**：老配置（residentTools / residentPackages）
+ *     连同那套读时换算已整段删除 ⇒ 这里**直接给一份收起名单**。
+ *   ⇒ 把探针全集（PROBE_TOOLS）当工具全表喂进去（判定层要它算「整组常驻」）。
+ *
+ * @param {string[]|undefined} hiddenTools 收起名单（不传 = 键不存在）
  */
-function visibleTools(residentTools, residentPackages) {
-  return PROBE_TOOLS.filter((name) => isResident(name, { residentTools, residentPackages }));
+function visibleTools(hiddenTools) {
+  return PROBE_TOOLS.filter((name) => isResident(name, {
+    hiddenTools,
+    toolNames: PROBE_TOOLS,
+    runtime: null,
+  }));
 }
 
+/** 一份**干净**的本地退路目录（normalizeConfig 会从 dataDir 读 config.json ⇒ 不能让真机那份混进来）。 */
+const CLEAN_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tv-config-'));
+
 console.log('');
-console.log('⑩ 迁移档①：residentTools 非空 ⇒ 老名字追加在后面，原口径不动');
-scenario('⑩ 迁移档①', () => {
-  const merged = mergeLegacyResidentNames(['fakealpha'], ['fakebravo'], []);
-  check('⑩ 档① 返回的是数组', Array.isArray(merged), `merged=${JSON.stringify(merged)}`);
-  check('⑩ 档① 老名字追加在后面，原名单一个字不动',
-    sameList(merged, ['fakealpha', 'fakebravo']), `merged=${JSON.stringify(merged)}`);
-  check('⑩ 档① 不带「全选」哨兵',
-    Array.isArray(merged) && !merged.includes(ALL_SELECTED),
-    `merged=${JSON.stringify(merged)}`);
-  const visible = visibleTools(merged, []);
-  check('⑩ 档① 原来常驻的仍常驻（老名字也进名单了）',
-    visible.includes('fakealpha') && visible.includes('fakebravo'),
-    `可见=${JSON.stringify(visible)}`);
-  check('⑩ 档① 没被点名的仍不常驻（没偷扩成「全部常驻」）',
-    !visible.includes('fakeecho'), `可见=${JSON.stringify(visible)}`);
+console.log('⑩ 收起名单（hiddenTools）是唯一真相：不在里面 = 常驻，在里面 = 收起');
+scenario('⑩ 收起名单口径', () => {
+  const visible = visibleTools([]);
+  check('⑩ 收起名单为空 ⇒ 探针全集都常驻（一个都不收起）',
+    sameList(visible, PROBE_TOOLS), `可见=${JSON.stringify(visible)}`);
+  const hidden = visibleTools(['fakebravo']);
+  check('⑩ 收起名单里点名的那个被收起',
+    !hidden.includes('fakebravo'), `可见=${JSON.stringify(hidden)}`);
+  check('⑩ 收起名单里没点名的照常驻（不多收也不少留）',
+    hidden.includes('fakealpha') && hidden.includes('fakeecho'), `可见=${JSON.stringify(hidden)}`);
 });
 
 console.log('');
-console.log('⑪ 迁移档②：residentTools 空、residentPackages 非空 ⇒ 老名单就是点名名单（不带哨兵）');
-scenario('⑪ 迁移档②', () => {
-  const merged = mergeLegacyResidentNames([], ['fakebravo'], ['fakepkg_']);
-  check('⑪ 档② 返回的是数组', Array.isArray(merged), `merged=${JSON.stringify(merged)}`);
-  check('⑪ 档② 老名单就是点名名单',
-    sameList(merged, ['fakebravo']), `merged=${JSON.stringify(merged)}`);
-  check('⑪ 档② 不带「全选」哨兵（带了会把「按名单」悄悄改成「全部常驻」）',
-    Array.isArray(merged) && !merged.includes(ALL_SELECTED),
-    `merged=${JSON.stringify(merged)}`);
-  const visible = visibleTools(merged, ['fakepkg_']);
-  check('⑪ 档② 老名字常驻', visible.includes('fakebravo'), `可见=${JSON.stringify(visible)}`);
-  check('⑪ 档② 无关的工具不常驻（没被悄悄改成「全部常驻」）',
-    !visible.includes('fakeecho'), `可见=${JSON.stringify(visible)}`);
-});
-
-console.log('');
-console.log('⑫ 迁移档③：两个都空 ⇒ 必须带「全选」哨兵（保住「全部常驻」口径）');
-scenario('⑫ 迁移档③', () => {
-  const merged = mergeLegacyResidentNames([], ['fakebravo'], []);
-  check('⑫ 档③ 返回的是数组', Array.isArray(merged), `merged=${JSON.stringify(merged)}`);
-  check('⑫ 档③ 带「全选」哨兵（老名字直接塞进空名单 ⇒ 用户会从「全部常驻」变成「只留这几个」）',
-    Array.isArray(merged) && merged[0] === ALL_SELECTED,
-    `merged=${JSON.stringify(merged)}（期望第一项是 ${ALL_SELECTED}）`);
-  check('⑫ 档③ 老名字也在名单里',
-    Array.isArray(merged) && merged.includes('fakebravo'), `merged=${JSON.stringify(merged)}`);
-  const visible = visibleTools(merged, []);
-  const baseline = visibleTools([], []);   // 对照组：「没存过勾选」= 默认全部常驻
-  check('⑫ 档③ 可见集与「没存过勾选」的默认口径逐名一致',
-    sameList(visible, baseline), `迁移后=${JSON.stringify(visible)}，默认口径=${JSON.stringify(baseline)}`);
-  check('⑫ 档③ 对照组非空（默认口径确实是「全部常驻」，否则上面那条会空转）',
-    baseline.length === PROBE_TOOLS.length,
-    `默认口径可见=${JSON.stringify(baseline)}`);
-});
-
-console.log('');
-console.log('⑬ 迁移的边界：老名单为空 / 老名字已经在名单里');
-scenario('⑬ 迁移边界', () => {
-  check('⑬ 老名单为空 ⇒ 原样返回 residentTools',
-    sameList(mergeLegacyResidentNames(['fakealpha'], [], []), ['fakealpha']),
-    `merged=${JSON.stringify(mergeLegacyResidentNames(['fakealpha'], [], []))}`);
-  check('⑬ 两个都空且老名单为空 ⇒ 空数组',
-    sameList(mergeLegacyResidentNames([], [], []), []),
-    `merged=${JSON.stringify(mergeLegacyResidentNames([], [], []))}`);
-  check('⑬ 老名字已经在名单里 ⇒ 不重复追加',
-    sameList(mergeLegacyResidentNames(['fakealpha'], ['fakealpha'], []), ['fakealpha']),
-    `merged=${JSON.stringify(mergeLegacyResidentNames(['fakealpha'], ['fakealpha'], []))}`);
-  check('⑬ 部分重叠 ⇒ 只补新的那个',
-    sameList(
-      mergeLegacyResidentNames(['fakealpha', 'fakebravo'], ['fakebravo', 'fakecharlie'], []),
-      ['fakealpha', 'fakebravo', 'fakecharlie'],
-    ),
-    `merged=${JSON.stringify(mergeLegacyResidentNames(['fakealpha', 'fakebravo'], ['fakebravo', 'fakecharlie'], []))}`);
-});
-
-console.log('');
-console.log('⑭ 端到端：老字段真的被并进 residentTools（走公开入口 normalizeConfig）');
-scenario('⑭ 端到端迁移', () => {
+console.log('⑪ 老键不参与判定：normalizeConfig 只认 hiddenTools，老键被忽略（不是被搬运）');
+scenario('⑪ 老键被忽略', () => {
   const log = { warn: () => {} };
-  const cfg = normalizeConfig({ resident: ['fakebravo'] }, log);
-  check('⑭ 老字段被并进 residentTools',
-    Array.isArray(cfg?.residentTools) && cfg.residentTools.includes('fakebravo'),
-    `residentTools=${JSON.stringify(cfg?.residentTools)}`);
-  check('⑭ 老字段没有变成第二份名单（判定层只留 residentTools 一份）',
-    cfg && !Object.prototype.hasOwnProperty.call(cfg, 'resident'),
+  const cfg = normalizeConfig({
+    dataDir: CLEAN_DATA_DIR,
+    resident: ['fakebravo'],
+    residentTools: ['fakealpha'],
+    residentPackages: ['fakepkg_'],
+  }, log);
+  check('⑪ normalizeConfig 不产出任何老名单键',
+    !Object.prototype.hasOwnProperty.call(cfg, 'resident')
+      && !Object.prototype.hasOwnProperty.call(cfg, 'residentTools')
+      && !Object.prototype.hasOwnProperty.call(cfg, 'residentPackages'),
     `cfg 的键=${JSON.stringify(Object.keys(cfg ?? {}))}`);
-  check('⑭ 端到端也带「全选」哨兵（两个名单都空 ⇒ 保住「全部常驻」）',
-    Array.isArray(cfg?.residentTools) && cfg.residentTools[0] === ALL_SELECTED,
-    `residentTools=${JSON.stringify(cfg?.residentTools)}`);
-  const cfgTwo = normalizeConfig({ residentTools: ['fakealpha'], resident: ['fakebravo'] }, log);
-  check('⑭ 已有 residentTools 时，老名字追加在后面（端到端）',
-    sameList(cfgTwo?.residentTools, ['fakealpha', 'fakebravo']),
-    `residentTools=${JSON.stringify(cfgTwo?.residentTools)}`);
-  const cfgThree = normalizeConfig({ residentPackages: ['fakepkg_'], resident: ['fakebravo'] }, log);
-  check('⑭ residentPackages 非空时，老名单就是点名名单（端到端，不带哨兵）',
-    sameList(cfgThree?.residentTools, ['fakebravo']),
-    `residentTools=${JSON.stringify(cfgThree?.residentTools)}`);
+  check('⑪ 老键里的名字**没有被搬进**收起名单（老配置换算那条路已整段删除）',
+    Array.isArray(cfg?.hiddenTools) && cfg.hiddenTools.length === 0,
+    `hiddenTools=${JSON.stringify(cfg?.hiddenTools)}`);
 });
 
 console.log('');
+console.log('⑫ 端到端：给出收起名单时，它原样进判定层');
+scenario('⑫ 端到端收起名单', () => {
+  const log = { warn: () => {} };
+  const cfg = normalizeConfig({ dataDir: CLEAN_DATA_DIR, hiddenTools: ['fakebravo'] }, log);
+  check('⑫ 收起名单原样搬出',
+    Array.isArray(cfg?.hiddenTools) && cfg.hiddenTools.length === 1 && cfg.hiddenTools[0] === 'fakebravo',
+    `hiddenTools=${JSON.stringify(cfg?.hiddenTools)}`);
+  const visible = visibleTools(cfg.hiddenTools);
+  check('⑫ 名单里点名的那个确实不常驻、其余照常驻',
+    !visible.includes('fakebravo') && visible.includes('fakealpha'),
+    `可见=${JSON.stringify(visible)}`);
+});
+
+console.log('');
+console.log('⑬ 边界：收起名单键不存在 / 空数组 / 写了内容');
+scenario('⑬ 边界', () => {
+  check('⑬ 键不存在 ⇒ 一个都不收起（= 全部常驻）',
+    sameList(visibleTools(undefined), PROBE_TOOLS), `可见=${JSON.stringify(visibleTools(undefined))}`);
+  check('⑬ 空数组 ⇒ 一个都不收起（= 全部常驻）',
+    sameList(visibleTools([]), PROBE_TOOLS), `可见=${JSON.stringify(visibleTools([]))}`);
+  check('⑬ 写了内容 ⇒ 只有名单里的那个被收起',
+    sameList(visibleTools(['fakealpha']), PROBE_TOOLS.filter((n) => n !== 'fakealpha')),
+    `可见=${JSON.stringify(visibleTools(['fakealpha']))}`);
+});
+
 console.log('⑮ 调用方那层：宿主拒绝收窄 ⇒ 这一跳整体不收（不早退 + 计数清零 + 报错报出来）');
 scenario('⑮ 宿主拒绝收窄（调用方）', () => {
   // ★ 这一段走**真路径**：apply() → agent/created → applyRestrict()。

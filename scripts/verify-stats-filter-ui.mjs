@@ -1,0 +1,522 @@
+#!/usr/bin/env node
+/**
+ * scripts/verify-stats-filter-ui.mjs —— 排行榜的「已移除」标记 + 筛选按钮组（task-35）。
+ *
+ * 这条验证证明什么（任务单 task-35 的六条，一条不少）：
+ *   ① 榜里有「已移除」的工具 ⇒ 那一行带「已移除」徽标（用的是页面现有的 badge 样式）；
+ *   ② 现存（还在当前工具表里）的那一行**没有任何多余徽标**（一个字都不许多写）；
+ *   ③ 筛选按钮组渲染出来了，且**默认选中「所有工具」**；
+ *   ④ 切到「当前生效工具」⇒ 带「已移除」的行**不出现**，且出现「已隐藏 N 个」说明；
+ *   ⑤ 切回「所有工具」⇒ 行**全回来**，那句「已隐藏 N 个」说明**消失**；
+ *   ⑥ 没有任何已移除工具时，筛选按钮组**仍显示**（切换无效果）。
+ *
+ * 外加五条守底线的：
+ *   ⑦ 快照说明那行**字号比正文小一号**，且**位置不动**（还是 stats-scope-note 那行）；
+ *   ⑧ 中英文案**两套都齐**（PAGE_COPY / PAGE_COPY_EN 各一份，且非空）；
+ *   ⑨ 筛选是**纯前端过滤**：不改输入数据、不写配置、不请求服务端；
+ *   ⑩ 按钮组就在**「调用最多的工具」那一行靠右**（位置钉死）；
+ *   ⑪ 筛选按钮**带 data-action / data-value**（点了能接上处理器）。
+ *
+ * ★ 为什么用**假数据集**、不读真机数据：
+ *   真机数据每次都在变（工具名、归属表都在变）⇒ 自检会时红时绿，变成噪声。
+ *   这里的假数据集**答案写死在断言里**：谁把判定逻辑改坏了，这里立刻红。
+ *   （归属靠 setRuntimeOwnership 注入假表，跑完立刻还原成 null，不留残留。）
+ *
+ * ★ 为什么从 **renderToHtml 出来的 HTML** 里验，而不是看视图模型：
+ *   buildViewModel 返回的是**vdom 树**（不是结构化对象）⇒ 用户真正看到的东西
+ *   只有渲染成 HTML 之后才说得清（本仓既有脚本都是这么验的）。
+ *
+ * 安全约束：只读脚本 —— 不写任何文件、不装包、不碰宿主。
+ *
+ * 退出码：0 全部通过；1 有断言没过。
+ */
+
+import {
+  PAGE_COPY,
+  PAGE_COPY_EN,
+  PAGE_CSS,
+  STATS_FILTER_ACTIVE,
+  STATS_FILTER_ALL,
+  applyStatsFilter,
+  buildRows,
+  buildViewModel,
+  currentToolTable,
+  isRemovedTool,
+  renderToHtml,
+} from '../lib/settings-page.js';
+import { setRuntimeOwnership } from '../lib/packages.js';
+
+let total = 0;
+const failures = [];
+
+function check(label, ok, expected, actual) {
+  total += 1;
+  if (ok) {
+    console.log(`  [过] ${label}`);
+    return true;
+  }
+  const text = `${label} —— 期望 ${expected}，实际 ${actual}`;
+  failures.push(text);
+  console.log(`  [FAIL] ${text}`);
+  return false;
+}
+
+function finish(title) {
+  if (failures.length === 0) {
+    console.log(`\n${title}：${total} 条断言全部通过。`);
+    process.exit(0);
+  }
+  console.log(`\n${title}：${failures.length}/${total} 条断言没过：`);
+  for (const item of failures) console.log(`  - ${item}`);
+  process.exit(1);
+}
+
+/* ───────────────────────── 假数据集 ───────────────────────── */
+
+/** 宿主**此刻**的工具表（这三个都还在）。 */
+const CURRENT_TOOLS = ['alpha_one', 'alpha_two', 'beta_one'];
+/** 榜里有一个**已经不在工具表里**的工具（插件被卸了 / 工具改名了）。 */
+const REMOVED_TOOL = 'ghost_tool';
+
+const OWNERS = {
+  alpha_one: 'pkg-alpha',
+  alpha_two: 'pkg-alpha',
+  beta_one: 'pkg-beta',
+};
+const VERDICTS = { 'pkg-alpha': 'owner', 'pkg-beta': 'owner' };
+const INVENTORY = ['pkg-alpha', 'pkg-beta'];
+
+/** 上一次统计的结果（形状与 computeStats 的返回值一致）。 */
+const STATS_RESULT = {
+  windowDays: 5,
+  calls: 170,
+  tools: 3,
+  sessions: 7,
+  top: [
+    { name: 'alpha_one', calls: 100 },
+    { name: REMOVED_TOOL, calls: 50 },
+    { name: 'beta_one', calls: 20 },
+  ],
+  coverageDays: 5,
+  generatedAt: '2026-12-07T00:00:00.000Z',
+};
+
+/** 没有已移除工具的那一份统计结果（用来验第 ⑥ 条）。 */
+const STATS_RESULT_CLEAN = {
+  windowDays: 5,
+  calls: 120,
+  tools: 2,
+  sessions: 7,
+  top: [
+    { name: 'alpha_one', calls: 100 },
+    { name: 'beta_one', calls: 20 },
+  ],
+  coverageDays: 5,
+  generatedAt: '2026-12-07T00:00:00.000Z',
+};
+
+/** 把假归属表装进运行时槽位（跑完还原，不给后面的人留残留）。 */
+function installOwnership(names) {
+  const tools = {};
+  for (const name of names) {
+    if (OWNERS[name]) tools[name] = OWNERS[name];
+  }
+  setRuntimeOwnership({
+    degraded: false,
+    tools,
+    hostPackageTools: {},
+    hostToolNames: [...names],
+    verdicts: { ...VERDICTS },
+  });
+}
+
+/**
+ * 渲染整页（假数据 + 指定的排行榜状态）。
+ * @param {string[]} names 当前工具表
+ * @param {object} [state] 页面状态（statsResult / statsFilter …）
+ */
+function renderPage(names, state = {}) {
+  installOwnership(names);
+  const rows = buildRows({ merged: {} }, INVENTORY, { ...VERDICTS });
+  return renderToHtml(buildViewModel({
+    rows,
+    selection: { hiddenTools: [] },
+    restrictableNames: [...names],
+    statsExpanded: true,
+    activeTab: 'stats',
+    ...state,
+  }));
+}
+
+/* ───────────────────────── 看 HTML 的小工具 ───────────────────────── */
+
+/** 统计表（排行榜）那一块 HTML。 */
+function leaderboardChunk(html) {
+  const start = html.indexOf('class="stats-table"');
+  if (start === -1) return '';
+  const end = html.indexOf('</table>', start);
+  return html.slice(start, end === -1 ? html.length : end);
+}
+
+/** 排行榜里的每一行（{ name, cell, html }）。 */
+function leaderboardRows(html) {
+  const chunk = leaderboardChunk(html);
+  const out = [];
+  for (const m of chunk.matchAll(/<tr>([\s\S]*?)<\/tr>/g)) {
+    const cell = m[1].match(/<td class="pkg-name">([\s\S]*?)<\/td>/);
+    if (!cell) continue;                       // 表头那一行没有 pkg-name
+    const name = cell[1].split('<')[0].trim();  // 名字 = 第一个标签之前的文字
+    out.push({ name, cell: cell[0], html: m[0] });
+  }
+  return out;
+}
+
+/** 某一个工具在榜里的那一行。 */
+function rowOf(html, toolName) {
+  return leaderboardRows(html).find((r) => r.name === toolName) || null;
+}
+
+/** 筛选按钮组里的两个按钮（{ value, pressed, active, label }）。 */
+function filterButtons(html) {
+  const out = [];
+  for (const m of html.matchAll(/<button[^>]*data-action="stats-filter"[^>]*>([\s\S]*?)<\/button>/g)) {
+    const tag = m[0];
+    out.push({
+      value: (tag.match(/data-value="([^"]*)"/) || [])[1] || '',
+      pressed: /aria-pressed="true"/.test(tag),
+      active: /class="stats-filter-btn is-active"/.test(tag),
+      label: m[1].replace(/<[^>]*>/g, '').trim(),
+    });
+  }
+  return out;
+}
+
+/** 统计面板上那个指标块的数字（按标签取：次调用 / 个工具 / 个会话）。 */
+function metricValue(html, label) {
+  const re = new RegExp(
+    `<span class="stats-metric-label">${label}</span><span class="stats-metric-value">([^<]*)</span>`,
+  );
+  const m = html.match(re);
+  return m ? m[1] : null;
+}
+
+/* ───────────────────────── 页面三态 ───────────────────────── */
+
+const htmlAll = renderPage(CURRENT_TOOLS, { statsResult: STATS_RESULT, statsFilter: STATS_FILTER_ALL });
+const htmlActive = renderPage(CURRENT_TOOLS, { statsResult: STATS_RESULT, statsFilter: STATS_FILTER_ACTIVE });
+const htmlClean = renderPage(CURRENT_TOOLS, { statsResult: STATS_RESULT_CLEAN, statsFilter: STATS_FILTER_ALL });
+const htmlCleanActive = renderPage(CURRENT_TOOLS, { statsResult: STATS_RESULT_CLEAN, statsFilter: STATS_FILTER_ACTIVE });
+
+/* ───────────────────────── ① 已移除的那一行带徽标 ───────────────────────── */
+
+const removedRow = rowOf(htmlAll, REMOVED_TOOL);
+
+check(
+  '①.1 榜里「已移除」的工具那一行带「已移除」徽标',
+  Boolean(removedRow) && removedRow.cell.includes(PAGE_COPY.removedBadge),
+  `那一行里有「${PAGE_COPY.removedBadge}」`,
+  removedRow ? (removedRow.cell.includes(PAGE_COPY.removedBadge) ? '有' : '没有') : '榜里没有这一行',
+);
+
+check(
+  '①.2 徽标用的是**页面现有**的 badge 样式（badge badge-solid），没新造样式',
+  Boolean(removedRow) && /class="badge badge-solid"/.test(removedRow.cell),
+  'class="badge badge-solid"',
+  removedRow ? (removedRow.cell.match(/class="[^"]*"/g) || []).join(' ') : '（无这一行）',
+);
+
+check(
+  '①.3 徽标在**名字后面**（同一个单元格里，徽标排在工具名之后）',
+  Boolean(removedRow) && removedRow.cell.indexOf(REMOVED_TOOL) < removedRow.cell.indexOf(PAGE_COPY.removedBadge),
+  '工具名在前、徽标在后',
+  removedRow ? removedRow.cell : '（无这一行）',
+);
+
+/* ───────────────────────── ② 现存工具那行没有多余徽标 ───────────────────────── */
+
+const aliveRow = rowOf(htmlAll, 'alpha_one');
+
+check(
+  '②.1 现存（还在当前工具表里）的那一行**没有任何徽标**',
+  Boolean(aliveRow) && !/class="badge/.test(aliveRow.cell),
+  '那一行里没有 badge',
+  aliveRow ? (aliveRow.cell.includes('badge') ? '有 badge' : '没有 badge') : '榜里没有这一行',
+);
+
+check(
+  '②.2 现存工具那行**一个字都不多写**（只有工具名本身）',
+  Boolean(aliveRow) && aliveRow.cell === `<td class="pkg-name">alpha_one</td>`,
+  '<td class="pkg-name">alpha_one</td>',
+  aliveRow ? aliveRow.cell : '（无这一行）',
+);
+
+/* ───────────────────────── ③ 按钮组 + 默认「所有工具」 ───────────────────────── */
+
+const buttonsAll = filterButtons(htmlAll);
+
+check(
+  '③.1 筛选按钮组渲染出来了（两个选项：所有工具 / 当前生效工具）',
+  buttonsAll.length === 2
+    && buttonsAll.some((b) => b.value === STATS_FILTER_ALL && b.label === PAGE_COPY.statsFilterAll)
+    && buttonsAll.some((b) => b.value === STATS_FILTER_ACTIVE && b.label === PAGE_COPY.statsFilterActive),
+  '2 个按钮，文案对得上',
+  buttonsAll.map((b) => `${b.value}:${b.label}`).join(' | ') || '（没有按钮）',
+);
+
+check(
+  '③.2 **默认选中「所有工具」**（老视图不变，老用户看不出变化）',
+  buttonsAll.filter((b) => b.value === STATS_FILTER_ALL).every((b) => b.pressed && b.active)
+    && buttonsAll.filter((b) => b.value === STATS_FILTER_ACTIVE).every((b) => !b.pressed && !b.active),
+  '「所有工具」按下、「当前生效工具」没按',
+  buttonsAll.map((b) => `${b.value}:pressed=${b.pressed},active=${b.active}`).join(' | ') || '（没有按钮）',
+);
+
+check(
+  '③.3 按钮组带 data-action / data-value（点了能接上处理器）',
+  buttonsAll.length === 2 && buttonsAll.every((b) => b.value !== ''),
+  '两个按钮都有 data-value',
+  buttonsAll.map((b) => b.value || '（空）').join(' | ') || '（没有按钮）',
+);
+
+/* ───────────────────────── ④ 切到「当前生效工具」 ───────────────────────── */
+
+const rowsActive = leaderboardRows(htmlActive);
+
+check(
+  '④.1 切到「当前生效工具」⇒ 带「已移除」的行**不出现**',
+  rowsActive.length === 2 && !rowsActive.some((r) => r.name === REMOVED_TOOL),
+  '2 行，且没有 ghost_tool',
+  `${rowsActive.length} 行｜${rowsActive.map((r) => r.name).join(' | ')}`,
+);
+
+check(
+  '④.2 出现「已隐藏 N 个已移除的工具」的小字',
+  htmlActive.includes(PAGE_COPY.statsFilterHidden.replace('{n}', '1')),
+  `页面里有「${PAGE_COPY.statsFilterHidden.replace('{n}', '1')}」`,
+  htmlActive.includes(PAGE_COPY.statsFilterHidden.replace('{n}', '1')) ? '有' : '没有',
+);
+
+check(
+  '④.3 统计数字**跟着变**（次调用合计 / 工具数只算筛剩下的：120 次 / 2 个）',
+  metricValue(htmlActive, PAGE_COPY.statsCalls) === '120'
+    && metricValue(htmlActive, PAGE_COPY.statsTools) === '2',
+  '120 次调用 / 2 个工具',
+  `${metricValue(htmlActive, PAGE_COPY.statsCalls)} 次调用 / ${metricValue(htmlActive, PAGE_COPY.statsTools)} 个工具`,
+);
+
+check(
+  '④.4 切到「当前生效工具」后，按钮组自己换档（当前生效工具按下）',
+  (() => {
+    const list = filterButtons(htmlActive);
+    return list.filter((b) => b.value === STATS_FILTER_ACTIVE).every((b) => b.pressed && b.active)
+      && list.filter((b) => b.value === STATS_FILTER_ALL).every((b) => !b.pressed);
+  })(),
+  '「当前生效工具」按下',
+  filterButtons(htmlActive).map((b) => `${b.value}:pressed=${b.pressed}`).join(' | '),
+);
+
+/* ───────────────────────── ⑤ 切回「所有工具」 ───────────────────────── */
+
+const rowsBack = leaderboardRows(htmlAll);
+
+check(
+  '⑤.1 切回「所有工具」⇒ 行**全回来**（3 行，含已移除那一行）',
+  rowsBack.length === 3 && rowsBack.some((r) => r.name === REMOVED_TOOL),
+  '3 行，含 ghost_tool',
+  `${rowsBack.length} 行｜${rowsBack.map((r) => r.name).join(' | ')}`,
+);
+
+check(
+  '⑤.2 切回「所有工具」⇒ 「已隐藏 N 个」那句**消失**',
+  !htmlAll.includes(PAGE_COPY.statsFilterHidden.replace('{n}', '1')),
+  '页面里没有那句话',
+  htmlAll.includes(PAGE_COPY.statsFilterHidden.replace('{n}', '1')) ? '有' : '没有',
+);
+
+check(
+  '⑤.3 切回「所有工具」⇒ 统计数字回到全部（170 次 / 3 个）',
+  metricValue(htmlAll, PAGE_COPY.statsCalls) === '170'
+    && metricValue(htmlAll, PAGE_COPY.statsTools) === '3',
+  '170 次调用 / 3 个工具',
+  `${metricValue(htmlAll, PAGE_COPY.statsCalls)} 次调用 / ${metricValue(htmlAll, PAGE_COPY.statsTools)} 个工具`,
+);
+
+/* ───────────────────────── ⑥ 没有已移除工具时 ───────────────────────── */
+
+const buttonsClean = filterButtons(htmlClean);
+
+check(
+  '⑥.1 没有任何已移除工具时，筛选按钮组**仍显示**（本单选的就是这一档）',
+  buttonsClean.length === 2
+    && buttonsClean.some((b) => b.label === PAGE_COPY.statsFilterAll)
+    && buttonsClean.some((b) => b.label === PAGE_COPY.statsFilterActive),
+  '2 个按钮，还在',
+  buttonsClean.map((b) => `${b.value}:${b.label}`).join(' | ') || '（没有按钮）',
+);
+
+check(
+  '⑥.2 没有任何已移除工具时，切到「当前生效工具」**没有副作用**（行与数字都不变）',
+  leaderboardRows(htmlCleanActive).length === leaderboardRows(htmlClean).length
+    && metricValue(htmlCleanActive, PAGE_COPY.statsCalls) === metricValue(htmlClean, PAGE_COPY.statsCalls)
+    && metricValue(htmlCleanActive, PAGE_COPY.statsTools) === metricValue(htmlClean, PAGE_COPY.statsTools)
+    && !htmlCleanActive.includes(PAGE_COPY.statsFilterHidden.replace('{n}', '1')),
+  '两态完全一样（行数 / 数字 / 都没有「已隐藏」说明）',
+  `${leaderboardRows(htmlCleanActive).length} 行｜${metricValue(htmlCleanActive, PAGE_COPY.statsCalls)} 次｜`
+  + `${metricValue(htmlCleanActive, PAGE_COPY.statsTools)} 个｜`
+  + `说明${htmlCleanActive.includes(PAGE_COPY.statsFilterHidden.replace('{n}', '1')) ? '有' : '无'}`,
+);
+
+check(
+  '⑥.3 没有任何已移除工具时，榜里**一个「已移除」徽标都没有**',
+  leaderboardRows(htmlClean).every((r) => !r.cell.includes(PAGE_COPY.removedBadge)),
+  '0 个徽标',
+  leaderboardRows(htmlClean).filter((r) => r.cell.includes(PAGE_COPY.removedBadge)).length,
+);
+
+/* ───────────────────────── ⑦ 快照说明那行：字号变小、位置不动 ───────────────────────── */
+
+const scopeRule = (PAGE_CSS.match(/\.dt-resident \.stats-scope-note \{([^}]*)\}/) || [])[1] || '';
+const noteRule = (PAGE_CSS.match(/\.dt-resident \.stats-note \{([^}]*)\}/) || [])[1] || '';
+const scopeSize = Number((scopeRule.match(/font-size:\s*([0-9.]+)rem/) || [])[1]);
+const noteSize = Number((noteRule.match(/font-size:\s*([0-9.]+)rem/) || [])[1]);
+
+check(
+  '⑦.1 快照说明那行（stats-scope-note）的字号**比正文小一号**',
+  Boolean(scopeSize) && Boolean(noteSize) && scopeSize < noteSize,
+  `字号 < 正文（${noteSize}rem）`,
+  `说明行 ${scopeSize || '（没写）'}rem｜正文 ${noteSize || '（没写）'}rem`,
+);
+
+check(
+  '⑦.2 字号用 rem（**不写死 px**），且走的是**已有的** stats-scope-note 类',
+  /font-size:\s*[0-9.]+rem/.test(scopeRule) && !/\dpx/.test(scopeRule) && scopeRule.includes('margin'),
+  'rem + 复用已有类',
+  scopeRule || '（没有这条规则）',
+);
+
+check(
+  '⑦.3 **位置不动**：那行还是原来那个 stats-scope-note（还在统计面板里、还在表格上方）',
+  htmlAll.includes('class="stats-note stats-scope-note"')
+    && htmlAll.indexOf('class="stats-note stats-scope-note"') < htmlAll.indexOf('class="stats-table"'),
+  'stats-note stats-scope-note，且在统计表上方',
+  `说明行位置 ${htmlAll.indexOf('class="stats-note stats-scope-note"')}｜`
+  + `统计表位置 ${htmlAll.indexOf('class="stats-table"')}`,
+);
+
+/* ───────────────────────── ⑧ 中英文案两套都齐 ───────────────────────── */
+
+const NEW_KEYS = [
+  'removedBadge',
+  'statsFilterLabel',
+  'statsFilterAll',
+  'statsFilterActive',
+  'statsFilterHidden',
+];
+
+check(
+  '⑧ 中英文案两套都齐（PAGE_COPY / PAGE_COPY_EN 各一份，且都不是空串）',
+  NEW_KEYS.every((key) => typeof PAGE_COPY[key] === 'string' && PAGE_COPY[key].trim() !== ''
+    && typeof PAGE_COPY_EN[key] === 'string' && PAGE_COPY_EN[key].trim() !== ''),
+  `${NEW_KEYS.length} 个键中英都有`,
+  NEW_KEYS.filter((key) => !(typeof PAGE_COPY[key] === 'string' && PAGE_COPY[key].trim()
+    && typeof PAGE_COPY_EN[key] === 'string' && PAGE_COPY_EN[key].trim())).join(' | ') || '（无缺）',
+);
+
+/* ───────────────────────── ⑨ 纯前端过滤：不动数据、不写配置 ───────────────────────── */
+
+const before = JSON.stringify(STATS_RESULT);
+const filtered = applyStatsFilter(STATS_RESULT, STATS_FILTER_ACTIVE, currentToolTable());
+
+check(
+  '⑨.1 过滤是**纯前端**的：输入的那份统计结果**一个字节都没被改**',
+  JSON.stringify(STATS_RESULT) === before,
+  '输入对象原样',
+  JSON.stringify(STATS_RESULT) === before ? '原样' : '被改了',
+);
+
+check(
+  '⑨.2 过滤只产出**这一屏显示什么**（行 + 数字 + 藏了几个），不碰别的东西',
+  filtered.mode === STATS_FILTER_ACTIVE
+    && filtered.filtered === true
+    && filtered.top.length === 2
+    && filtered.calls === 120
+    && filtered.tools === 2
+    && filtered.hiddenRemoved === 1,
+  '2 行 / 120 次 / 2 个 / 藏了 1 个',
+  `${filtered.top.length} 行｜${filtered.calls} 次｜${filtered.tools} 个｜藏了 ${filtered.hiddenRemoved} 个`,
+);
+
+check(
+  '⑨.3 工具表**判不出来**时（还没拿到）⇒ 一个都不标「已移除」（宁可少标也不指控）',
+  isRemovedTool('ghost_tool', { names: new Set(), known: false }) === false
+    && isRemovedTool('alpha_one', { names: new Set(), known: false }) === false,
+  '两个都是 false',
+  `ghost_tool=${isRemovedTool('ghost_tool', { names: new Set(), known: false })}`
+  + `｜alpha_one=${isRemovedTool('alpha_one', { names: new Set(), known: false })}`,
+);
+
+check(
+  '⑨.4 「已移除」的判定只看**在不在当前工具表**里（不写死任何工具名）',
+  isRemovedTool('ghost_tool', { names: new Set(['alpha_one']), known: true }) === true
+    && isRemovedTool('alpha_one', { names: new Set(['alpha_one']), known: true }) === false,
+  '在表外=true、在表内=false',
+  `ghost_tool=${isRemovedTool('ghost_tool', { names: new Set(['alpha_one']), known: true })}`
+  + `｜alpha_one=${isRemovedTool('alpha_one', { names: new Set(['alpha_one']), known: true })}`,
+);
+
+/* ───────────────────────── ⑪ 别把用户锁死：筛空了也要能切回来 ───────────────────────── */
+
+/** 榜里**全部**都是已移除工具的那一份统计结果。 */
+const STATS_RESULT_ALL_REMOVED = {
+  windowDays: 5,
+  calls: 50,
+  tools: 1,
+  sessions: 3,
+  top: [{ name: REMOVED_TOOL, calls: 50 }],
+  coverageDays: 5,
+  generatedAt: '2026-12-07T00:00:00.000Z',
+};
+const htmlAllRemovedActive = renderPage(CURRENT_TOOLS, {
+  statsResult: STATS_RESULT_ALL_REMOVED,
+  statsFilter: STATS_FILTER_ACTIVE,
+});
+
+check(
+  '⑪.1 「当前生效工具」把榜**全筛空**时，按钮组**仍在**（用户还能切回「所有工具」）',
+  filterButtons(htmlAllRemovedActive).length === 2
+    && filterButtons(htmlAllRemovedActive).some((b) => b.value === STATS_FILTER_ALL),
+  '2 个按钮，还在',
+  filterButtons(htmlAllRemovedActive).map((b) => b.value).join(' | ') || '（没有按钮）',
+);
+
+check(
+  '⑪.2 筛空时那行「已隐藏 N 个已移除的工具」**说清藏了几个**（不是空提示）',
+  htmlAllRemovedActive.includes(PAGE_COPY.statsFilterHidden.replace('{n}', '1')),
+  `页面里有「${PAGE_COPY.statsFilterHidden.replace('{n}', '1')}」`,
+  htmlAllRemovedActive.includes(PAGE_COPY.statsFilterHidden.replace('{n}', '1')) ? '有' : '没有',
+);
+
+check(
+  '⑪.3 筛空时**不画**「共 0 行 · 下面还有」那种骗人的表脚',
+  !htmlAllRemovedActive.includes('stats-table-foot'),
+  '页面里没有表脚那行',
+  htmlAllRemovedActive.includes('stats-table-foot') ? '有' : '没有',
+);
+
+/* ───────────────────────── ⑫ 按钮组的位置 ───────────────────────── */
+
+const topHead = (htmlAll.match(/<th class="stats-top-head">([\s\S]*?)<\/th>/) || [])[1] || '';
+
+check(
+  '⑩ 按钮组就在**「调用最多的工具」那一行**（同一个表头单元格里，靠右）',
+  topHead.includes(PAGE_COPY.statsTopTitle)
+    && topHead.includes('data-action="stats-filter"')
+    && topHead.indexOf(PAGE_COPY.statsTopTitle) < topHead.indexOf('data-action="stats-filter"'),
+  '同一个 th 里，标题在前、按钮在后',
+  topHead ? topHead.slice(0, 160) : '（没有 stats-top-head 这个表头）',
+);
+
+/* 还原：不给后面的人留残留。 */
+setRuntimeOwnership(null);
+
+finish('verify-stats-filter-ui');

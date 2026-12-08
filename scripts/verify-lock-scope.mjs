@@ -7,8 +7,8 @@
  *   ① **只有 tool_visibility_* 锁死**：
  *      - 本插件自己的元工具 isLockedTool === true；
  *      - 官方协作工具那 9 个 isLockedTool === false（**可以取消**）；
- *      - lib/packages.js 的 HOST_BUILTIN_TOOLS 里**不再有** alwaysResident
- *        （表里不再声明「锁死」，锁只剩 SELF_TOOL_NAME_PREFIX 一条路）。
+ *      - lib/packages.js 里那张写死的「工具名 → 包名」表**已经整个删掉**
+ *        （归属只认真实证据；锁只剩 SELF_TOOL_NAME_PREFIX 一条路）。
  *   ② 那 9 个官方协作工具**默认常驻**（isResident === true）**但可取消**
  *      （用户存了别的名单 ⇒ 它们不再被强制常驻 ⇒ 取消了就不常驻）。
  *   ③ **不许按包加**：DEFAULT_RESIDENT_PACKAGES 里**没有** dsh-native-team-shell
@@ -52,12 +52,14 @@ process.on('exit', () => {
 const {
   DEFAULT_RESIDENT_PACKAGES,
   DEFAULT_RESIDENT_TOOLS,
-  HOST_BUILTIN_TOOLS,
   SELF_TOOL_NAME_PREFIX,
   isResident,
   isLockedToolName,
   // ★ 代理拒绝口径（2026-12-06 P1「代理自锁」）：**只认显式名单**，不认 tool_visibility_ 前缀。
   isHostBaseToolName,
+  // ★ 归属判定（写死的归属表删掉之后，归属只走真实证据 ⇒ 这两个是真判定）。
+  packageOf,
+  resolveOwner,
   setRuntimeOwnership,
 } = await import('../lib/packages.js');
 const { isLockedTool } = await import('../lib/settings-page.js');
@@ -105,6 +107,25 @@ const TEAM_FAMILY_TOOLS = Object.freeze([
   { name: 'native_team_resolve', owner: TEAM_SHELL_PACKAGE },
   { name: 'native_team_dispatch', owner: TEAM_SHELL_PACKAGE },
 ]);
+
+/**
+ * 判定用的「工具全表」（ctx）。
+ *
+ * ★★ 为什么必须给（2026-12-07 收起名单口径，task-24/29）：
+ *   判定的唯一真相是**收起名单 hiddenTools**（不在里面 = 常驻，在里面 = 收起）。
+ *   ★ **没有「换算」这个概念了**：老配置那套读时换算已整段删除
+ *     ⇒ 自检里一律**直接给一份 hiddenTools 名单**。
+ *   ⇒ 工具全表仍要一起给（判定层算「整组常驻」时用得上）。
+ */
+const RESIDENT_UNIVERSE = Object.freeze([
+  ...OFFICIAL_TEAM_TOOLS,
+  ...TEAM_FAMILY_TOOLS.map((item) => item.name),
+  ...SELF_TOOLS,
+  'ask_user_question',
+]);
+
+/** 给一份配置补上判定用的 ctx（老配置 ⇒ 先换算成收起名单再判）。 */
+const residentCfg = (cfg) => ({ ...cfg, toolNames: RESIDENT_UNIVERSE, runtime: null });
 
 /* ═══════════════ 断言小工具：失败时必须点名是哪一条没过 ═══════════════ */
 
@@ -169,6 +190,26 @@ const MUTATIONS = [
     replacement: '      /* 变异：这一行已删 */',
     expect: '⑦ 主代理 + 只读开关打开 + edit 被勾成可见 ⇒ 代理调 edit ⇒ **仍然放行**（下游执行入口被调到、ok=true） —— 期望 ',
   },
+  {
+    // ★★ 2026-12-07（收起名单口径）：判定层的**判据那一行**。
+    //   新实现的 isResident 只剩一句：「不在收起名单里 ⇒ 常驻」。
+    //   把这一行改成恒真 ⇒ 所有工具都常驻 ⇒ ② 里「用户存了别的名单 ⇒ 那几个可取消」
+    //   那批**行为级**断言当场变红（这正是「钉住判定改了会红」的那条）。
+    name: 'M4 判定层那一行（不在收起名单里 ⇒ 常驻）',
+    file: 'lib/packages.js',
+    needle: '  return !sel.hiddenTools.has(name);',
+    replacement: '  return true;',
+    expect: '可取消（用户存了别的名单 ⇒ 不再被强制常驻） —— 期望 isResident === false',
+  },
+  {
+    // ★★ 读配置那一行（把存下来的收起名单读进判定）。
+    //   改成「读进来就丢掉」⇒ 收起名单失效 ⇒ ④′ 里「收起名单里的工具不常驻」变红。
+    name: 'M5 读收起名单那一行（把存下来的收起名单读进判定）',
+    file: 'lib/packages.js',
+    needle: '    hiddenTools = toToolNameSet(stored);',
+    replacement: '    hiddenTools = new Set();',
+    expect: '收起名单（hiddenTools）里的工具不常驻 —— 期望 isResident === false',
+  },
 ];
 
 /**
@@ -189,8 +230,18 @@ function runMutationSelfTest() {
     try {
       fs.cpSync(path.join(repo, 'package.json'), path.join(tmp, 'package.json'));
     } catch { /* 有没有都行（读版本号那步） */ }
-    const target = path.join(tmp, 'lib', 'index.js');
-    const orig = fs.readFileSync(target, 'utf8');
+    /** 每个待变异文件（相对副本根）的原文 —— ★ 逐个文件记，互不干扰。 */
+    const originals = new Map();
+    const originalOf = (rel) => {
+      if (!originals.has(rel)) {
+        originals.set(rel, fs.readFileSync(path.join(tmp, rel), 'utf8'));
+      }
+      return originals.get(rel);
+    };
+    /** 把碰过的文件全部还原成原文（每一轮变异**之前**都还原一次 ⇒ 前一处变异不会留给后一处）。 */
+    const restoreAll = () => {
+      for (const [rel, text] of originals) fs.writeFileSync(path.join(tmp, rel), text);
+    };
 
     /** 跑副本里那一份自检（cwd 放在副本里 ⇒ 它数的是副本自带的那份 scripts/）。 */
     const runCopy = () => spawnSync(
@@ -214,23 +265,30 @@ function runMutationSelfTest() {
     if (!controlOk) console.log(controlOut);
 
     for (const m of MUTATIONS) {
+      // ★ 每一处变异可以指定**改哪个文件**（默认 lib/index.js；收起名单那两处在 lib/packages.js）。
+      const rel = m.file || 'lib/index.js';
+      const orig = originalOf(rel);
       const idx = orig.indexOf(m.needle);
       if (idx < 0) {
         // ★ needle 失效必须**响亮**失败：找不到那一行 ⇒ 整轮判失败，不许假装绿。
-        console.log(`  [FAIL] ${m.name} —— 没找到要弄坏的那一行（实现改了？自检该同步改）`);
+        console.log(`  [FAIL] ${m.name} —— 没找到要弄坏的那一行（${rel} 改了？自检该同步改）`);
         bad += 1;
         continue;
       }
-      fs.writeFileSync(target, orig.slice(0, idx) + m.replacement + orig.slice(idx + m.needle.length));
+      restoreAll();
+      fs.writeFileSync(
+        path.join(tmp, rel),
+        orig.slice(0, idx) + m.replacement + orig.slice(idx + m.needle.length),
+      );
       const run = runCopy();
       const out = `${run.stdout ?? ''}${run.stderr ?? ''}`;
       const failLines = failLinesOf(out);
       const red = run.status !== 0 && failLines.some((line) => line.includes(m.expect));
-      console.log(`  [${red ? '过' : '不过'}] ${m.name} —— 弄坏那一行后，自检退出码 ${run.status}`);
+      console.log(`  [${red ? '过' : '不过'}] ${m.name} —— 弄坏 ${rel} 那一行后，自检退出码 ${run.status}`);
       for (const line of failLines) console.log(`      ${line.trim()}`);
       if (!red) bad += 1;
     }
-    fs.writeFileSync(target, orig);
+    restoreAll();
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -292,24 +350,54 @@ for (const name of OFFICIAL_TEAM_TOOLS) {
   );
 }
 
-/* ★ 表里**不再声明** alwaysResident —— 那才是 df6a85d 留下的锁死入口。 */
-const stillDeclared = Object.keys(HOST_BUILTIN_TOOLS)
-  .filter((name) => HOST_BUILTIN_TOOLS[name] && HOST_BUILTIN_TOOLS[name].alwaysResident);
+/* ★ 写死的「工具名 → 包名」表已经**整个删掉**（那是 df6a85d 时代的产物）。
+ *   归属现在只认真实证据（运行时记账 / 磁盘缓存 / 扫源码 / 宿主自带包 / 宿主牌子）。
+ *
+ *   ★ 这条断言分三层，缺一层就可能假绿：
+ *     ① 文件里**不再有**那个常量（表整个没了，不是「表还在但不用了」）；
+ *     ② resolveOwner 的源码里**不再出现**那个包名的字面量（表没在别处复活）；
+ *     ③ 行为层：那 9 个工具在没有运行时归属时**不再**被归到那个包（真判定的结果）。
+ *
+ *   ★ 为什么 ② 不能写成「整个文件不含 dsh-native-team-shell」：
+ *     lib/packages.js 的 PACKAGE_INFO（**显示用的中文名表**）里仍然有
+ *     'dsh-native-team-shell' 这一条 —— 那是**给人看的名字**，不是归属表
+ *     （归属表是「工具名 → 包名」那一层），属于有意保留，两者不是一回事。
+ */
+const PACKAGES_SRC = fs.readFileSync(
+  path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'lib', 'packages.js'),
+  'utf8',
+);
+const RESOLVE_OWNER_SRC = String(resolveOwner);
+
 check(
-  'HOST_BUILTIN_TOOLS 里没有任何一条还声明 alwaysResident',
-  stillDeclared.length === 0,
-  '0 条',
-  `${stillDeclared.length} 条（${stillDeclared.join(', ') || '无'}）`,
+  'lib/packages.js 里已经没有 HOST_BUILTIN_TOOLS 这个写死的归属表',
+  !PACKAGES_SRC.includes('HOST_BUILTIN_TOOLS'),
+  '文件里不含 HOST_BUILTIN_TOOLS',
+  `文件里还有 ${PACKAGES_SRC.split('HOST_BUILTIN_TOOLS').length - 1} 处 HOST_BUILTIN_TOOLS`,
 );
 
-/* ★ 归属必须还在（锁不锁与归属无关，归属还得靠 pkg）。 */
+check(
+  `resolveOwner 的源码里不再出现 ${TEAM_SHELL_PACKAGE} 这个字面量`,
+  !RESOLVE_OWNER_SRC.includes(TEAM_SHELL_PACKAGE),
+  `resolveOwner 源码里不含 ${TEAM_SHELL_PACKAGE}`,
+  'resolveOwner 源码里出现了这个包名（写死的表复活了）',
+);
+
+/* ★ 行为层：没有运行时归属时，这 9 个工具**不得**再被归到那个包。 */
+const NO_RUNTIME_OWNERSHIP = Object.freeze({
+  degraded: false,
+  tools: {},
+  hostPackageTools: {},
+  hostToolNames: [],
+});
+
 for (const name of OFFICIAL_TEAM_TOOLS) {
-  const entry = HOST_BUILTIN_TOOLS[name];
+  const owner = packageOf(name, undefined, NO_RUNTIME_OWNERSHIP);
   check(
-    `${name} 的归属还在（pkg === ${TEAM_SHELL_PACKAGE}）`,
-    !!entry && entry.pkg === TEAM_SHELL_PACKAGE,
-    TEAM_SHELL_PACKAGE,
-    JSON.stringify(entry ?? null),
+    `${name} 没有运行时归属时不再被归到 ${TEAM_SHELL_PACKAGE}（写死的表已删）`,
+    owner !== TEAM_SHELL_PACKAGE,
+    `owner !== ${TEAM_SHELL_PACKAGE}`,
+    `owner = ${JSON.stringify(owner)}`,
   );
 }
 
@@ -327,7 +415,7 @@ for (const name of OFFICIAL_TEAM_TOOLS) {
 }
 
 for (const name of OFFICIAL_TEAM_TOOLS) {
-  const resident = isResident(name, {});
+  const resident = isResident(name, residentCfg({}));
   check(
     `${name} 默认常驻（没存过勾选配置 ⇒ isResident 为 true）`,
     resident === true,
@@ -336,10 +424,13 @@ for (const name of OFFICIAL_TEAM_TOOLS) {
   );
 }
 
+// ★ 收起名单口径（2026-12-07 task-29）：判定的唯一真相是 hiddenTools。
+//   「可取消」= **把它写进收起名单** ⇒ 它就不常驻；
+//   「别的工具被收起」**不影响**它（判定只看工具名）。
 for (const name of OFFICIAL_TEAM_TOOLS) {
-  const resident = isResident(name, { residentTools: ['ask_user_question'], residentPackages: [] });
+  const resident = isResident(name, residentCfg({ hiddenTools: [name] }));
   check(
-    `${name} 可取消（用户存了别的名单 ⇒ 不再被强制常驻）`,
+    `${name} 可取消（写进收起名单 ⇒ 不再常驻）`,
     resident === false,
     'isResident === false',
     `isResident === ${String(resident)}`,
@@ -347,9 +438,9 @@ for (const name of OFFICIAL_TEAM_TOOLS) {
 }
 
 for (const name of OFFICIAL_TEAM_TOOLS) {
-  const resident = isResident(name, { residentTools: [name], residentPackages: [] });
+  const resident = isResident(name, residentCfg({ hiddenTools: ['ask_user_question'] }));
   check(
-    `${name} 被点名要留时确实常驻（点名仍然有效）`,
+    `${name} 不在收起名单里时确实常驻（别的工具被收起不影响它）`,
     resident === true,
     'isResident === true',
     `isResident === ${String(resident)}`,
@@ -399,14 +490,15 @@ check(
 printSection('④ agent_teams_* / native_team_*：常驻状态没被这次改动改变');
 
 for (const { name, owner } of TEAM_FAMILY_TOOLS) {
-  const resident = isResident(name, {
-    residentTools: [...OFFICIAL_TEAM_TOOLS],
-    residentPackages: [],
-  });
+  // ★ 收起名单里点名的是那 9 个官方工具 ⇒ 它们被收起；
+  //   团队那两族**不在名单里** ⇒ 照常常驻（判定只看工具名，不跨类泄漏）。
+  const resident = isResident(name, residentCfg({
+    hiddenTools: [...OFFICIAL_TEAM_TOOLS],
+  }));
   check(
-    `${name} 不会因为「点名那 9 个官方工具」而变成常驻`,
-    resident === false,
-    'isResident === false',
+    `${name} 不会因为「收起那 9 个官方工具」而被一起收起（判定只看工具名）`,
+    resident === true,
+    'isResident === true',
     `isResident === ${String(resident)}`,
   );
 }
@@ -429,6 +521,53 @@ for (const { name } of TEAM_FAMILY_TOOLS) {
     '名单里没有',
   );
 }
+
+/* ═══════════════ ④′ 新口径：收起名单（hiddenTools）是唯一真相 ═══════════════
+ *
+ * ★ 口径（2026-12-07 task-24，用户拍板）：
+ *   判定的唯一真相是**收起名单 hiddenTools**（不在里面 = 常驻）。
+ *   · 键**不存在** ⇒ 等价于空名单 ⇒ 一个都不收起 ⇒ 全部常驻；
+ *   · 键**存在且为空** ⇒ 用户明确「一个都不收起」⇒ 全部常驻；
+ *   · 键**存在且非空** ⇒ 名单里的工具收起、名单外的常驻（老那两份名单不再参与判定）。
+ *
+ * ★ 前面几节验的是「换算出来的结果」；这一节把**唯一真相本身**钉住 ——
+ *   没有它，判定层哪天改成「读老配置」或「忽略存下来的收起名单」，前面几节照样绿。
+ */
+printSection('④′ 新口径：收起名单（hiddenTools）是唯一真相');
+
+const HIDDEN_PROBE = OFFICIAL_TEAM_TOOLS[0];
+const hiddenCfg = (extra) => ({
+  ...extra,
+  toolNames: RESIDENT_UNIVERSE,
+  runtime: null,
+});
+
+check(
+  '收起名单（hiddenTools）里的工具不常驻',
+  isResident(HIDDEN_PROBE, hiddenCfg({ hiddenTools: [HIDDEN_PROBE] })) === false,
+  'isResident === false',
+  `isResident === ${String(isResident(HIDDEN_PROBE, hiddenCfg({ hiddenTools: [HIDDEN_PROBE] })))}`,
+);
+check(
+  '收起名单为空 ⇒ 全部常驻（用户明确「一个都不收起」）',
+  isResident(HIDDEN_PROBE, hiddenCfg({ hiddenTools: [] })) === true,
+  'isResident === true',
+  `isResident === ${String(isResident(HIDDEN_PROBE, hiddenCfg({ hiddenTools: [] })))}`,
+);
+check(
+  'hiddenTools 键存在 ⇒ 老那两份名单不再参与判定（唯一真相只有一个）',
+  isResident(HIDDEN_PROBE, hiddenCfg({
+    hiddenTools: [],
+    residentTools: ['ask_user_question'],
+    residentPackages: [],
+  })) === true,
+  'isResident === true',
+  `isResident === ${String(isResident(HIDDEN_PROBE, hiddenCfg({
+    hiddenTools: [],
+    residentTools: ['ask_user_question'],
+    residentPackages: [],
+  })))}`,
+);
 
 /* ═══════════════ ⑤ 回退自检（2026-12-06 task-56）═══════════════════════
  *
@@ -485,8 +624,8 @@ function makeRevertRuntime(config) {
       enabled: true,
       narrow: true,
       packageResident: true,
-      residentPackages: [],
-      residentTools: [],
+      // ★ 收起名单（唯一真相）：空 = 一个都不收起（= 全部常驻）。
+      hiddenTools: [],
       packageOverrides: {},
       mainAgentReadOnly: false,
       mainAgentHidden: [],
@@ -528,14 +667,17 @@ const LOCKED_THREE = Object.freeze([
 
 // ★ 用户**显式**配了常驻名单（只勾 ops_ 前缀），**没有**勾那 4 个受保护工具。
 //   默认配置（没存过勾选）⇒ 默认全开 ⇒ 什么都看得见 ⇒ 那条路证明不了任何事。
-const REVERT_CFG = { residentPackages: ['ops_'], residentTools: [] };
+// ★ 用户**显式**把那 4 个受保护但不锁的工具写进了收起名单 ⇒ 它们被收起；
+//   ops_bash 不在名单里 ⇒ 看得见（这份配置让「看得见的 ⇒ 拦 / 看不见的 ⇒ 放行」
+//   两条能在同一个夹具里同时验）。
+const REVERT_CFG = { hiddenTools: [...REVERTIBLE] };
 const revertRuntime = makeRevertRuntime(REVERT_CFG);
 const revertComputed = computeDenyList(revertRuntime, REVERT_SCOPE_CTX, REVERT_SUB_AGENT);
 const revertDeny = Array.isArray(revertComputed.deny) ? revertComputed.deny : [];
 
 const keptRevertible = REVERTIBLE.filter((name) => !revertDeny.includes(name));
 check(
-  `受保护但不锁的那 4 个（${REVERTIBLE.join('、')}）**能被收起**（显式名单=${REVERT_CFG.residentPackages.join('、')} ⇒ 它们不在可见集里）`,
+  `受保护但不锁的那 4 个（${REVERTIBLE.join('、')}）**能被收起**（显式收起名单=${REVERT_CFG.hiddenTools.join('、')} ⇒ 它们不在可见集里）`,
   keptRevertible.length === 0,
   '4 个都在 deny 名单里（= 已被收起）',
   `没被收的有 ${keptRevertible.length} 个：${keptRevertible.join('、') || '无'} ｜ deny=${JSON.stringify(revertDeny)}`,
@@ -603,10 +745,9 @@ plugin.apply(fakeCtx, {
   enabled: true,
   narrow: true,
   packageResident: true,
-  // ★ 只勾 ops_ 前缀 ⇒ **ops_bash 看得见**，edit/write/todo_write/skill **被收起**。
+  // ★ 收起名单里点名那 4 个 ⇒ **edit/write/todo_write/skill 被收起**，ops_bash 看得见。
   //   这份配置让「看得见的 ⇒ 拦 / 看不见的 ⇒ 放行」两条能在同一个夹具里同时验。
-  residentPackages: ['ops_'],
-  residentTools: [],
+  hiddenTools: [...REVERTIBLE],
   mainAgentReadOnly: false,
   dataDir: path.join(tmpHome, 'data'),
 });
@@ -848,8 +989,7 @@ if (invokeTool) {
     enabled: true,
     narrow: true,
     packageResident: true,
-    residentPackages: ['ops_'],
-    residentTools: [],
+    hiddenTools: [...REVERTIBLE],
     mainAgentReadOnly: true,     // ★ 只读开关打开
     dataDir: path.join(tmpHome, 'data-readonly'),
   });
@@ -945,7 +1085,7 @@ if (invokeTool) {
    * ★ 为什么夹具必须让 edit **可见**（这是原来那条自检最大的弱点）：
    *   edit 不可见时它压根进不了闸门的「看得见」那一支，
    *   改前改后都是「看不见 ⇒ 放行」⇒ 证明不了任何事。
-   *   ⇒ 这里把 edit **勾成可见**（residentTools 里点名），
+   *   ⇒ 这里让 edit **留在收起名单之外**（= 可见），
    *     再打开只读开关 + 用主代理 ⇒ 正好落在那一格上。
    */
   const readOnlyVisibleRegistered = [];
@@ -960,8 +1100,7 @@ if (invokeTool) {
     enabled: true,
     narrow: true,
     packageResident: true,
-    residentPackages: ['ops_'],
-    residentTools: ['edit'],      // ★ 把 edit **勾成可见**（这一格的关键）
+    hiddenTools: REVERTIBLE.filter((n) => n !== 'edit'),   // ★ 把 edit **留在外面**（= 可见，这一格的关键）
     mainAgentReadOnly: true,      // ★ 只读开关打开
     dataDir: path.join(tmpHome, 'data-readonly-visible'),
   });
@@ -976,8 +1115,7 @@ if (invokeTool) {
 
   /* ── 前提：同一份勾选、只读开关**关着** ⇒ edit 确实**看得见**（夹具没配错）── */
   const roNormalRuntime = makeRevertRuntime({
-    residentPackages: ['ops_'],
-    residentTools: ['edit'],
+    hiddenTools: REVERTIBLE.filter((n) => n !== 'edit'),
     mainAgentReadOnly: false,
   });
   const roNormalComputed = computeDenyList(roNormalRuntime, REVERT_SCOPE_CTX, REVERT_MAIN_AGENT);
@@ -991,8 +1129,7 @@ if (invokeTool) {
 
   /* ── 只读开关**打开** + 主代理 ⇒ edit 被收起（原生调不到）── */
   const roRuntime = makeRevertRuntime({
-    residentPackages: ['ops_'],
-    residentTools: ['edit'],
+    hiddenTools: REVERTIBLE.filter((n) => n !== 'edit'),
     mainAgentReadOnly: true,
   });
   const roComputed = computeDenyList(roRuntime, REVERT_SCOPE_CTX, REVERT_MAIN_AGENT);

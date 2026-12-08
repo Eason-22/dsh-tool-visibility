@@ -2,15 +2,14 @@
 // 自检：出厂默认必须是「全部工具都常驻」（dsh-tool-visibility）
 //
 // ★ 为什么要有这个脚本（2026-12-05 事故复盘）：
-//   本插件的产品负责人要求：发插件市场时，**出厂默认必须是「全部工具都勾选常驻」**，
+//   本插件的产品负责人要求：发插件市场时，**出厂默认必须是「全部工具都常驻」**，
 //   让用户自己看统计后，再取消不勾的。这条口径已经实现在 lib/packages.js 的 isResident()：
-//   两个名单都为空 = 「用户没存过勾选配置」⇒ 全部常驻。
+//   收起名单 hiddenTools 为空 = 「用户没存过收起名单」⇒ 全部常驻。
 //
 //   ★ 今天出的事故：有人把 profile 配置写成了**窄名单**
-//   （residentTools 只有 1 条工具、residentPackages 只有 5 个包名）。
-//   因为「非空名单 = 用户存过配置」，「默认全开」这条立刻失效，只剩点名的常驻
-//   ⇒ 用户的工具被大量收走。配置现已改回 ['__all__']。
-//   这个脚本就是防它再发生：① 钉住「默认全开」这条口径 ② 让窄名单能被自动发现。
+//   （收起名单里点名的只有一小批工具）。
+//   收起名单是**唯一真相** ⇒ 出厂默认必须是空的，否则新用户一装上就被收走一批工具。
+//   这个脚本就是防它再发生：① 钉住「默认全常驻」这条口径 ② 让窄名单能被自动发现。
 //
 // ★ 第四组为什么拆成 4a / 4b（2026-12-05 定的口径）：
 //   - 4a 守**出厂默认**：读插件**自带**的 cordis.patch.yml（= 发到市场后新用户装上拿到什么）。
@@ -67,6 +66,18 @@ const SAMPLE_TOOLS = [
 // 插件自己的元工具（唯一锁死、永远常驻的一类：收掉就没有自救通路了）
 const META_TOOLS = ['tool_visibility_list', 'tool_visibility_invoke'];
 
+/* ── 判定用的「工具全表」（ctx）──────────────────────────────────────────────
+ * ★★ 为什么必须给（2026-12-07 收起名单口径，task-24）：
+ *   判定层的唯一真相是**收起名单 hiddenTools**（不在里面 = 常驻）。
+ *   ★ **没有「换算」这个概念了**（2026-12-07 task-29）：老配置那套读时换算已整段删除。
+ *   本脚本一律**直接给一份 hiddenTools 名单**，并带上
+ *   { toolNames: SAMPLE_TOOLS, runtime: null } 当判定用的工具全表。
+ */
+const JUDGE_CTX = Object.freeze({ toolNames: SAMPLE_TOOLS, runtime: null });
+
+/** 给一份配置补上判定用的 ctx（口径统一：别一处给、一处不给）。 */
+const withCtx = (cfg) => ({ ...cfg, ...JUDGE_CTX });
+
 // ── 断言记账 ────────────────────────────────────────────────────────────
 let passed = 0;
 let failed = 0;
@@ -122,7 +133,7 @@ function yesNo(flag) {
 
 // ── 名单形态识别 ────────────────────────────────────────────────────────
 /**
- * 一个名单（residentTools / residentPackages）的形态：
+ * 一份名单（收起名单 hiddenTools）的形态：
  *   missing  = 这个键压根没给
  *   empty    = 给了空数组
  *   sentinel = 给了哨兵（__all__ / __none__）
@@ -143,19 +154,15 @@ const isBlank = (shape) => shape.kind === 'missing' || shape.kind === 'empty';
 
 /**
  * **出厂默认**（插件自带的 cordis.patch.yml）里，两个名单合起来是什么形态。
- * ★ 合格只有两种（其余一律判红）：
- *   ① 两个名单都没写 / 都是空数组 ⇒ 新用户装上等于「没存过勾选配置」⇒ 走默认全开
- *   ② 两个名单都含 '__all__'        ⇒ 显式「不设限」⇒ 全部常驻
- *   （'__none__' **不合格** —— 出厂就全关 = 新用户一装上什么工具都看不见。）
+ * ★ 收起名单口径（2026-12-07 task-29）：出厂默认只有**一个**名单 = 收起名单 hiddenTools。
+ *   合格形态：**没写 / 空数组** ⇒ 一个都不收起 ⇒ 新用户装上全部常驻。
+ *   （老「常驻白名单」那两个键已从默认清单里删掉 ⇒ 不再检查它们。）
  */
-function classifyShippedDefault(tools, groups) {
-  if (isBlank(tools) && isBlank(groups)) {
-    return { ok: true, form: '① 两个名单都没写 / 都是空数组 ⇒ 新用户装上走默认全开' };
+function classifyShippedDefault(hidden) {
+  if (isBlank(hidden)) {
+    return { ok: true, form: '① 收起名单没写 / 是空数组 ⇒ 新用户装上走默认全开（一个都不收起）' };
   }
-  if (tools.sentinel === ALL_SELECTED && groups.sentinel === ALL_SELECTED) {
-    return { ok: true, form: '② 两个名单都是「全选」哨兵 __all__ ⇒ 不设限，全部常驻' };
-  }
-  return { ok: false, form: '✗ 出厂默认被写成了具体名单（既不是「全开」，也不是「没配」）' };
+  return { ok: false, form: '✗ 出厂默认被写成了具体名单（新用户一装上就被收走一批工具）' };
 }
 
 /** 把一个名单的值打印成人看得懂的样子 */
@@ -291,12 +298,12 @@ function main() {
   // ── 第一组：默认口径必须是「全部常驻」 ──────────────────────────────
   console.log('【第一组】默认口径：没存过勾选配置 ⇒ 全部工具都常驻');
   const defaultCfgs = [
-    { label: '两个名单都不给（cfg = {}）', cfg: {} },
-    { label: '两个名单都是空数组', cfg: { residentTools: [], residentPackages: [] } },
-    { label: '显式写「全选」哨兵（__all__）', cfg: { residentTools: [ALL_SELECTED], residentPackages: [ALL_SELECTED] } },
+    { label: '收起名单不给（cfg = {}）', cfg: {} },
+    { label: '收起名单是空数组', cfg: { hiddenTools: [] } },
+    { label: '收起名单是空数组 + 老那两份名单带着「全选」哨兵（老键必须被忽略）', cfg: { hiddenTools: [], residentTools: [ALL_SELECTED], residentPackages: [ALL_SELECTED] } },
   ];
   for (const item of defaultCfgs) {
-    const collected = SAMPLE_TOOLS.filter((tool) => isResident(tool, item.cfg) !== true);
+    const collected = SAMPLE_TOOLS.filter((tool) => isResident(tool, withCtx(item.cfg)) !== true);
     check(
       item.label + ' ⇒ 任意工具名都返回「常驻」',
       collected.length === 0,
@@ -309,48 +316,51 @@ function main() {
 
   // ── 第二组：窄名单必须真的收窄（证明这个自检有区分力，不是摆设） ──
   console.log('【第二组】窄名单必须真的收窄（证明这个自检有区分力，不是摆设）');
-  const narrowToolCfg = { residentTools: ['edit'], residentPackages: [] };
+  // ★ 收起名单口径（2026-12-07 task-29）：收起名单里点名的工具**被收起**，
+  //   名单外的**一律常驻**（不在里面 = 常驻）。
+  const narrowToolCfg = { hiddenTools: ['edit'] };
   check(
-    '只点名一个工具（residentTools=[edit]）⇒ edit 返回「常驻」',
-    isResident('edit', narrowToolCfg) === true,
-    'edit → ' + yesNo(isResident('edit', narrowToolCfg) === true),
+    '收起名单里点名了 edit ⇒ edit 返回「被收走」',
+    isResident('edit', withCtx(narrowToolCfg)) === false,
+    'edit → ' + yesNo(isResident('edit', withCtx(narrowToolCfg)) === true),
   );
   const unnamed = SAMPLE_TOOLS.filter((tool) => tool !== 'edit');
-  const wronglyKept = unnamed.filter((tool) => isResident(tool, narrowToolCfg) === true);
+  const wronglyKept = unnamed.filter((tool) => isResident(tool, withCtx(narrowToolCfg)) === false);
   check(
-    '只点名一个工具 ⇒ 没点名的 ' + unnamed.length + ' 个工具都返回「被收走」',
+    '收起名单里只点名了 edit ⇒ 没点名的 ' + unnamed.length + ' 个工具都返回「常驻」（不在名单里 = 常驻）',
     wronglyKept.length === 0,
     wronglyKept.length === 0
-      ? unnamed.length + '/' + unnamed.length + ' 个都被收走了（收窄生效）'
-      : '这些没点名却还常驻（名单没收窄）：' + wronglyKept.join('、'),
+      ? unnamed.length + '/' + unnamed.length + ' 个都常驻（收窄生效）'
+      : '这些被误收了：' + wronglyKept.join('、'),
   );
 
-  const narrowPrefixCfg = { residentTools: [], residentPackages: ['ops_'] };
+  // ★ 「按前缀点名」那一档在新口径下**不存在**了（判定只看工具名）⇒ 换成「点名另一个工具」。
+  const narrowOtherCfg = { hiddenTools: ['ops_bash'] };
   check(
-    '只点名一个前缀（residentPackages=[ops_]）⇒ ops_bash 返回「常驻」',
-    isResident('ops_bash', narrowPrefixCfg) === true,
-    'ops_bash → ' + yesNo(isResident('ops_bash', narrowPrefixCfg) === true),
+    '收起名单里点名了 ops_bash ⇒ ops_bash 返回「被收走」',
+    isResident('ops_bash', withCtx(narrowOtherCfg)) === false,
+    'ops_bash → ' + yesNo(isResident('ops_bash', withCtx(narrowOtherCfg)) === true),
   );
   check(
-    '只点名一个前缀 ⇒ 没点名的 edit 返回「被收走」',
-    isResident('edit', narrowPrefixCfg) === false,
-    'edit → ' + yesNo(isResident('edit', narrowPrefixCfg) === true),
+    '收起名单里点名了 ops_bash ⇒ 没点名的 edit 返回「常驻」',
+    isResident('edit', withCtx(narrowOtherCfg)) === true,
+    'edit → ' + yesNo(isResident('edit', withCtx(narrowOtherCfg)) === true),
   );
   console.log('');
 
   // ── 第三组：插件自己的元工具永远常驻（自救通路） ────────────────────
   console.log('【第三组】插件自己的元工具永远常驻（自救通路：收掉就没有自救的办法了）');
   const metaCfgs = [
-    { label: '两个名单都不给', cfg: {} },
-    { label: '只点名一个工具（residentTools=[edit]）', cfg: { residentTools: ['edit'], residentPackages: [] } },
-    { label: '「一个都不留」哨兵（__none__）', cfg: { residentTools: [NONE_SELECTED], residentPackages: [NONE_SELECTED] } },
+    { label: '收起名单不给', cfg: {} },
+    { label: '收起名单只点名一个工具（hiddenTools=[edit]）', cfg: { hiddenTools: ['edit'] } },
+    { label: '收起名单把元工具也点名了（锁必须压得住它）', cfg: { hiddenTools: [...META_TOOLS] } },
   ];
   for (const item of metaCfgs) {
     for (const tool of META_TOOLS) {
       check(
         item.label + ' ⇒ ' + tool + ' 仍然返回「常驻」',
-        isResident(tool, item.cfg) === true,
-        tool + ' → ' + yesNo(isResident(tool, item.cfg) === true),
+        isResident(tool, withCtx(item.cfg)) === true,
+        tool + ' → ' + yesNo(isResident(tool, withCtx(item.cfg)) === true),
       );
     }
   }
@@ -369,7 +379,7 @@ function main() {
   const shipped = readShippedConfig();
   if (!shipped.ok) {
     check(
-      '4a 出厂默认（插件自带的 cordis.patch.yml）：两个名单都没写 / 都是空数组 / 都是 __all__',
+      '4a 出厂默认（插件自带的 cordis.patch.yml）：收起名单没写 / 是空数组',
       false,
       shipped.reason,
       [
@@ -379,18 +389,17 @@ function main() {
       ].join('\n         '),
     );
   } else {
-    const shippedTools = shapeOf(shipped.cfg.residentTools);
-    const shippedGroups = shapeOf(shipped.cfg.residentPackages);
-    const shippedVerdict = classifyShippedDefault(shippedTools, shippedGroups);
+    const shippedHidden = shapeOf(shipped.cfg.hiddenTools);
+    const shippedVerdict = classifyShippedDefault(shippedHidden);
     check(
-      '4a 出厂默认（插件自带的 cordis.patch.yml）：两个名单都没写 / 都是空数组 / 都是 __all__',
+      '4a 出厂默认（插件自带的 cordis.patch.yml）：收起名单没写 / 是空数组',
       shippedVerdict.ok,
-      '现在：residentTools = ' + showList(shipped.cfg.residentTools) + '，residentPackages = ' + showList(shipped.cfg.residentPackages) + '；形态：' + shippedVerdict.form,
+      '现在：hiddenTools = ' + showList(shipped.cfg.hiddenTools) + '；形态：' + shippedVerdict.form,
       shippedVerdict.ok ? '' : [
         '为什么危险：这份文件就是**发到插件市场后新用户装上拿到的东西**。',
         '              在这里写死具体工具名/前缀 ⇒ 新装的人一上来就被收走一批工具，',
         '              而他从没勾过任何东西 —— 看起来就像「默认就该这样」（2026-12-05 的事故就是这样来的）。',
-        '该改成什么：两个名单要么都不写、要么都是空数组、要么都是 ["' + ALL_SELECTED + '"]（不设限）。',
+        '该改成什么：收起名单要么不写、要么写成 []（一个都不收起 = 全部常驻）。',
       ].join('\n         '),
     );
   }
@@ -409,38 +418,37 @@ function main() {
       );
     } else {
       const cfg = profile.cfg;
-      const toolsShape = shapeOf(cfg.residentTools);
-      const groupsShape = shapeOf(cfg.residentPackages);
-      const concrete = toolsShape.kind === 'concrete' || groupsShape.kind === 'concrete';
-      const userChoseAllOff = toolsShape.sentinel === NONE_SELECTED && groupsShape.sentinel === NONE_SELECTED;
-      const current = '现在：residentTools = ' + showList(cfg.residentTools) + '，residentPackages = ' + showList(cfg.residentPackages);
+      const hiddenShape = shapeOf(cfg.hiddenTools);
+      const concrete = hiddenShape.kind === 'concrete';
+      const current = '现在：hiddenTools = ' + showList(cfg.hiddenTools)
+        + '（形态：' + hiddenShape.kind + '，' + hiddenShape.items.length + ' 个）';
 
       // 4b：profile 里的具体名单 —— 只提醒，绝不判红、绝不影响退出码
       if (concrete) {
         warn(
-          '4b 真实 profile 的两个常驻名单里有具体名单（只提醒，不判红）',
+          '4b 真实 profile 的收起名单里有具体名单（只提醒，不判红）',
           current,
           '如果这不是你自己在设置页勾的，说明有别的东西把配置改过。',
         );
       } else {
         check(
-          '4b 真实 profile 的两个常驻名单（哨兵或空 ⇒ 没有具体名单）',
+          '4b 真实 profile 的收起名单（没写 / 空数组 ⇒ 没有具体名单）',
           true,
           current,
         );
       }
 
       // 4c：把真实配置喂给真函数，看实际效果（保留）
-      const collectedReal = SAMPLE_TOOLS.filter((tool) => isResident(tool, cfg) !== true);
+      const collectedReal = SAMPLE_TOOLS.filter((tool) => isResident(tool, withCtx(cfg)) !== true);
       const effect = collectedReal.length === 0
         ? SAMPLE_TOOLS.length + '/' + SAMPLE_TOOLS.length + ' 个工具都常驻'
         : '被收走了：' + collectedReal.join('、');
-      if (concrete || userChoseAllOff) {
-        // ★ 与 4b 同一口径：profile 里的名单是「用户自己选的」⇒ 工具被收走是他的选择，不判红。
+      if (concrete) {
+        // ★ 与 4b 同一口径：profile 里的收起名单是「用户自己勾的」⇒ 工具被收走是他的选择，不判红。
         warn(
           '4c 把真实 profile 配置喂给真函数（isResident）⇒ 常用工具全部常驻',
           effect,
-          'profile 里的名单是用户自己选的（具体名单 / 显式全关）⇒ 工具被收走是他的选择，不判红。',
+          'profile 里的收起名单是用户自己选的（具体名单）⇒ 工具被收走是他的选择，不判红。',
         );
       } else {
         check(
@@ -464,15 +472,16 @@ function main() {
 
   // ── 第五组：用户存过的配置不被默认值覆盖 ────────────────────────────
   console.log('【第五组】用户存过的配置不被默认值吃掉');
-  const noneCfg = { residentTools: [NONE_SELECTED], residentPackages: [NONE_SELECTED] };
+  // ★ 新口径：「一个都不留」= **把工具全表都写进收起名单**（老口径的 __none__ 哨兵已不存在）。
+  const noneCfg = { hiddenTools: [...SAMPLE_TOOLS] };
   check(
-    '用户显式存了「一个都不留」（__none__）⇒ edit 返回「被收走」（不被默认全开吃掉）',
-    isResident('edit', noneCfg) === false,
-    'edit → ' + yesNo(isResident('edit', noneCfg) === true),
+    '用户显式把工具全表都写进收起名单 ⇒ edit 返回「被收走」（不被默认全开吃掉）',
+    isResident('edit', withCtx(noneCfg)) === false,
+    'edit → ' + yesNo(isResident('edit', withCtx(noneCfg)) === true),
   );
-  const noneKept = SAMPLE_TOOLS.filter((tool) => isResident(tool, noneCfg) === true);
+  const noneKept = SAMPLE_TOOLS.filter((tool) => isResident(tool, withCtx(noneCfg)) === true);
   check(
-    '用户显式存了「一个都不留」（__none__）⇒ 其余 ' + (SAMPLE_TOOLS.length - 1) + ' 个普通工具都返回「被收走」',
+    '用户显式把工具全表都写进收起名单 ⇒ 其余 ' + (SAMPLE_TOOLS.length - 1) + ' 个普通工具都返回「被收走」',
     noneKept.length === 0,
     noneKept.length === 0
       ? (SAMPLE_TOOLS.length - 1) + '/' + (SAMPLE_TOOLS.length - 1) + ' 个都被收走了（用户的选择没被默认值覆盖）'

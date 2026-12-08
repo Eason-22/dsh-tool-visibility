@@ -256,9 +256,9 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 
 ## 6. 自检覆盖空洞
 
-`scripts/` 下 42 个 `verify-*.mjs`（+ 1 个 `verify-client-load.cjs`，共 **43 条**）由 `scripts/run-all-checks.mjs` 统一跑（`run-all-checks.mjs:31-34` 按 `/^verify-.*\.mjs$/` 收集 + `verify-client-load.cjs`）。
+`scripts/` 下 48 个 `verify-*.mjs`（+ 1 个 `verify-client-load.cjs`，共 **49 条**）由 `scripts/run-all-checks.mjs` 统一跑（`run-all-checks.mjs:31-34` 按 `/^verify-.*\.mjs$/` 收集 + `verify-client-load.cjs`）。
 
-### 6.1 43 条自检各自覆盖什么
+### 6.1 49 条自检各自覆盖什么
 
 | 自检 | 覆盖的路径 |
 |---|---|
@@ -267,6 +267,8 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-config-schema.mjs` | `export const Config` 存在且有 volatile 形态（宿主建不出表单 ⇒ 保存静默丢值） |
 | `verify-volatile-form.mjs` | volatile 表单契约 |
 | `verify-host-link.mjs` | profile 里是**软链**、宿主那份 index.js 与仓库 sha256 一致、profile package.json 无 BOM |
+| `verify-rename-inference.mjs` | 改名推断：同包 1 出 1 进判为改名（新名沿用旧名状态）、多出多进不猜进 `ambiguous`、跨包不算改名、新工具按 `defaultNewToolResident` 走 |
+| `verify-settings-newtool-ui.mjs` | 设置页「新出现的工具默认」开关（默认常驻）+ 归属缺失提示只挂在独立工具组 + 「可能改过名」标记只在 `ambiguous` 非空时出现 |
 | `verify-policy.mjs` | 判定层（`decide`）**自己那层函数**的契约：保护名单在这层算常驻、**统计不参与判定**（换一份完全相反的统计，结果逐字不变）、narrow=false 全常驻、显式常驻名单（`config.resident`）常驻。⚠️ 真正守「只有勾选决定常驻」的是 `verify-narrow.mjs` / `verify-protect.mjs`（它们在**真正生效的收窄路径**上验） |
 | `verify-protect.mjs` | 保护名单在**收窄流程后还在**（走 assemble，见 §2.4） |
 | `verify-protect-list.mjs` | 保护名单里没有死名字（改名后静默过期） |
@@ -290,7 +292,7 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-removed-tools.mjs` | 已删工具（`tool_search` / `tool_visibility_search` / `tool_visibility_inspect`）真的不在注册 |
 | `verify-client-load.cjs` | 浏览器半侧产物能加载 |
 
-**2026-12 新增的 15 条**（补进这张表，让「43 条」与磁盘上真实存在的文件一一对应）：
+**2026-12 新增的 19 条**（补进这张表，让「49 条」与磁盘上真实存在的文件一一对应）：
 
 | 自检 | 覆盖的路径 |
 |---|---|
@@ -310,6 +312,12 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-settings-groups.mjs` | 设置页**按前缀分组 + 展开逐个取消**：分组由 `groupToolNames` **现算**（不是写死的数字）；本插件自己的 `tool_` 组渲染成禁用态、取消不了；展开后能**逐个取消**（只摘掉被取消的那个；靠包常驻的要把它从常驻包名单里摘出来）；顺带守住页面那份 `groupToolNames` 与 `lib/index.js` 那份**逐字一致**的漂移哨兵 |
 | `verify-host-restrict-report.mjs` | 「宿主拒绝收窄」那条路 + 「老字段读时迁移」那段判定。`lib/index.js`：`restrictWithHostReport` / `findHostRejectedNames` / `probeHostRestrict` —— 宿主是**全有或全无**，所以「一个名字收不掉」不许拖垮全部收窄：找得到 ⇒ **报出来**（rejected 点名 + reason 点名）且剔掉重试 ⇒ 其余照收；剔完仍不行 ⇒ **整体不收** + 宿主报错原样带出；探针**成功即撤销**、不留副作用、次数是**二分**级的。`lib/policy.js`：`mergeLegacyResidentNames` 老字段迁移三档 —— 老名单非空 ⇒ **追加**在后面；老名单空、`residentPackages` 非空 ⇒ 老名单就是点名名单、**不带**「全选」哨兵；两个都空 ⇒ **必须带**「全选」哨兵（否则用户从「全部常驻」悄悄变成「只留这几个」） |
 | `verify-resident-consistency.mjs` | 「常驻口径」：两个名单都空（从没配过）时页面与判定层必须同答案；「包类全选」不许波及「工具类」（算不出归属包的 ⇒ 不常驻）；「工具名单点名的」照常常驻；外加「页面列出来但算不出归属包」那条边角 |
+| `verify-stats-filter-ui.mjs` | 排行榜（调用统计里的「调用最多的工具」那张表）：不在宿主当前工具表里的工具**带「已移除」徽标**，还在工具表里的**一个字都不许多写**；「所有工具 / 当前生效工具」筛选按钮组**默认选中「所有工具」**，切到「当前生效工具」⇒ 已移除的行不出现、统计数字跟着变、出现「已隐藏 N 个」说明，切回来 ⇒ 行全回来且说明消失；筛选是**纯前端过滤**（不改数据、不写配置、不请求服务端）；快照说明那行字号比正文小一号且**位置不动** |
+| `verify-stats-source.mjs` | 统计的**数据源**（2026-12-07 task-34）：设置页显示的统计必须来自**此刻磁盘上**那份（`policy.json`），不是构建时烘进产物里的旧快照 —— 路由返回的 `generatedAt` **等于**磁盘 policy.json 的；磁盘快照里没有的工具**不会**出现在榜上；统计结果落盘（`<dataDir>/stats-snapshot.json`）后**重开页面能读回**上次结果 + 统计时间；落盘文件不存在 / 是坏 JSON 时退回「还没统计过」且**不抛错**；写盘失败要 **warn**（不许静默吞） |
+
+| `verify-stats-daily.mjs` | 「按天明细」统计（2026-12-08 task-36）：首次扫描产出**按天结构**且每天的 `tools` 合计等于该天 `calls`；**只保留 10 天**（塞 11 天第 11 天被裁掉）；**书签生效**（同一个会话连扫两次第二次新增 0，不重复计数）；**增量正确**（追加新事件只增记增量：昨天 100 次 + 今天 50 次 ⇒ 昨天仍 100、今天 50）；**按本地时区分桶**（跨 0 点落两个不同日期，不是 UTC）；`getRecentDays(5)` 只返回最近 5 天且合计正确；坏 JSON / 文件不存在 ⇒ 从空开始不抛错；**并发保护**（同时调两次扫描第二次被拒，不两次同时写盘）；坏帧跳过；定时器（过 0 点 +60 秒、启动补跑 60 秒）；会话存档**全程只读** |
+
+| `verify-stats-daily-ui.mjs` | 设置页的**按天统计**（2026-12-08 task-37）：有按天明细时天数下拉框**不带 `disabled`**（恢复可用）；选 3 天 ⇒ 合计 == 最近 3 天之和（297）、选 10 天 ⇒ 全部 10 天之和（605）；**今天**没数据时显示「今天还没有统计结果」且总量**不含**昨天冒充（55，不是 66/88）；选的天数超过已有天数 ⇒ 显示「实际只有 N 天的数据」；**没有**按天明细 ⇒ 退回旧行为（下拉框停用 + 原有说明文字还在）；路由 `?days=N` **夹在 1~10**、缺省 5、读不到文件时不抛错且 `snapshot`/`stats` 不变；页面一次要 10 天 ⇒ 改天数**就地重算**（不必再请求）；「今天」按**本机本地日期**算，不是「数据里最新那天」 |
 
 ### 6.2 核心路径上**没有**自检的洞
 

@@ -131,11 +131,11 @@ const NEVER_HIDDEN = [...new Set([...PROTECTED_BY_POLICY, ...OWN_META_TOOLS])];
 /** 约定「这一轮必须被收」的低频工具（控制组）。 */
 const MUST_DENY = ['zz_fake_cold_a', 'zz_fake_cold_b'];
 
-/** 约定「这一轮不许被收」的工具（各自的常驻理由不同，逐条查）。 */
+/** 约定「这一轮不许被收」的工具（各自不在收起名单里 ⇒ 常驻）。 */
 const MUST_KEEP = [
-  'zz_fake_resident_by_package',   // 归属包在常驻名单里
-  'zz_fake_resident_by_tool',      // 在显式常驻名单里
-  'zz_fake_hot_by_stats',          // 统计上调用很多
+  'zz_fake_resident_by_package',   // 不在收起名单里（它的归属是 dsh-ops）
+  'zz_fake_resident_by_tool',      // 不在收起名单里
+  'zz_fake_hot_by_stats',          // 不在收起名单里（统计上调用很多也不影响）
 ];
 
 /* ── 假数据：配置 / 统计 / 作用域 ctx / 代理 ─────────────────────────── */
@@ -143,25 +143,17 @@ const MUST_KEEP = [
 const BASE_CONFIG = {
   enabled: true,
   narrow: true,
-  resident: [],
-  // 常驻包（**用户显式勾选的包**）：保护工具所在的包全勾上 ——
-  //   2026-12-04 task-105 之后「可见」只由勾选决定（保护名单不再是一道独立的关），
-  //   ⇒ 保护工具也要**被勾选**才常驻。夹具必须显式存一份勾选，
-  //   否则这条自检测的是「没存过配置 ⇒ 默认全开」那条分支。
-  residentPackages: [
-    '@deepseek-ai/dsh-tool-fs',       // edit / write
-    '@deepseek-ai/dsh-tool-todo',      // todo_write
-    '@deepseek-ai/dsh-tool-ask-user',  // ask_user_question
-    'dsh-host',                       // skill
-    'dsh-ops',                        // ops_bash / ops_grep（+ zz_fake_resident_by_package）
-    'dsh-goal-contract',              // create_goal / get_goal / update_goal
-    'dsh-native-team-shell',          // subagent / team_task_* / send_message / wait_agent / list_agents
+  // ★★★ 收起名单口径（2026-12-07 task-29）：**唯一真相** = hiddenTools。
+  //   里面点名的工具**被收起**（deny 名单里有它）；
+  //   名单外的工具**一律常驻**（不在里面 = 常驻）。
+  //   ⇒ 夹具里「该收的那几个」直接点名进来，**不再有**「先勾常驻、再取补集」那一步。
+  //   ★ 这份夹具把保护工具 / 元工具 / 归属包工具 / 显式点名工具**全部留在名单外**
+  //     ⇒ 它们常驻（N4 / N5 / N6 / N7 守的就是这个）。
+  hiddenTools: [
+    'zz_fake_cold_a',            // ⑨ 该被收的低频工具（控制组：deny 名单里必须真的有它们）
+    'zz_fake_cold_b',
+    'zz_fake_hot_not_selected',  // ⑧ 统计上高频但**进了收起名单** ⇒ 照样要收（见 N4a）
   ],
-  // ★ 显式常驻名单（= 用户在设置页勾选的「独立工具」那一份）：
-  //   zz_fake_resident_by_tool —— 勾了 ⇒ 常驻
-  //   zz_fake_hot_by_stats     —— 勾了（**即使统计也热**）⇒ 常驻
-  //   zz_fake_hot_not_selected —— **没勾**（哪怕统计很热）⇒ 不常驻（见 N4a）
-  residentTools: ['zz_fake_resident_by_tool', 'zz_fake_hot_by_stats'],
   packageOverrides: { zz_fake_resident_by_package: 'dsh-ops' },
   mainAgentReadOnly: true,
   mainAgentHidden: ['edit', 'write'],
@@ -294,7 +286,7 @@ check(
 //     就算有人把统计偷偷接回可见性，这条照样绿（它两个条件都满足）。
 const hotDenied = ['zz_fake_hot_by_stats'].filter((name) => deny.includes(name));
 check(
-  '被用户勾选的工具不在 deny 名单里（常驻靠的是勾选，不是它统计上热不热）',
+  '不在收起名单里的工具不在 deny 名单里（常驻靠的是不在收起名单里，不是它统计上热不热）',
   hotDenied.length === 0,
   hotDenied.length ? `被收了：${hotDenied.join('、')}` : '',
 );
@@ -306,7 +298,7 @@ check(
 //   ★ 旧口径（统计参与可见性）下，它会因为「高频」而常驻 ⇒ 这条断言当场变红。
 const hotNotSelected = ['zz_fake_hot_not_selected'].filter((name) => !deny.includes(name));
 check(
-  '统计上高频、但没被勾选的工具被收进 deny 名单（统计不参与可见性：不勾就不常驻）',
+  '统计上高频、但被写进收起名单的工具照样被收进 deny 名单（统计不参与可见性）',
   hotNotSelected.length === 0,
   hotNotSelected.length ? `没被收（统计把它保住了？）：${hotNotSelected.join('、')}` : '',
 );
@@ -336,18 +328,18 @@ check(
     + ` ｜ 全冷与基准差=${allColdDeny.filter((n) => !baseDenySorted.includes(n)).join('、') || '无'}`,
 );
 
-// N5 · 常驻包的工具不许被收。
+// N5 · 不在收起名单里的工具不许被收（它的归属是 dsh-ops，但**包不参与判定**）。
 const pkgDenied = ['zz_fake_resident_by_package'].filter((name) => deny.includes(name));
 check(
-  '常驻包的工具不在 deny 名单里',
+  '不在收起名单里的工具不在 deny 名单里（哪怕它有归属包）',
   pkgDenied.length === 0,
   pkgDenied.length ? `被收了：${pkgDenied.join('、')}` : '',
 );
 
-// N6 · 显式常驻名单里的工具不许被收。
+// N6 · 不在收起名单里的工具不许被收（老口径的「显式常驻名单」已被收起名单取代）。
 const toolDenied = ['zz_fake_resident_by_tool'].filter((name) => deny.includes(name));
 check(
-  '显式常驻名单（residentTools）里的工具不在 deny 名单里',
+  '不在收起名单里的工具不在 deny 名单里（没有第二份「显式常驻名单」在起作用）',
   toolDenied.length === 0,
   toolDenied.length ? `被收了：${toolDenied.join('、')}` : '',
 );
@@ -378,15 +370,15 @@ check(
   `deny=${JSON.stringify(narrowOffComputed.deny ?? null)} error=${narrowOffComputed.error ?? '(无)'}`,
 );
 
-// N10 · fail-safe：**没存过勾选** ⇒ 一个都不许收（宁可少省 token，绝不误收）。
-//   ★ 口径（2026-12-04 task-109）：新默认是「没存过配置 ⇒ 全部常驻」。
-//     所以这条 fail-safe 的前提是「两个名单都是空的（= 没存过配置）」，
+// N10 · fail-safe：**收起名单是空的** ⇒ 一个都不许收（宁可少省 token，绝不误收）。
+//   ★ 口径（2026-12-07 task-29）：收起名单是唯一真相，**空名单 = 一个都不收起**
+//     （= 全部常驻）。所以这条 fail-safe 的前提是「收起名单为空」，
 //     而不是「有没有统计数据」—— 统计早已不参与可见性（见 N4a / N4b 的口径说明）。
-//     这里两条一起置空（勾选没存过 + 没有统计数据），验「最保守的那种情况」。
-const noSelection = makeRuntime({ config: { residentPackages: [], residentTools: [] }, learned: null });
+//     这里两条一起置空（收起名单为空 + 没有统计数据），验「最保守的那种情况」。
+const noSelection = makeRuntime({ config: { hiddenTools: [] }, learned: null });
 const noSelectionComputed = computeDenyList(noSelection.runtime, scopeCtx, FAKE_SUBAGENT);
 check(
-  '没存过勾选（且没有统计数据）⇒ deny 名单为空（fail-safe：一个都不收）',
+  '收起名单为空（且没有统计数据）⇒ deny 名单为空（fail-safe：一个都不收）',
   !noSelectionComputed.error && Array.isArray(noSelectionComputed.deny) && noSelectionComputed.deny.length === 0,
   `deny=${JSON.stringify(noSelectionComputed.deny ?? null)} error=${noSelectionComputed.error ?? '(无)'}`,
 );

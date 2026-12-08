@@ -11,7 +11,7 @@
  * 为什么要有这条（那天出的是真事故）：
  *   2026-12-05：产物 lib/client.js 里 __DT_OWNERSHIP__ 的运行时字段被清空（task-32），
  *   设置页首帧据此把「哪些工具该显示成已勾选」判错 → 用户点保存 →
- *   页面把「此刻显示为勾选的」原样写回配置 → residentTools 从 1 条变成 66 条。
+ *   页面把「此刻显示为勾选的」原样写回配置 → 收起名单从 1 条变成 66 条。
  *   根因不是「某一行算错了」，而是**保存时没有确认页面上显示的东西是真的**
  *   ⇒ 这次加保存闸（liveOwnershipGuard / saveResidentConfigGuarded）。
  *
@@ -156,11 +156,10 @@ const before2 = writes.length;
 const r2 = await saveResidentConfigGuarded(ctx, selection, { write: fallbackWrite });
 check('②.3 能正常保存（走宿主表单那条路）',
   r2.ok === true && r2.channel === 'config-form', 'ok=true channel=config-form', `${r2.ok} / ${r2.channel} / ${r2.reason}`);
-check('②.4 真的写进去了（两个配置键各写一次）',
-  writes.length === before2 + 2
-  && writes[before2].key === 'residentPackages'
-  && writes[before2 + 1].key === 'residentTools',
-  '多出 2 次写入（packages + tools）', JSON.stringify(writes.slice(before2)));
+check('②.4 真的写进去了（新口径只有收起名单这一个键）',
+  writes.length === before2 + 1
+  && writes[before2].key === 'hiddenTools',
+  '多出 1 次写入（hiddenTools）', JSON.stringify(writes.slice(before2)));
 
 const htmlReady = renderToHtml(buildViewModel({
   rows, selection: selectionFromConfig({}), query: '', saveGuard: guard2,

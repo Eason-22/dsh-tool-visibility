@@ -90,7 +90,7 @@ function makeHost({ withWebServer = true } = {}) {
     options: {
       id: 'dsh-tool-visibility',
       // 旧值：用来验证「先读旧的再合并」（narrow 不在白名单里，写完必须还在）。
-      config: { residentPackages: ['old-pkg'], residentTools: [], narrow: true },
+      config: { hiddenTools: ['old-pkg'], hiddenTools: [], narrow: true },
     },
   };
   const editor = {
@@ -120,10 +120,16 @@ check('宿主侧与浏览器侧的路由路径是同一个',
   `${SETTINGS_ROUTE_PATH} vs ${PAGE_ROUTE_PATH}`);
 check('路由路径就是 /dsh-tool-visibility/settings',
   SETTINGS_ROUTE_PATH === '/dsh-tool-visibility/settings', SETTINGS_ROUTE_PATH);
-check('白名单恰好是 residentPackages / residentTools',
+// ★ 2026-12-07（task-31）：白名单多了一个键 —— 「新出现的工具默认常驻/收起」那个开关
+//   （defaultNewToolResident，布尔项）。**老名单键（resident / residentPackages / residentTools）
+//   仍然不许复活** —— 这条断言的意图没变，只是白名单从 1 个键变成 2 个键。
+check('白名单恰好是 hiddenTools + defaultNewToolResident（新口径没有老名单键）',
   WRITABLE_KEYS.length === 2
-  && WRITABLE_KEYS.includes('residentPackages')
-  && WRITABLE_KEYS.includes('residentTools'),
+  && WRITABLE_KEYS.includes('hiddenTools')
+  && WRITABLE_KEYS.includes('defaultNewToolResident')
+  && !WRITABLE_KEYS.includes('resident')
+  && !WRITABLE_KEYS.includes('residentPackages')
+  && !WRITABLE_KEYS.includes('residentTools'),
   JSON.stringify(WRITABLE_KEYS));
 check('白名单与 policy.js 的 LOCAL_CONFIG_KEYS 是同一份',
   JSON.stringify([...WRITABLE_KEYS]) === JSON.stringify([...LOCAL_CONFIG_KEYS]),
@@ -134,7 +140,7 @@ check('白名单与 policy.js 的 LOCAL_CONFIG_KEYS 是同一份',
 const host = makeHost({ withWebServer: true });
 const route = registerSettingsRoute({
   ctx: host.ctx,
-  current: { residentPackages: [], residentTools: [] },
+  current: { hiddenTools: [], hiddenTools: [] },
   packageName: 'dsh-tool-visibility',
 });
 console.log(`注册到的路径：${route.path}`);
@@ -203,8 +209,7 @@ const res = makeRes();
 handler(req, res);
 req.feed(JSON.stringify({
   changes: {
-    residentPackages: ['dsh-codekg'],
-    residentTools: ['ops_bash'],
+    hiddenTools: ['dsh-codekg', 'ops_bash'],
     evil: 'x',
     narrow: false,
   },
@@ -219,12 +224,11 @@ check('写进宿主的**只有**白名单里的两个键（evil 被丢掉）',
   Object.hasOwn(written, 'evil') === false, JSON.stringify(written));
 check('不在白名单的 narrow 没被这次改动碰到（先读旧的再合并）',
   written.narrow === true, JSON.stringify(written));
-check('residentPackages 写的是新值',
-  Array.isArray(written.residentPackages) && written.residentPackages[0] === 'dsh-codekg',
-  JSON.stringify(written.residentPackages));
-check('residentTools 写的是新值',
-  Array.isArray(written.residentTools) && written.residentTools[0] === 'ops_bash',
-  JSON.stringify(written.residentTools));
+check('hiddenTools 写的是新值（两个名字都在）',
+  Array.isArray(written.hiddenTools)
+  && written.hiddenTools.includes('dsh-codekg')
+  && written.hiddenTools.includes('ops_bash'),
+  JSON.stringify(written.hiddenTools));
 check('edit 收到的是「我们这一行」的 entry',
   host.editCalls[0]?.entry === host.entry, 'entry 对不上');
 
@@ -274,7 +278,7 @@ const okResult = await saveResidentConfig(ctxNoForm, selection, {
     called.push({ url, init });
     return {
       status: 200,
-      json: async () => ({ ok: true, value: { residentPackages: ['dsh-codekg'], residentTools: ['ops_bash'] } }),
+      json: async () => ({ ok: true, value: { hiddenTools: ['dsh-codekg'], hiddenTools: ['ops_bash'] } }),
     };
   },
 });
@@ -337,7 +341,7 @@ const FAKE_LIVE = {
 const liveHost = makeHost({ withWebServer: true });
 registerSettingsRoute({
   ctx: liveHost.ctx,
-  current: { residentPackages: [], residentTools: [] },
+  current: { hiddenTools: [], hiddenTools: [] },
   packageName: 'dsh-tool-visibility',
   getOwnership: () => FAKE_LIVE,
 });

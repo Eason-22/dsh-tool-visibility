@@ -225,7 +225,7 @@ tool_visibility_invoke({ tool: "cua_driver_native__click", arguments: { x: 100, 
 
 ## 自检
 
-`scripts/` 下现在有 **43 条**自检（42 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），一条命令跑完：
+`scripts/` 下现在有 **49 条**自检（48 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），一条命令跑完：
 
 ```bash
 node scripts/run-all-checks.mjs            # 跑全部，逐条报过/挂，末尾给总数
@@ -234,7 +234,7 @@ node scripts/run-all-checks.mjs --verbose  # 顺带把每条的输出也打出�
 
 任一脚本退出码非 0 即未通过。**规矩：`verify-host-link` 不通过时不许声称「改完生效了」**——那说明宿主跑的是另一份副本。
 
-要单跑某一条（下面 43 条是 `ls scripts/verify-*` 的真实清单，与仓库里实际存在的文件一一对应）：
+要单跑某一条（下面 49 条是 `ls scripts/verify-*` 的真实清单，与仓库里实际存在的文件一一对应）：
 
 ```bash
 node scripts/verify-artifact-freshness.mjs        # 产物 lib/client.js 里烘的包判定表过期了要能被发现
@@ -275,6 +275,10 @@ node scripts/verify-save-reason.mjs               # 保存失败时 reason 说�
 node scripts/verify-settings-count.mjs            # 设置页「计数」：包行显示的工具数对不对
 node scripts/verify-settings-groups.mjs           # 设置页按前缀分组、组可展开逐个取消、名单来自宿主工具表
 node scripts/verify-settings-route.mjs            # 宿主侧设置路由真注册到 webServer
+node scripts/verify-stats-filter-ui.mjs            # 排行榜：「已移除」徽标 + 「所有工具 / 当前生效工具」筛选
+node scripts/verify-stats-source.mjs               # 统计必须来自磁盘上那份快照（不是产物里烘死的旧快照）；结果落盘后重开能读回
+node scripts/verify-stats-daily.mjs                # 按天明细（存 10 天）+ 书签式增量：同一个会话扫两次不许重复计数
+node scripts/verify-stats-daily-ui.mjs             # 设置页按天统计：天数下拉框恢复可用、选几天就是今天往前数几天、今天没数据不拿昨天冒充
 node scripts/verify-status-schema.mjs             # 工具返回值里不许有 null（宿主严格 schema）
 node scripts/verify-syntax.mjs                    # 三个关键源文件都能被 Node 解析（node --check）
 node scripts/verify-ui-consistency.mjs            # 显示层守卫（页面显示的与实际行为说同一件事）

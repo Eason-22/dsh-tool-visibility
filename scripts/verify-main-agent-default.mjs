@@ -137,12 +137,15 @@ function freshInstallConfig() {
   return config;
 }
 
-/** 「只勾了文件工具包」那份配置：可见性完全由「勾选」决定，主代理规则是唯一的变量。 */
+/** 「只勾了文件工具包」那份配置：可见性完全由「收起名单」决定，主代理规则是唯一的变量。
+ *  ★ 收起名单口径（2026-12-07 task-29）：「只勾了那个包」= **别的工具全被收起**
+ *    ⇒ 收起名单 = 工具全表里**不属于**那个包的那几个。
+ *    （edit / write 归 dsh-tool-fs ⇒ 不在名单里 ⇒ 常驻；
+ *      todo_write / zz_fake_cold_a 不归它 ⇒ 在名单里 ⇒ 被收起。） */
 function onlyFsPackageConfig(extra = {}) {
   return {
     ...freshInstallConfig(),
-    residentPackages: ['@deepseek-ai/dsh-tool-fs'],
-    residentTools: [],
+    hiddenTools: ['todo_write', 'zz_fake_cold_a'],
     ...extra,
   };
 }

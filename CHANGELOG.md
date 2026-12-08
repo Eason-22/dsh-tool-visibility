@@ -6,6 +6,36 @@
 
 本版新节的写法是硬规矩：**先写完整中文段落，再写完整英文段落**（不要一句中文一句英文混排），两段说同一件事、数字一致。
 
+## 未发布
+
+### 中文
+
+设置页的分组从「按工具名前缀」改成**按插件包**：每个组就是一个真实插件，组标题是插件名（认识的有中文名），不再是 `cua_driver_native__` 这种前缀。认不出归属的工具单独收进「独立工具」组，组头会写明「这些工具暂时认不出属于哪个插件。可能是插件刚更新过工具名——重启 DSH 后分组会更准」。
+
+常驻判定改成**只看工具名**：勾一个包组，等于把组里每个工具的名字写进收起名单；包和前缀不再参与判定。判断不了归属的时候，你已经勾好的东西也不会受影响。
+
+新出现的工具默认常驻，并且可以在设置页改：设置页多了一行「新出现的工具默认：常驻（看得见）/ 收起（看不见）」，默认常驻，只影响之后新出现的工具，已有的勾选一条不变。插件改工具名时，新名字沿用旧名字的状态（不会因为作者改个名，你的工具就突然不见了）；判断不了的情况（一次改好几个名字、全新装的插件）**不猜**，而是在设置页把工具标成「可能改过名」，让你自己确认。
+
+修掉一个真问题：设置页显示的调用统计，是**打包那一刻**烘进页面的旧快照（实测差了 7 天），磁盘上早就有更新的统计，页面却没去读它。现在页面打开时向宿主现取磁盘上的最新快照，「快照生成于」显示的是真时间；点「统计」算出的结果也会存盘，重新打开设置页能读回上次结果和统计时间。
+
+排行榜加了「已移除」标注和一个筛选按钮：已经不在当前工具表里的工具（比如卸载掉的插件留下的历史调用）会在名字后面标「已移除」；可以切到「当前生效工具」只看现在还在的，切换时会显示「已隐藏 N 个已移除的工具」。如果统计快照只有窗口汇总、没有按天明细，天数下拉框会停用并写明原因——不会拿 7 天的数字冒充你选的 3 天。
+
+删掉了所有老格式兼容：没有老用户，所以不再保留「按前缀或包名换算」的读取分支，配置里只剩「收起哪些工具名」一份名单。
+
+### English
+
+The settings page now groups tools **by plugin package** instead of by tool-name prefix. Each group is one real plugin and is titled with the plugin name (with a Chinese label where one is known) rather than a prefix such as `cua_driver_native__`. Tools whose owner cannot be determined are collected into a separate "standalone tools" group, whose header explains that the owning plugin may have just renamed its tools and that a restart will make the grouping more accurate.
+
+Residency is now decided **purely by tool name**: ticking a package group writes each of that group's tool names into the hidden list, and packages and prefixes no longer take part in the decision. If ownership data is wrong or missing, what you already ticked is unaffected.
+
+Newly appearing tools are resident by default, and that is now configurable: the settings page has a new row, "New tools default to: resident (visible) / hidden (invisible)", resident by default. It only affects tools that appear later; existing ticks do not change. When a plugin renames a tool, the new name inherits the old name's state, so an author renaming a tool will not silently make it disappear for you. Cases that cannot be decided (several names changed at once, a brand-new plugin) are **never guessed**: those tools are marked "possibly renamed" in the settings page for you to confirm.
+
+A real bug is fixed: the call statistics shown in the settings page were a snapshot baked into the page at build time (measured seven days stale), while a newer snapshot already existed on disk that the page never read. The page now asks the host for the current on-disk snapshot when it opens, so "snapshot generated at" shows the real time; pressing "Stats" also persists the result, so reopening the page shows the previous result and its timestamp.
+
+The leaderboard gained a "Removed" badge and a filter: tools that are no longer in the current tool table (historical calls left behind by an uninstalled plugin, for example) are badged "Removed", and you can switch to "Current tools" to see only the ones that still exist, with a note reading "N removed tools hidden". If the snapshot only contains a window aggregate rather than per-day detail, the day selector is disabled and says why instead of passing the 7-day figure off as the 3 days you selected.
+
+All legacy compatibility has been removed: there are no existing users, so the read-time conversion from prefixes or package lists is gone and the configuration now holds a single list of hidden tool names.
+
 ## 0.1.0 - 2026-12-05
 
 ### 中文

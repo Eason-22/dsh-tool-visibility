@@ -11,7 +11,7 @@
  *                              `Config field "X" is not volatile`
  *     plainConfig(value)     → 把 volatile 盒子（{ get() }）拆回真值
  *   本插件必须：
- *     ① volatileForm(Config) 保留下来的字段里**有** residentPackages / residentTools
+ *     ① volatileForm(Config) 保留下来的字段里**有** hiddenTools / hiddenTools
  *        （设置页保存要写的就是这两个）；
  *     ② Config['~standard'].validate() 对含这两个键的配置**零 issue**；
  *     ③ plainConfig() 能把 .volatile() 字段下发的盒子**拆回原值**
@@ -168,15 +168,15 @@ console.log(`（共 ${formKeys ? formKeys.length : 0} 个；Config 一共声明�
 console.log('');
 
 check('宿主 volatileForm(Config) 能产出表单（不是 undefined）', formKeys !== null);
-check('volatileForm 保留的字段里包含 residentPackages',
-  formKeys?.includes('residentPackages') ?? false, JSON.stringify(formKeys));
-check('volatileForm 保留的字段里包含 residentTools',
-  formKeys?.includes('residentTools') ?? false, JSON.stringify(formKeys));
+check('volatileForm 保留的字段里包含 hiddenTools',
+  formKeys?.includes('hiddenTools') ?? false, JSON.stringify(formKeys));
+check('volatileForm 保留的字段里包含 hiddenTools',
+  formKeys?.includes('hiddenTools') ?? false, JSON.stringify(formKeys));
 
 // ── ② Config['~standard'].validate() 仍能过 ───────────────────────────────
-const sample = { residentPackages: ['dsh-codekg'], residentTools: ['edit'] };
+const sample = { hiddenTools: ['dsh-codekg'] };
 const validated = Config['~standard'].validate(sample);
-console.log('── ② Config["~standard"].validate({residentPackages, residentTools}) ──');
+console.log('── ② Config["~standard"].validate({hiddenTools, hiddenTools}) ──');
 console.log(`issues：${JSON.stringify(validated?.issues ?? null)}`);
 console.log('');
 check('~standard.validate 不报 issue', !validated?.issues,
@@ -186,35 +186,31 @@ check('~standard.validate 返回了 value', validated?.value !== undefined);
 // ── ③ plainConfig() 能把 volatile 盒子拆回原值（闭环验证） ─────────────────
 const value = validated?.value ?? validated;
 console.log('── ③ plainConfig() 拆盒子（.volatile() 字段下发的是 { get() } 盒子） ──');
-console.log(`拆之前 residentPackages 的类型：${typeof value?.residentPackages}`
-  + `（有 get 方法：${typeof value?.residentPackages?.get === 'function'}）`);
+console.log(`拆之前 hiddenTools 的类型：${typeof value?.hiddenTools}`
+  + `（有 get 方法：${typeof value?.hiddenTools?.get === 'function'}）`);
 const plain = plainConfig(value);
-console.log(`拆之后 residentPackages：${JSON.stringify(plain?.residentPackages)}`);
-console.log(`拆之后 residentTools：${JSON.stringify(plain?.residentTools)}`);
+console.log(`拆之后 hiddenTools：${JSON.stringify(plain?.hiddenTools)}`);
+console.log(`拆之后 hiddenTools：${JSON.stringify(plain?.hiddenTools)}`);
 console.log('');
 
-check('校验后的 residentPackages 是盒子（证明 .volatile() 真的生效了）',
-  typeof value?.residentPackages?.get === 'function',
-  `实际类型：${typeof value?.residentPackages}`);
-check('plainConfig() 把 residentPackages 拆回原值',
-  Array.isArray(plain?.residentPackages) && plain.residentPackages.length === 1
-    && plain.residentPackages[0] === 'dsh-codekg',
-  JSON.stringify(plain?.residentPackages));
-check('plainConfig() 把 residentTools 拆回原值',
-  Array.isArray(plain?.residentTools) && plain.residentTools.length === 1
-    && plain.residentTools[0] === 'edit',
-  JSON.stringify(plain?.residentTools));
+check('校验后的 hiddenTools 是盒子（证明 .volatile() 真的生效了）',
+  typeof value?.hiddenTools?.get === 'function',
+  `实际类型：${typeof value?.hiddenTools}`);
+check('plainConfig() 把 hiddenTools 拆回原值',
+  Array.isArray(plain?.hiddenTools) && plain.hiddenTools.length === 1
+    && plain.hiddenTools[0] === 'dsh-codekg',
+  JSON.stringify(plain?.hiddenTools));
 
 // ── ④ 宿主 write() 的闸：isVolatilePath 对两个代表字段的判定 ───────────────
 const pathOk = (key) => isVolatilePath(Config, [key]);
 console.log('── ④ isVolatilePath（宿主 write() 的闸）──');
-console.log(`residentPackages → ${pathOk('residentPackages')}`);
-console.log(`residentTools   → ${pathOk('residentTools')}`);
+console.log(`hiddenTools → ${pathOk('hiddenTools')}`);
+console.log(`hiddenTools   → ${pathOk('hiddenTools')}`);
 console.log(`dataDir         → ${pathOk('dataDir')}（刻意不带 volatile ⇒ 宿主表单写它会被拒）`);
 console.log('');
 
-check('isVolatilePath(residentPackages) 为 true（宿主表单能写它）', pathOk('residentPackages') === true);
-check('isVolatilePath(residentTools) 为 true（宿主表单能写它）', pathOk('residentTools') === true);
+check('isVolatilePath(hiddenTools) 为 true（宿主表单能写它）', pathOk('hiddenTools') === true);
+check('isVolatilePath(hiddenTools) 为 true（宿主表单能写它）', pathOk('hiddenTools') === true);
 check('isVolatilePath(dataDir) 为 false（dataDir 不进表单，刻意藏起来）',
   pathOk('dataDir') === false);
 

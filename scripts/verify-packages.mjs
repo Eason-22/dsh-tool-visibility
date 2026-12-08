@@ -47,6 +47,20 @@ const RT = Object.freeze({
   hostToolNames: [],
 });
 
+/* ---------- 判定用的「工具全表」 ----------
+ * ★★ 收起名单口径（2026-12-07，task-29）：判定的唯一真相是 **hiddenTools**
+ *   （收起名单；不在里面 = 常驻，在里面 = 收起）。
+ *   ★ **没有「换算」这个概念了**：老配置（residentPackages / residentTools）
+ *     连同那套读时换算已整段删除 ⇒ 自检里一律**直接给一份 hiddenTools 名单**，
+ *     不再「先算常驻、再取补集」。
+ *   ⇒ 下面第 8/9/15/19 条一律带上 toolNames（工具全表只是给判定层做参考，
+ *     不参与「在不在收起名单里」这一条规则）。
+ */
+const TOOL_UNIVERSE = Object.freeze([
+  'ops_bash', 'goal_contract', 'codekg_workflow', 'tool_visibility_invoke',
+  'edit', 'write', 'vault_run',
+]);
+
 /* ---------- 断言小工具：失败时必须点名是哪一条没过 + 期望值 + 实际值 ---------- */
 
 const failures = [];
@@ -87,32 +101,36 @@ function finish(title) {
 
 /* ---------- ①~⑨ 常驻判定 ---------- */
 
-eq('1. isResident("ops_bash") 为 true（dsh-ops 包常驻）', isResident('ops_bash', { runtime: RT }), true);
-eq('2. isResident("goal_contract") 为 true（dsh-goal-contract 包常驻）', isResident('goal_contract', { runtime: RT }), true);
-eq('3. isResident("subagent") 为 true（dsh-native-team-shell 包常驻）', isResident('subagent', { runtime: RT }), true);
-eq('4. isResident("send_message") 为 true（dsh-native-team-shell 包常驻）', isResident('send_message', { runtime: RT }), true);
-eq('5. isResident("codekg_workflow") 为 true（dsh-codekg 包常驻）', isResident('codekg_workflow', { runtime: RT }), true);
-eq('6. isResident("tool_visibility_invoke") 为 true（本插件自身常驻）', isResident('tool_visibility_invoke', { runtime: RT }), true);
-eq('7. isResident("ask_user_question") 为 true（独立工具白名单）', isResident('ask_user_question'), true);
+// ★ 收起名单口径：**不在 hiddenTools 里 = 常驻**；在里面 = 收起；锁名单永远常驻。
+eq('1. isResident("ops_bash") 为 true（不在收起名单里 = 常驻）', isResident('ops_bash', { runtime: RT }), true);
+eq('2. isResident("goal_contract") 为 true（不在收起名单里 = 常驻）', isResident('goal_contract', { runtime: RT }), true);
+eq('3. isResident("subagent") 为 true（不在收起名单里 = 常驻）', isResident('subagent', { runtime: RT }), true);
+eq('4. isResident("send_message") 为 true（不在收起名单里 = 常驻）', isResident('send_message', { runtime: RT }), true);
+eq('5. isResident("codekg_workflow") 为 true（不在收起名单里 = 常驻）', isResident('codekg_workflow', { runtime: RT }), true);
+eq('6. isResident("tool_visibility_invoke") 为 true（锁名单：永远常驻）', isResident('tool_visibility_invoke', { runtime: RT }), true);
+eq('7. isResident("ask_user_question") 为 true（锁名单：永远常驻）', isResident('ask_user_question'), true);
+eq('7b. 锁名单压得住收起名单：把 ask_user_question 写进 hiddenTools 也还是常驻',
+  isResident('ask_user_question', { hiddenTools: ['ask_user_question'] }), true);
 
-/* ---------- ⑧⑨ 独立工具（不属于任何常驻包）在**两档口径**下的常驻判定 ----------
- * ★ 口径分两档（2026-12-04 task-109，用户拍板的新口径「默认把所有插件打开」）：
- *   ① **用户没存过勾选配置** ⇒ 默认口径 ⇒ **全部常驻**（一个都不收）。
+/* ---------- ⑧⑨ 收起名单的**两档口径**下的常驻判定 ----------
+ * ★ 口径分两档（2026-12-07 task-29，收起名单模型）：
+ *   ① **用户没存过收起名单**（配置里没有 hiddenTools / hiddenTools 为空）
+ *      ⇒ 收起名单为空 ⇒ **全部常驻**（一个都不收）。
  *      ⇒ edit / write / vault_run 在这一档**都常驻**（true）。
- *   ② **用户存过勾选配置** ⇒ 严格按名单字面来 ⇒ 这三个不属于任何被勾的包
- *      ⇒ 在这一档**都不常驻**（false）。
+ *   ② **用户存了收起名单** ⇒ 严格按名单字面来 ⇒ 名单里点名的那些**被收起**（false），
+ *      名单外的照常常驻（true）。
  *
  * ★ 为什么两档都要断言（别只断言一档）：
  *   只断言 ① ⇒ 锁住了新默认，但**再也拦不住**「用户存了配置却被默认值覆盖」这种回归；
  *   只断言 ② ⇒ 锁住了「存过的配置不被覆盖」，但**拦不住**新默认哪天被改回「默认一个都不开」。
  *   两档都断言 ⇒ 两条回归路都堵死。
- *   ⚠️ ②这一档必须**显式存一份选择**（照第 15 条的形状：residentPackages 给 ['dsh-ops']），
- *     不能靠「不传配置」——不传配置落在 ① 那一档（默认全开），测不到 ②。
+ *   ⚠️ ②这一档必须**显式存一份收起名单**，不能靠「不传配置」——
+ *     不传配置落在 ① 那一档（收起名单为空 = 全常驻），测不到 ②。
  */
-const SAVED_CFG = { residentPackages: ['dsh-ops'], residentTools: [], runtime: RT };
+const SAVED_CFG = { hiddenTools: ['edit', 'write', 'vault_run'], runtime: RT, toolNames: TOOL_UNIVERSE };
 
 check(
-  '8. edit 与 write：没存过配置时默认常驻（true），存过配置时不常驻（false）',
+  '8. edit 与 write：没存过收起名单时默认常驻（true），存了收起名单时被收起（false）',
   isResident('edit') === true && isResident('write') === true
     && isResident('edit', SAVED_CFG) === false && isResident('write', SAVED_CFG) === false,
   '默认 edit=true, write=true；存过 edit=false, write=false',
@@ -121,7 +139,7 @@ check(
 );
 
 check(
-  '9. vault_run：没存过配置时默认常驻（true），存过配置时不常驻（false）',
+  '9. vault_run：没存过收起名单时默认常驻（true），存了收起名单时被收起（false）',
   isResident('vault_run') === true && isResident('vault_run', SAVED_CFG) === false,
   '默认 vault_run=true；存过 vault_run=false',
   `默认 vault_run=${isResident('vault_run')}；存过 vault_run=${isResident('vault_run', SAVED_CFG)}`,
@@ -130,12 +148,12 @@ check(
 /* ---------- ⑩ 工具名 → 包名归类 ---------- */
 
 check(
-  '10. packageOf 把四个工具归到正确的插件包（真包名，不是占位名）',
+  '10. packageOf 把四个工具归到正确的插件包（真包名，不是占位名）；subagent / send_message 不再被写死的表归到 dsh-native-team-shell',
   packageOf('ops_bash', undefined, RT) === 'dsh-ops'
     && packageOf('goal_contract', undefined, RT) === 'dsh-goal-contract'
-    && packageOf('subagent', undefined, RT) === 'dsh-native-team-shell'
-    && packageOf('send_message', undefined, RT) === 'dsh-native-team-shell',
-  'ops_bash→dsh-ops, goal_contract→dsh-goal-contract, subagent→dsh-native-team-shell, send_message→dsh-native-team-shell',
+    && packageOf('subagent', undefined, RT) !== 'dsh-native-team-shell'
+    && packageOf('send_message', undefined, RT) !== 'dsh-native-team-shell',
+  'ops_bash→dsh-ops, goal_contract→dsh-goal-contract, subagent≠dsh-native-team-shell, send_message≠dsh-native-team-shell',
   `ops_bash→${packageOf('ops_bash', undefined, RT)}, goal_contract→${packageOf('goal_contract', undefined, RT)}, `
     + `subagent→${packageOf('subagent', undefined, RT)}, send_message→${packageOf('send_message', undefined, RT)}`,
 );
@@ -154,18 +172,19 @@ check(
 );
 
 check(
-  '17. 别名表已删：配置里写旧名不再算常驻（旧名不是本机真装的包）',
-  isResident('goal_contract', { residentPackages: ['dsh-tool-goal'], runtime: RT }) === false
+  '17. 别名表已删 + 判定只看工具名：包名/别名一律不参与判定（不写包名 = 常驻；写进收起名单 = 被收起，packageOverrides 也救不回来）',
+  isResident('goal_contract', { runtime: RT }) === true
     && isResident('goal_contract', {
-      residentPackages: ['dsh-goal-contract'],
+      hiddenTools: ['goal_contract'],
       packageOverrides: { goal_contract: 'dsh-tool-goal' },
       runtime: RT,
     }) === false,
-  '两种写法都是 false（旧名不再被翻译）',
-  `旧名配置=${isResident('goal_contract', { residentPackages: ['dsh-tool-goal'], runtime: RT })}, `
-    + `反向=${isResident('goal_contract', {
-      residentPackages: ['dsh-goal-contract'],
-      packageOverrides: { goal_accept: 'dsh-tool-goal' },
+  '不写包名=true（常驻），写进收起名单=false（被收起）',
+  `不写包名=${isResident('goal_contract', { runtime: RT })}, `
+    + `写进收起名单=${isResident('goal_contract', {
+      hiddenTools: ['goal_contract'],
+      packageOverrides: { goal_contract: 'dsh-tool-goal' },
+      runtime: RT,
     })}`,
 );
 
@@ -186,30 +205,25 @@ check(
   `${STILL_PLACEHOLDER.length} 个仍返回占位名${STILL_PLACEHOLDER.length ? '：' + STILL_PLACEHOLDER.join(', ') : ''}`,
 );
 
-/* ---------- ⑲「没给的那一类 = 一个都不留」 ---------- */
+/* ---------- ⑲「存过的配置不被任何默认值改写」 ---------- */
 
-/* ---------- ⑲ 存过配置时，没给的那一类**不回落成默认值** ----------
+/* ---------- ⑲ 收起名单是**唯一真相**（不回落成默认全开、也不偷偷多藏） ----------
  * ★ 它守的是用户那句「**你就不要改我的目前配好的值了**」。
  *
  * ★ 为什么第 8/9 条替不了它（两条互补，谁也替不了谁）：
- *   - 第 8/9 条守的是**没有归属包**的工具（edit / write / vault_run）——
- *     它们的 packageOf() 返回 null ⇒ 永远走 `if (!pkg)` 那条分支 ⇒ 只读 tools.mode。
- *   - 第 19 条守的是**有归属包**的工具（ops_bash）——
- *     它走 packages.mode 那一分支；「存过配置被默认值覆盖」这条回归**只发生在这条分支上**。
+ *   - 第 8/9 条守的是「**没存过**收起名单 ⇒ 全部常驻」这条默认口径。
+ *   - 第 19 条守的是「**存过**收起名单 ⇒ 名单说了算」：
+ *     名单里点名的确实被收起、名单外的一个都不多藏
+ *     （没有隐藏的默认值清单把别的工具也顺带藏了）。
  *   ⇒ 两条都留着，才把「默认口径」和「存过的配置不被覆盖」两头都锁死。
- *
- * ★ 为什么 residentTools 要给一个**非空**内容（['ask_user_question']）：
- *   「存过没有」是**全局**信号（两个名单任一非空 = 存过）。
- *   若两个名单都空 ⇒ 落在「没存过」那一档（默认全开）⇒ 测不到这一档。
- *   两类给**不同内容**才能测出「包里那一类没给 ⇒ 那一个都不留」。
  */
-const TOOLS_ONLY_CFG = { residentPackages: [], residentTools: ['ask_user_question'], runtime: RT };
+const TOOLS_ONLY_CFG = { hiddenTools: ['ops_bash'], runtime: RT, toolNames: TOOL_UNIVERSE };
 
 check(
-  '19. 存过配置时，没给的那一类 = 一个都不留（不回落成默认全开）',
-  isResident('ops_bash', TOOLS_ONLY_CFG) === false,
-  'ops_bash=false（包那一类没给 ⇒ dsh-ops 里的工具也不常驻）',
-  `ops_bash=${isResident('ops_bash', TOOLS_ONLY_CFG)}`,
+  '19. 收起名单说了算：名单里的 ops_bash 被收起、名单外的 edit 照常驻（不多藏也不少藏）',
+  isResident('ops_bash', TOOLS_ONLY_CFG) === false && isResident('edit', TOOLS_ONLY_CFG) === true,
+  'ops_bash=false（被收起）, edit=true（不在名单里 ⇒ 常驻）',
+  `ops_bash=${isResident('ops_bash', TOOLS_ONLY_CFG)}, edit=${isResident('edit', TOOLS_ONLY_CFG)}`,
 );
 
 /* ---------- ⑪⑫ 包的中文名 ---------- */
@@ -253,10 +267,15 @@ check(
 
 /* ---------- ⑮ 配置覆盖 ---------- */
 
-const overrideCfg = { residentPackages: ['dsh-ops'], residentTools: [] , runtime: RT };
+// ★ 「只留 dsh-ops」在收起名单模型里 = **除 dsh-ops 之外的那几个都进收起名单**。
+const overrideCfg = {
+  hiddenTools: ['goal_contract', 'codekg_workflow', 'tool_visibility_invoke', 'edit', 'write', 'vault_run'],
+  runtime: RT,
+  toolNames: TOOL_UNIVERSE,
+};
 
 check(
-  '15. 配置覆盖生效：只留 dsh-ops 时 edit 不常驻、ops_bash 仍常驻',
+  '15. 配置覆盖生效：只留 dsh-ops 时 edit 被收起、ops_bash 仍常驻',
   isResident('edit', overrideCfg) === false && isResident('ops_bash', overrideCfg) === true,
   'edit=false, ops_bash=true',
   `edit=${isResident('edit', overrideCfg)}, ops_bash=${isResident('ops_bash', overrideCfg)}`,

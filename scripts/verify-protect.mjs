@@ -23,8 +23,10 @@
  * ★ 为什么用假数据（硬要求）：
  *   `scopeCtx.tools.view(agent).restrictableNames` 由本脚本自造（见 FAKE_TOOLS），
  *   真机工具表会变 ⇒ 读真机数据的自检必然不稳定。
- *   归属（工具属于哪个包）在自检进程里只可能来自 lib/packages.js 的**静态** HOST_BUILTIN_TOOLS：
- *   进程内的归属缓存（ownerCache）与运行时槽位在这个进程里都是空的 —— 本脚本会断言这一点。
+ *   归属（工具属于哪个包）在自检进程里只来自本脚本自己装的**固定夹具**（见 FIXED_OWNERSHIP）：
+ *   进程内的归属缓存（ownerCache）是空的 —— 本脚本会断言这一点（P1）。
+ *   ★ 2026-12-07：lib/packages.js 里那张写死的「宿主内置工具」表**已整条删除**
+ *     ⇒ 归属只认夹具 / 运行时证据，本脚本不再 import 那张表。
  *
  * 失败意味着什么：
  *   保护工具被收进 deny 名单 ⇒ 宿主会把它们对模型隐藏 ⇒ 会话当场失去行动能力
@@ -39,7 +41,7 @@ import path from 'node:path';
 
 import { computeDenyList } from '../lib/index.js';
 import { normalizeConfig, normalizeLearned, isProtectedToolName } from '../lib/policy.js';
-import { ownerCacheCount, setRuntimeOwnership, NONE_SELECTED, HOST_BUILTIN_TOOLS, isLockedToolName } from '../lib/packages.js';
+import { ownerCacheCount, setRuntimeOwnership, NONE_SELECTED, isLockedToolName } from '../lib/packages.js';
 
 /* ── 断言小工具：失败时必须点名是哪一条没过 ─────────────────────────── */
 
@@ -80,15 +82,17 @@ process.on('exit', () => {
 
 /**
  * 假工具表：每一类都写清「它凭什么受保护 / 凭什么该被收」。
- * 这些名字的判定来源全是**静态**规则（宿主原生名单、族前缀、宿主点名的始终常驻表、
- * 静态包归属），与真机状态无关。
+ * 这些名字的判定来源全是**静态**规则（宿主原生名单、族前缀、按包展开的归属），
+ * 与真机状态无关。
  */
 const FAKE_TOOLS = [
   // ① 宿主原生保护工具（PROTECT_HOST_TOOLS）
   'edit', 'write', 'todo_write', 'ask_user_question', 'skill',
   // ② 宿主原生工具族前缀（PROTECT_HOST_PREFIXES：ops_）
   'ops_bash', 'ops_grep',
-  // ③ 宿主点名「始终常驻」的内置工具（HOST_BUILTIN_TOOLS.alwaysResident）
+  // ③ 官方协作工具那 9 个（宿主注册、本机没装对应插件实现）
+  //    ★ 2026-12-05（task-36）起它们**不再**受保护、也不锁死
+  //      ⇒ 保护集合里不该有它们（见 P5b 与 NOT_PROTECTED_ANYMORE）。
   'subagent', 'subagent_fork', 'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
   'send_message', 'wait_agent', 'list_agents',
   // ④ 按包展开的保护集（归属来自 lib/packages.js 的静态表：dsh-goal-contract）
@@ -127,10 +131,12 @@ const KEY_PROTECTED = [
 /**
  * ★ 官方协作工具那 9 个 —— **不再**受保护（2026-12-05 task-36）。
  *
- *   它们改前靠 lib/packages.js 的 HOST_BUILTIN_TOOLS[...].alwaysResident 受保护；
- *   那个字段同时把设置页里的它们**锁死**（取消不了）⇒ task-36 把它删了
+ *   它们改前靠 lib/packages.js 那张写死的「宿主内置工具」表上的 alwaysResident 标记受保护；
+ *   那个标记同时把设置页里的它们**锁死**（取消不了）⇒ task-36 把它删了
  *   （用户原话：只有本插件自己的 tool_visibility_* 才锁死，其它工具一律用户可取消）。
  *   ⇒ 现在它们是「**默认勾选、用户可取消**」⇒ 保护集合里**不该**有它们。
+ *   ★ 2026-12-07：那张写死的表**已整条删除**（连 alwaysResident 标记一起没了）⇒
+ *     本单据不再引用它，改成「结构性常驻只由锁名单推导」（见 P9 处的 STRUCTURAL_RESIDENT）。
  *   ★ 锁死范围本身的钉子在 scripts/verify-lock-scope.mjs。
  */
 const NOT_PROTECTED_ANYMORE = [
@@ -146,28 +152,32 @@ const MUST_NOT_PROTECTED = [
 
 /* ── 假数据：配置 / 统计 / 作用域 ctx / 代理 ─────────────────────────── */
 
+/**
+ * ★★★ 收起名单口径（2026-12-07 task-29）：**唯一真相** = hiddenTools。
+ *   里面点名的工具**被收起**；名单外的工具**一律常驻**。
+ *   ★ 原先「勾选常驻包」那一档（保护工具所在的包全勾上）现在表达成
+ *     「**它们不在收起名单里**」—— 判定只看工具名，包不参与判定。
+ */
+const RESIDENT_BY_SELECTION = [
+  'edit', 'write',                        // @deepseek-ai/dsh-tool-fs
+  'todo_write',                           // @deepseek-ai/dsh-tool-todo
+  'ask_user_question',                    // @deepseek-ai/dsh-tool-ask-user
+  'skill',                                // dsh-host
+  'ops_bash', 'ops_grep',                 // dsh-ops
+  'create_goal', 'get_goal', 'update_goal', // dsh-goal-contract
+  'subagent', 'subagent_fork', 'team_task_create', 'team_task_get',
+  'team_task_list', 'team_task_update', 'send_message', 'wait_agent', 'list_agents',
+];
+
 const BASE_CONFIG = {
   enabled: true,
   narrow: true,
-  autoPolicy: true,
-  minCalls: 20,
-  minSessionRatio: 0.02,
-  resident: [],
-  dynamic: [],
-  // 常驻包（**用户显式勾选的包**）：保护工具所在的包全勾上 ——
-  //   2026-12-04 task-105 之后「可见」只由勾选决定（保护名单不再是一道独立的关），
-  //   ⇒ 保护工具也要**被勾选**才常驻。夹具必须显式存一份勾选，
-  //   否则这条自检测的是「没存过配置 ⇒ 默认全开」那条分支。
-  residentPackages: [
-    '@deepseek-ai/dsh-tool-fs',       // edit / write
-    '@deepseek-ai/dsh-tool-todo',      // todo_write
-    '@deepseek-ai/dsh-tool-ask-user',  // ask_user_question
-    'dsh-host',                       // skill
-    'dsh-ops',                        // ops_bash / ops_grep
-    'dsh-goal-contract',              // create_goal / get_goal / update_goal
-    'dsh-native-team-shell',          // subagent / team_task_* / send_message / wait_agent / list_agents
-  ],
-  residentTools: [],
+  // ★ 收起名单（**唯一真相**）：**该被收的那几个**在这里点名。
+  //   保护工具 / 元工具 / 锁住的那几个**不在里面** ⇒ 它们常驻（P3 / P7 守的就是这个）。
+  //   控制组那两个低频工具在里面 ⇒ deny 名单**不是空的**（P4 守的就是这个）。
+  hiddenTools: FAKE_TOOLS.filter(
+    (name) => !RESIDENT_BY_SELECTION.includes(name) && !isLockedToolName(name),
+  ),
   packageOverrides: {},
   mainAgentReadOnly: true,
   mainAgentHidden: ['edit', 'write'],
@@ -286,7 +296,7 @@ check(
 //   ★ 口径（2026-12-04 task-105，用户拍板）：可见性**只由勾选决定** ——
 //     保护名单**不再是第二道关卡**了，它的内容由「勾没勾」决定（勾了 ⇒ 常驻；不勾 ⇒ 收起）。
 //     ⇒ 这条断言成立的原因是「BASE_CONFIG 里的**勾选**把它们的包全勾上了」
-//     （见 BASE_CONFIG.residentPackages 的注释），**不是**「它们在保护名单里」。
+//     （见 BASE_CONFIG.hiddenTools 的注释），**不是**「它们在保护名单里」。
 //     守「不勾的就不保护」那半的是 P9。
 const leaked = NEVER_HIDDEN.filter((name) => deny.includes(name));
 check(
@@ -361,13 +371,19 @@ check(
 //     所以只留第二道关卡就好了，**不勾的就不保护**」⇒ 保护名单里的工具，
 //     勾了才常驻；**没勾的照样被收**。
 //   ★ 做法：把勾选换成「一个都不勾」（NONE_SELECTED 哨兵 = 明确表达「全不选」），
-//     于是除了**结构性常驻**的那些（宿主点名 alwaysResident 的内置工具 + 本插件元工具），
+//     于是除了**结构性常驻**的那些（锁住的那几个：本插件元工具 + 锁名单），
 //     保护名单里的工具**必须**出现在 deny 名单里。
 //   ★ 旧口径（保护名单是一道独立的关）下，它们一个都不会被收 ⇒ 这条断言当场变红。
 //   ⚠ 「必须被收」的那一批必须**非空** —— 否则这条断言会空转（成永远绿的死条款）。
+// ★★★ 结构性常驻**由锁名单推导**，不再由任何写死的表推导 ★★★
+//   2026-12-07：lib/packages.js 里那张写死的「宿主内置工具」表**整条删除**了
+//   （连它当年带的 alwaysResident 标记一起没了）⇒ 「收不掉」现在只有一处出处：
+//   锁名单（lib/packages.js 的 isLockedToolName = 锁死名单 + 本插件元工具前缀）。
+//   ⇒ 这份名单与 lib/index.js 的 isNeverHidden **同源**（同一个 isLockedToolName）。
+//   ⇒ 「写死表复活」这个回归由下面 P10 的两条钉子继续盯着（一条看源码、一条看运行时）。
 const STRUCTURAL_RESIDENT = new Set([
   ...OWN_META_TOOLS,
-  ...Object.keys(HOST_BUILTIN_TOOLS).filter((name) => HOST_BUILTIN_TOOLS[name].alwaysResident),
+  ...FAKE_TOOLS.filter((name) => isLockedToolName(name)),
 ]);
 // ★★★ 2026-12-06（task-56，用户拍板回退）：「收不掉」的**只有锁名单** ★★★
 //   2026-12-05（task-52）曾有一份「5 个受保护工具永不收起」的机制（已删）：
@@ -379,8 +395,9 @@ const LOCKED = new Set(FAKE_TOOLS.filter((name) => isLockedToolName(name)));
 const uncheckedProtected = PROTECTED_BY_POLICY
   .filter((name) => !STRUCTURAL_RESIDENT.has(name))
   .filter((name) => !LOCKED.has(name));
+// ★ 「一个都不勾」在新口径下 = **把能收的都收起来**（收起名单 = 除锁住之外的全集）。
 const noneChecked = makeRuntime({
-  config: { residentPackages: [NONE_SELECTED], residentTools: [NONE_SELECTED] },
+  config: { hiddenTools: FAKE_TOOLS.filter((name) => !isLockedToolName(name)) },
 });
 const noneComputed = computeDenyList(noneChecked.runtime, scopeCtx, FAKE_SUBAGENT);
 const noneDeny = Array.isArray(noneComputed.deny) ? noneComputed.deny : [];
@@ -409,6 +426,36 @@ check(
   notDeniedWhenUnchecked.length
     ? `没被收：${notDeniedWhenUnchecked.join('、')}（保护名单还在当第二道关卡）`
     : (uncheckedProtected.length === 0 ? '待判定的工具一个都没有（这条断言会空转）' : ''),
+);
+
+// P10 · ★★★ 「写死的宿主内置工具表」不许复活（2026-12-07 task-1 把它整条删了） ★★★
+//   ★ 这两条**取代**的是「结构性常驻名单由那张写死的表推导」，并且**加强**：
+//     · ① 源码钉子：那张表（或换了个名字的同类表）再加回 lib/packages.js ⇒ 立刻红；
+//     · ② 运行时钉子：任何地方（不只 lib/packages.js）让某个工具「无论勾没勾都收不掉」⇒ 立刻红。
+//   ★ 一个都不许放宽：两条都只加不减，原来的断言一条没动。
+// ① 源码钉子：lib/packages.js 的**代码**里不许再有「HOST_…TOOLS」形状的写死表，
+//    也不许再有 alwaysResident 这个标记（注释里的历史说明不算 —— 先把注释剥掉）。
+const PACKAGES_SRC = fs.readFileSync(new URL('../lib/packages.js', import.meta.url), 'utf8');
+const PACKAGES_CODE = PACKAGES_SRC
+  .replace(/\/\*[\s\S]*?\*\//g, ' ')
+  .replace(/(^|[^:"'`])\/\/[^\n]*/gm, '$1');
+const RESURRECTED_NAMES = [...new Set(
+  [...PACKAGES_CODE.matchAll(/\bHOST_[A-Z0-9_]*TOOLS\b/g)].map((m) => m[0]),
+)];
+if (PACKAGES_CODE.includes('alwaysResident')) RESURRECTED_NAMES.push('alwaysResident');
+check(
+  'lib/packages.js 里没有写死的「宿主内置工具」表（写死表复活 ⇒ 这里红）',
+  RESURRECTED_NAMES.length === 0,
+  `又出现了：${RESURRECTED_NAMES.join('、') || '无'}`,
+);
+// ② 运行时钉子：「一个都不勾」时，deny 名单之外**活下来**的只能是被锁住的那几个。
+//    ⇒ 「结构性常驻」只有锁名单这一个出处；谁让别的工具收不掉（写死表复活）这里就红。
+const SURVIVED_WHEN_UNCHECKED = FAKE_TOOLS.filter((name) => !noneDeny.includes(name));
+const UNEXPECTED_SURVIVORS = SURVIVED_WHEN_UNCHECKED.filter((name) => !LOCKED.has(name));
+check(
+  `「一个都不勾」时活下来的只有锁住的那几个（结构性常驻没有别的出处：${[...LOCKED].join('、')}）`,
+  UNEXPECTED_SURVIVORS.length === 0,
+  `不该活却活着的：${UNEXPECTED_SURVIVORS.join('、') || '无'} ｜ 活着的全部：${SURVIVED_WHEN_UNCHECKED.join('、')}`,
 );
 
 // ── 读数（给人看） ────────────────────────────────────────────────────

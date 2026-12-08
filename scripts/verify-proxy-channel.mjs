@@ -609,13 +609,15 @@ function makeAgent(label) {
  * 造一个场景：一份配置 + 一份「可见性真相」。
  *   truth —— 收窄层算出来的那份可见集/deny 名单（**独立于闸门**的读数）。
  */
-function buildScenario(label, residentPackages) {
+function buildScenario(label, hiddenTools) {
   const config = {
     enabled: true,
     narrow: true,
     packageResident: true,
     mainAgentReadOnly: false,
-    residentPackages: [...residentPackages],
+    // ★ 收起名单口径（2026-12-07 task-29）：唯一真相 = hiddenTools。
+    //   里面点名的工具**被收起**；名单外的**看得见**。
+    hiddenTools: [...hiddenTools],
     dataDir: path.join(tmpHome, `data-${label}`),
   };
   const agent = makeAgent(label);
@@ -654,8 +656,11 @@ function buildScenario(label, residentPackages) {
 
 printSection('\n② 可见集是**现算**的：同一个工具名、两份配置、相反的可见性');
 
-const scenarioVisible = buildScenario('visible', ['zzz_']);   // zzz_alpha 看得见
-const scenarioHidden = buildScenario('hidden', ['ops_']);     // zzz_alpha 被收起
+// ★ 两份配置里，**同一个工具名**的可见性相反：
+//   'visible' 场景：zzz_alpha 不在收起名单里 ⇒ 看得见；ops_beta / plain_tool 被收起。
+//   'hidden'  场景：zzz_alpha 在收起名单里 ⇒ 被收起；ops_beta 看得见。
+const scenarioVisible = buildScenario('visible', ['ops_beta', 'plain_tool']);
+const scenarioHidden = buildScenario('hidden', ['zzz_alpha', 'plain_tool']);
 
 for (const s of [scenarioVisible, scenarioHidden]) {
   check(
@@ -1009,8 +1014,7 @@ const ownConfig = {
   narrow: true,
   packageResident: true,
   mainAgentReadOnly: false,
-  residentPackages: [],
-  residentTools: [],
+  hiddenTools: [],
   dataDir: path.join(tmpHome, 'data-own-layer'),
 };
 const ownRuntime = { config: ownConfig, diagnose: {}, log: { warn() {}, info() {}, log() {} } };

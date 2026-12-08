@@ -11,11 +11,11 @@
  *      **不是**产物里烘进去那份（lib/client.js 的 __DT_OWNERSHIP__）。
  *
  * 为什么要有这条（那天出的是真事故）：
- *   2026-12-05：页面显示错 → 用户点保存 → 错误名单被写进配置（residentTools 1 条变 66 条）。
+ *   2026-12-05：页面显示错 → 用户点保存 → 错误名单被写进配置（hiddenTools 1 条变 66 条）。
  *   task-33 已在**页面侧**加了保存闸；但**宿主侧**那条路（直接 POST /dsh-tool-visibility/settings）
  *   没人管 —— 绕过页面照样能把任意名单写进配置。这条自检钉的就是宿主侧那道闸。
  *
- * ★ 口径一句话：提交的每个 residentTools 名字都必须出现在宿主**此刻**的工具表里；
+ * ★ 口径一句话：提交的每个 hiddenTools 名字都必须出现在宿主**此刻**的工具表里；
  *   对不上 ⇒ 整份拒绝（不删那个名字、也不静默跳过）；表读不到 ⇒ 整份拒绝。
  *
  * 安全约束：只读脚本 —— 不写任何文件、不装包、不碰宿主。
@@ -87,7 +87,7 @@ function makeHost({ toolNames = null, schemasThrows = false } = {}) {
   const entry = {
     options: {
       id: 'dsh-tool-visibility',
-      config: { residentPackages: ['old-pkg'], residentTools: [], narrow: true },
+      config: { hiddenTools: ['old-pkg'], hiddenTools: [], narrow: true },
     },
   };
   const editor = {
@@ -125,7 +125,7 @@ function makeHost({ toolNames = null, schemasThrows = false } = {}) {
 function mount(host, extra = {}) {
   registerSettingsRoute({
     ctx: host.ctx,
-    current: { residentPackages: [], residentTools: [] },
+    current: { hiddenTools: [], hiddenTools: [] },
     packageName: 'dsh-tool-visibility',
     ...extra,
   });
@@ -153,7 +153,7 @@ console.log('① 提交不存在的工具名：拒绝写入，一个字都不许
 
 const ghostHost = makeHost({ toolNames: ['ops_bash', 'dsh_codekg_query'] });
 const ghostHandler = mount(ghostHost);
-const ghostRes = await post(ghostHandler, { residentTools: ['ops_bash', 'ghost_tool_xyz'] });
+const ghostRes = await post(ghostHandler, { hiddenTools: ['ops_bash', 'ghost_tool_xyz'] });
 const ghostBody = ghostRes.json();
 
 check('①.1 拒绝写入（4xx）', ghostRes.statusCode >= 400 && ghostRes.statusCode < 500,
@@ -167,10 +167,10 @@ check('①.5 响应里把那批对不上的名字摆出来',
   JSON.stringify(ghostBody.unknown));
 check('①.6 ★ 一个字都没写出去（configEditor.edit 一次都没被调）',
   ghostHost.editCalls.length === 0, `${ghostHost.editCalls.length} 次`);
-check('①.7 ★ 配置一个字没变（residentTools 还是原来那份）',
-  Array.isArray(ghostHost.entry.options.config.residentTools)
-  && ghostHost.entry.options.config.residentTools.length === 0,
-  JSON.stringify(ghostHost.entry.options.config.residentTools));
+check('①.7 ★ 配置一个字没变（hiddenTools 还是原来那份）',
+  Array.isArray(ghostHost.entry.options.config.hiddenTools)
+  && ghostHost.entry.options.config.hiddenTools.length === 0,
+  JSON.stringify(ghostHost.entry.options.config.hiddenTools));
 
 /* ═══════════════ ② 提交的工具名确实存在 ⇒ 正常写入 ═══════════════════════════ */
 
@@ -179,7 +179,7 @@ console.log('② 提交的工具名确实存在：放行，照旧走 configEdito
 
 const okHost = makeHost({ toolNames: ['ops_bash', 'dsh_codekg_query'] });
 const okHandler = mount(okHost);
-const okRes = await post(okHandler, { residentTools: ['ops_bash'] });
+const okRes = await post(okHandler, { hiddenTools: ['ops_bash'] });
 const okBody = okRes.json();
 
 check('②.1 返回 200', okRes.statusCode === 200, `${okRes.statusCode} ${okRes.body}`);
@@ -187,13 +187,13 @@ check('②.2 ok=true', okBody.ok === true, okRes.body);
 check('②.3 configEditor.edit 被调用了恰好 1 次',
   okHost.editCalls.length === 1, String(okHost.editCalls.length));
 check('②.4 写进去的就是提交的那份名单',
-  Array.isArray(okHost.editCalls[0]?.next?.residentTools)
-  && okHost.editCalls[0].next.residentTools[0] === 'ops_bash',
-  JSON.stringify(okHost.editCalls[0]?.next?.residentTools));
-check('②.5 ★ 配置真的变了（residentTools 里有了 ops_bash）',
-  Array.isArray(okHost.entry.options.config.residentTools)
-  && okHost.entry.options.config.residentTools.includes('ops_bash'),
-  JSON.stringify(okHost.entry.options.config.residentTools));
+  Array.isArray(okHost.editCalls[0]?.next?.hiddenTools)
+  && okHost.editCalls[0].next.hiddenTools[0] === 'ops_bash',
+  JSON.stringify(okHost.editCalls[0]?.next?.hiddenTools));
+check('②.5 ★ 配置真的变了（hiddenTools 里有了 ops_bash）',
+  Array.isArray(okHost.entry.options.config.hiddenTools)
+  && okHost.entry.options.config.hiddenTools.includes('ops_bash'),
+  JSON.stringify(okHost.entry.options.config.hiddenTools));
 check('②.6 先读旧的再合并（narrow 没被这次改动碰到）',
   okHost.entry.options.config.narrow === true,
   JSON.stringify(okHost.entry.options.config));
@@ -206,7 +206,7 @@ console.log('③ 读不到实时工具表：拒绝写入（核对不了就不许
 const brokenHost = makeHost({ toolNames: ['ops_bash'], schemasThrows: true });
 setRuntimeOwnership(null); // 归属表那一路也读不到 ⇒ 真的「读不到」
 const brokenHandler = mount(brokenHost);
-const brokenRes = await post(brokenHandler, { residentTools: ['ops_bash'] });
+const brokenRes = await post(brokenHandler, { hiddenTools: ['ops_bash'] });
 const brokenBody = brokenRes.json();
 
 check('③.1 拒绝写入（非 2xx）',
@@ -219,9 +219,9 @@ check('③.3 说明是中文且说清「读不到」',
 check('③.4 ★ 一个字都没写出去', brokenHost.editCalls.length === 0,
   `${brokenHost.editCalls.length} 次`);
 check('③.5 ★ 配置一个字没变',
-  Array.isArray(brokenHost.entry.options.config.residentTools)
-  && brokenHost.entry.options.config.residentTools.length === 0,
-  JSON.stringify(brokenHost.entry.options.config.residentTools));
+  Array.isArray(brokenHost.entry.options.config.hiddenTools)
+  && brokenHost.entry.options.config.hiddenTools.length === 0,
+  JSON.stringify(brokenHost.entry.options.config.hiddenTools));
 
 /* ═══════════════ ④ 校验用的表是**实时来源**，不是产物里烘的那份 ═══════════════ */
 
@@ -230,7 +230,7 @@ console.log('④ 实时来源：宿主自己的工具表服务 + 运行时归属
 
 const liveHost = makeHost({ toolNames: ['ops_bash'] });
 const liveHandler = mount(liveHost);
-const liveOk = await post(liveHandler, { residentTools: ['ops_bash'] });
+const liveOk = await post(liveHandler, { hiddenTools: ['ops_bash'] });
 check('④.1 宿主工具表（ctx.tools.schemas）里的名字 ⇒ 放行',
   liveOk.statusCode === 200, `${liveOk.statusCode} ${liveOk.body}`);
 
@@ -244,10 +244,10 @@ setRuntimeOwnership({
   verdicts: { 'fa-pkg': 'owner' },
 });
 const slotHandler = mount(slotHost);
-const slotOk = await post(slotHandler, { residentTools: ['slot_tool'] });
+const slotOk = await post(slotHandler, { hiddenTools: ['slot_tool'] });
 check('④.2 运行时归属表（hostToolNames）里的名字 ⇒ 放行',
   slotOk.statusCode === 200, `${slotOk.statusCode} ${slotOk.body}`);
-const slotGhost = await post(slotHandler, { residentTools: ['not_in_slot_tool'] });
+const slotGhost = await post(slotHandler, { hiddenTools: ['not_in_slot_tool'] });
 check('④.3 不在实时表里的名字 ⇒ 照样拒绝（表读到了就不许放行）',
   slotGhost.statusCode === 400 && slotGhost.json().error === 'unknown-tool',
   `${slotGhost.statusCode} ${slotGhost.body}`);
@@ -274,7 +274,7 @@ const bareHost = makeHost({ toolNames: null });
 setRuntimeOwnership(null);
 const warnings = [];
 const bareHandler = mount(bareHost, { warn: (msg) => warnings.push(String(msg)) });
-const bareRes = await post(bareHandler, { residentTools: ['whatever_tool'] });
+const bareRes = await post(bareHandler, { hiddenTools: ['whatever_tool'] });
 check('⑤.1 没有工具表服务时不拦（降级环境，不是真宿主）',
   bareRes.statusCode === 200, `${bareRes.statusCode} ${bareRes.body}`);
 check('⑤.2 但留了一条警告（不静默）',

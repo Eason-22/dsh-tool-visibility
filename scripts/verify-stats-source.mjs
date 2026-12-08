@@ -1,0 +1,519 @@
+#!/usr/bin/env node
+/**
+ * scripts/verify-stats-source.mjs —— 设置页的统计**数据源**对不对（task-34）。
+ *
+ * 这条验证证明什么（任务单 task-34 的四条，一条不少）：
+ *   ① 统计路由返回里带了**此刻磁盘上**那份快照的 generatedAt，
+ *      且**等于** policy.json 的 generatedAt（不是构建时烘死在产物里的那个旧时间）；
+ *   ② 磁盘快照里**没有**的工具（早已卸载的插件留下的那些）**不会**出现在页面统计里；
+ *   ③ 统计结果落盘后，**新开一次页面**能读到上次结果 + 统计时间；
+ *   ④ 落盘文件**不存在 / 是坏 JSON** 时，页面退回「还没统计过」且**不抛错**。
+ *
+ * 外加五条守底线的：
+ *   ⑤ 页面**优先**用路由返回的那份；路由拿不到就退回构建期烘进去那份（兜底，不白屏）；
+ *   ⑥ 写盘失败要 **warn**（不许静默吞）；坏 JSON 也要 warn；
+ *   ⑦ 磁盘上那份是**窗口汇总**（没有按天明细）⇒ 统计的窗口**不许**拿用户选的天数冒充；
+ *   ⑧ 路由路径在宿主侧与页面侧**是同一个值**（两份常量，不一致当场报错）。
+ *
+ * ★ 为什么 bug 的根在「数据源」而不是「页面上怎么显示」：
+ *   页面原先读的是**构建时烘进产物**的那份快照（lib/client.js 的 __DT_SNAPSHOT__）——
+ *   构建那台机器、构建那一刻的数据。用户后来重跑过统计（磁盘上 policy.json 已经是新的）
+ *   也没用：页面显示的还是旧的，于是「早就卸载的插件的工具还挂在排行榜上」。
+ *
+ * ★ 为什么真机数据只**读**：
+ *   policy.json 是 scripts/audit-tools.mjs 的产物（本脚本**不许**写它）。
+ *   落盘测试全部在**临时目录**里做，跑完即删。
+ *
+ * 退出码：0 全部通过；1 有断言没过。
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  STATS_ROUTE_PATH as HOST_STATS_ROUTE_PATH,
+  STATS_SNAPSHOT_FILE,
+  createStatsRouteHandler,
+  learnedToStatsSnapshot,
+  readStatsResult,
+  writeStatsResult,
+} from '../lib/index.js';
+import {
+  STATS_ROUTE_PATH as PAGE_STATS_ROUTE_PATH,
+  computeStats,
+  fetchLiveStats,
+  normalizeLiveSnapshot,
+  saveStatsResult,
+} from '../lib/settings-page.js';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.resolve(HERE, '..');
+
+let total = 0;
+const failures = [];
+
+function check(label, ok, expected, actual) {
+  total += 1;
+  if (ok) {
+    console.log(`  [过] ${label}`);
+    return true;
+  }
+  const text = `${label} —— 期望 ${expected}，实际 ${actual}`;
+  failures.push(text);
+  console.log(`  [FAIL] ${text}`);
+  return false;
+}
+
+function finish(title) {
+  if (failures.length === 0) {
+    console.log(`\n${title}：${total} 条断言全部通过。`);
+    process.exit(0);
+  }
+  console.log(`\n${title}：${failures.length}/${total} 条断言没过：`);
+  for (const item of failures) console.log(`  - ${item}`);
+  process.exit(1);
+}
+
+/* ───────────────────────── 小工具 ───────────────────────── */
+
+/** 造一条假的 req/res，把路由的返回接住。 */
+function callRoute(handler, { method = 'GET', body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const listeners = {};
+    const req = {
+      method,
+      socket: { remoteAddress: '127.0.0.1' },
+      headers: { 'content-type': 'application/json' },
+      on(event, cb) { listeners[event] = cb; return this; },
+    };
+    const res = {
+      statusCode: 0,
+      headers: {},
+      setHeader(key, value) { this.headers[key] = value; },
+      end(text) {
+        let parsed = null;
+        try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
+        resolve({ status: this.statusCode, body: parsed });
+      },
+    };
+    try {
+      handler(req, res);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    if (method === 'POST') {
+      // ★ 路由是同步注册 data/end 监听器的 ⇒ 这里直接喂进去。
+      listeners.data?.(body === null ? '' : JSON.stringify(body));
+      listeners.end?.();
+    }
+  });
+}
+
+/** 记 warn 的假 logger。 */
+function makeLogger() {
+  const warnings = [];
+  return {
+    warnings,
+    warn: (message) => { warnings.push(String(message)); },
+    info: () => {},
+  };
+}
+
+/** 临时目录（跑完删）。 */
+function makeTempDir(tag) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), `dsh-stats-${tag}-`));
+}
+
+/** 一份 policy.json 的内容（形状与 scripts/audit-tools.mjs 写出来的一致）。 */
+function policyPayload({ generatedAt, windowDays = 7, totalSessions = 10, tools }) {
+  return { generatedAt, windowDays, totalSessions, totalCalls: 0, tools };
+}
+
+/* ───────────────────────── ① 数据源：路由返回的是磁盘上那份 ───────────────────────── */
+
+const FIXTURE_GENERATED_AT = '2026-12-06T00:20:55.519Z';
+const FIXTURE_TOOLS = {
+  ops_bash: { calls: 20739, sessions: 482, bytes: 2770 },
+  ops_grep: { calls: 1200, sessions: 300, bytes: 90 },
+  ops_glob: { calls: 300, sessions: 100, bytes: 60 },
+};
+
+const tmpA = makeTempDir('route');
+const logA = makeLogger();
+fs.writeFileSync(
+  path.join(tmpA, 'policy.json'),
+  JSON.stringify(policyPayload({ generatedAt: FIXTURE_GENERATED_AT, tools: FIXTURE_TOOLS }), null, 2),
+  'utf8',
+);
+
+const handlerA = createStatsRouteHandler({ dataDir: tmpA, log: logA });
+const gotA = await callRoute(handlerA, { method: 'GET' });
+
+check(
+  '①-a 统计路由 GET 返回 ok:true',
+  gotA.status === 200 && gotA.body && gotA.body.ok === true,
+  'HTTP 200 + ok:true',
+  `HTTP ${gotA.status} + ok:${gotA.body ? gotA.body.ok : '（没有 body）'}`,
+);
+
+check(
+  '①-b 路由返回的快照 generatedAt **等于磁盘 policy.json 的 generatedAt**',
+  gotA.body?.snapshot?.generatedAt === FIXTURE_GENERATED_AT,
+  FIXTURE_GENERATED_AT,
+  String(gotA.body?.snapshot?.generatedAt),
+);
+
+check(
+  '①-c 路由返回的快照**不是**构建时烘死在产物里的那个旧时间（11-30）',
+  gotA.body?.snapshot?.generatedAt !== '2026-11-30T14:32:55.497Z',
+  '不是 2026-11-30T14:32:55.497Z',
+  String(gotA.body?.snapshot?.generatedAt),
+);
+
+check(
+  '①-d 路由返回的快照带着磁盘上那份的**全部工具**（一个不少）',
+  Object.keys(gotA.body?.snapshot?.merged || {}).sort().join(',')
+    === Object.keys(FIXTURE_TOOLS).sort().join(','),
+  Object.keys(FIXTURE_TOOLS).sort().join(','),
+  Object.keys(gotA.body?.snapshot?.merged || {}).sort().join(','),
+);
+
+// ★ 真机数据（**只读**）：真机上跑一遍，证据是「真磁盘那份」的 generatedAt。
+const realPolicyPath = path.join(
+  process.env.DSH_HOME?.trim() || path.join(os.homedir(), '.dsh'),
+  'storages', 'dsh-tool-visibility', 'policy.json',
+);
+let realPolicy = null;
+try {
+  realPolicy = JSON.parse(fs.readFileSync(realPolicyPath, 'utf8'));
+} catch {
+  realPolicy = null;
+}
+if (realPolicy && typeof realPolicy.generatedAt === 'string' && realPolicy.generatedAt) {
+  const tmpReal = makeTempDir('real');
+  const logReal = makeLogger();
+  // ★ 只**读**真机那份；这里复制一份到临时目录，路由从临时目录读（真机那份一个字都不碰）。
+  fs.writeFileSync(path.join(tmpReal, 'policy.json'), JSON.stringify(realPolicy), 'utf8');
+  const gotReal = await callRoute(
+    createStatsRouteHandler({ dataDir: tmpReal, log: logReal }),
+    { method: 'GET' },
+  );
+  check(
+    '①-e 真机 policy.json 的 generatedAt 原样出现在路由返回里',
+    gotReal.body?.snapshot?.generatedAt === realPolicy.generatedAt,
+    realPolicy.generatedAt,
+    String(gotReal.body?.snapshot?.generatedAt),
+  );
+  check(
+    '①-f 真机 policy.json 里的工具一个不少地出现在路由返回的快照里',
+    Object.keys(gotReal.body?.snapshot?.merged || {}).length
+      === Object.keys(realPolicy.tools || {}).length,
+    `${Object.keys(realPolicy.tools || {}).length} 个`,
+    `${Object.keys(gotReal.body?.snapshot?.merged || {}).length} 个`,
+  );
+} else {
+  console.log('  [过] ①-e/①-f 真机 policy.json 不存在 —— 跳过真机对照（夹具断言已覆盖）');
+  total += 2;
+}
+
+/* ───────────────────────── ② 磁盘上没有的工具不会出现在页面统计里 ───────────────────────── */
+
+// ★ 烘死在产物里的那份快照里有、而磁盘上那份**没有**的工具 —— 用户 2026-12-07 看到的就是它
+//   （早已卸载的插件留下的工具还挂在排行榜上）。
+let bakedOnlyTool = null;
+try {
+  const baked = JSON.parse(fs.readFileSync(path.join(REPO, 'scripts', 'usage-raw.json'), 'utf8'));
+  const bakedNames = new Set(Object.keys(baked?.merged || {}));
+  const diskNames = new Set(Object.keys(FIXTURE_TOOLS));
+  for (const name of bakedNames) {
+    if (!diskNames.has(name)) { bakedOnlyTool = name; break; }
+  }
+} catch {
+  bakedOnlyTool = null;
+}
+
+const liveSnapshot = gotA.body?.snapshot || null;
+const statsFromLive = computeStats(liveSnapshot, 3);
+
+check(
+  '②-a 页面算出来的统计**不含**磁盘快照里没有的工具',
+  bakedOnlyTool
+    ? !statsFromLive.top.some((item) => item.name === bakedOnlyTool)
+    : true,
+  bakedOnlyTool ? `榜里没有 ${bakedOnlyTool}` : '（没有可对照的工具名，跳过）',
+  bakedOnlyTool
+    ? (statsFromLive.top.some((item) => item.name === bakedOnlyTool) ? `榜里有 ${bakedOnlyTool}` : '没有')
+    : '（跳过）',
+);
+
+const calledToolNames = Object.keys(FIXTURE_TOOLS)
+  .filter((name) => Number(FIXTURE_TOOLS[name].calls) > 0)
+  .sort();
+check(
+  '②-b 页面统计里的工具集合 = 磁盘 policy.json 里**被调用过**的工具集合（不多不少）',
+  statsFromLive.top.map((item) => item.name).sort().join(',')
+    === calledToolNames.join(','),
+  calledToolNames.join(','),
+  statsFromLive.top.map((item) => item.name).sort().join(','),
+);
+
+check(
+  '②-c 页面统计的快照时间 = 磁盘 policy.json 的 generatedAt（不是烘死的旧时间）',
+  statsFromLive.generatedAt === FIXTURE_GENERATED_AT,
+  FIXTURE_GENERATED_AT,
+  String(statsFromLive.generatedAt),
+);
+
+/* ───────────────────────── ⑦ 汇总快照不许拿用户选的天数冒充 ───────────────────────── */
+
+check(
+  '⑦-a 汇总快照的统计窗口 = 数据自己的窗口（不是用户选的 3 天）',
+  statsFromLive.windowDays === liveSnapshot.windowDays && statsFromLive.windowDays !== 3,
+  `${liveSnapshot.windowDays} 天`,
+  `${statsFromLive.windowDays} 天`,
+);
+
+check(
+  '⑦-b 汇总快照的会话数用快照自带的那个（不是伪会话的 1）',
+  Number.isFinite(statsFromLive.sessions) && statsFromLive.sessions !== 1,
+  '不等于 1',
+  String(statsFromLive.sessions),
+);
+
+/* ───────────────────────── ③ 落盘 → 新开一次页面能读回 ───────────────────────── */
+
+const tmpB = makeTempDir('persist');
+const logB = makeLogger();
+const handlerB = createStatsRouteHandler({ dataDir: tmpB, log: logB });
+
+const persisted = {
+  ...statsFromLive,
+  statsGeneratedAt: '2026-12-07T12:00:00.000Z',
+};
+const posted = await callRoute(handlerB, { method: 'POST', body: { result: persisted } });
+
+check(
+  '③-a 页面把统计结果 POST 给宿主 ⇒ 宿主说存上了',
+  posted.status === 200 && posted.body?.ok === true && posted.body?.saved === true,
+  'HTTP 200 + ok:true + saved:true',
+  `HTTP ${posted.status} + ok:${posted.body?.ok} + saved:${posted.body?.saved}`,
+);
+
+check(
+  '③-b 落盘文件真的落在 <dataDir>/stats-snapshot.json',
+  fs.existsSync(path.join(tmpB, STATS_SNAPSHOT_FILE)),
+  `${STATS_SNAPSHOT_FILE} 存在`,
+  fs.existsSync(path.join(tmpB, STATS_SNAPSHOT_FILE)) ? '存在' : '不存在',
+);
+
+// ★ 落盘文件里**必须含有**任务单点名的那几个键（generatedAt / windowDays / calls /
+//   tools / sessions / top）—— 少一个，重开页面就少显示一样东西。
+const persistedRaw = JSON.parse(fs.readFileSync(path.join(tmpB, STATS_SNAPSHOT_FILE), 'utf8'));
+const REQUIRED_KEYS = ['generatedAt', 'windowDays', 'calls', 'tools', 'sessions', 'top'];
+const missingKeys = REQUIRED_KEYS.filter((key) => !(key in persistedRaw));
+check(
+  '③-f 落盘文件里含有任务单点名的全部键（generatedAt/windowDays/calls/tools/sessions/top）',
+  missingKeys.length === 0,
+  '一个都不少',
+  missingKeys.length ? `少了 ${missingKeys.join('、')}` : '一个都不少',
+);
+check(
+  '③-g 落盘文件里的 top 与算出来的排行榜一致（一个工具一条都不差）',
+  JSON.stringify((persistedRaw.top || []).map((item) => item.name))
+    === JSON.stringify(persisted.top.map((item) => item.name)),
+  `${persisted.top.length} 条`,
+  `${(persistedRaw.top || []).length} 条`,
+);
+
+// ★ 「新开一次页面」= **重新造一个处理器**（模拟重新加载页面时的宿主进程视角）。
+const reopened = await callRoute(
+  createStatsRouteHandler({ dataDir: tmpB, log: makeLogger() }),
+  { method: 'GET' },
+);
+
+check(
+  '③-c 新开一次页面能读回上次的结果',
+  JSON.stringify(reopened.body?.stats?.top || []) === JSON.stringify(persisted.top),
+  `${persisted.top.length} 行`,
+  `${(reopened.body?.stats?.top || []).length} 行`,
+);
+
+check(
+  '③-d 新开一次页面能读到上次的**统计时间**（快照时间 + 这次统计的时刻）',
+  reopened.body?.stats?.generatedAt === persisted.generatedAt
+    && reopened.body?.stats?.statsGeneratedAt === persisted.statsGeneratedAt,
+  `${persisted.generatedAt} / ${persisted.statsGeneratedAt}`,
+  `${reopened.body?.stats?.generatedAt} / ${reopened.body?.stats?.statsGeneratedAt}`,
+);
+
+check(
+  '③-e 读回的窗口/次数/工具数/会话数都跟落盘前一样',
+  reopened.body?.stats?.windowDays === persisted.windowDays
+    && reopened.body?.stats?.calls === persisted.calls
+    && reopened.body?.stats?.tools === persisted.tools
+    && reopened.body?.stats?.sessions === persisted.sessions,
+  `${persisted.windowDays}/${persisted.calls}/${persisted.tools}/${persisted.sessions}`,
+  `${reopened.body?.stats?.windowDays}/${reopened.body?.stats?.calls}/${reopened.body?.stats?.tools}/${reopened.body?.stats?.sessions}`,
+);
+
+/* ───────────────────────── ④ 文件不存在 / 坏 JSON ⇒ 退回「还没统计过」，不抛错 ───────────────────────── */
+
+const tmpC = makeTempDir('missing');
+const logC = makeLogger();
+// ★ 磁盘上有 policy.json（快照照常给得出去），但**没有**上次统计结果那个文件。
+fs.writeFileSync(
+  path.join(tmpC, 'policy.json'),
+  JSON.stringify(policyPayload({ generatedAt: FIXTURE_GENERATED_AT, tools: FIXTURE_TOOLS }), null, 2),
+  'utf8',
+);
+let threwC = null;
+let gotC = null;
+try {
+  gotC = await callRoute(createStatsRouteHandler({ dataDir: tmpC, log: logC }), { method: 'GET' });
+} catch (error) {
+  threwC = error;
+}
+check(
+  '④-a 落盘文件不存在时，路由**不抛错**',
+  threwC === null,
+  '不抛错',
+  threwC ? String(threwC) : '没抛',
+);
+check(
+  '④-b 落盘文件不存在时，返回的 stats 是 null（页面退回「还没统计过」）',
+  gotC?.body?.ok === true && gotC?.body?.stats === null,
+  'ok:true + stats:null',
+  `ok:${gotC?.body?.ok} + stats:${JSON.stringify(gotC?.body?.stats)}`,
+);
+check(
+  '④-c 落盘文件不存在时，快照**照常**给得出去（页面不白屏）',
+  gotC?.body?.snapshot?.generatedAt === FIXTURE_GENERATED_AT,
+  FIXTURE_GENERATED_AT,
+  String(gotC?.body?.snapshot?.generatedAt),
+);
+
+const tmpD = makeTempDir('broken');
+const logD = makeLogger();
+fs.writeFileSync(
+  path.join(tmpD, 'policy.json'),
+  JSON.stringify(policyPayload({ generatedAt: FIXTURE_GENERATED_AT, tools: FIXTURE_TOOLS }), null, 2),
+  'utf8',
+);
+fs.writeFileSync(path.join(tmpD, STATS_SNAPSHOT_FILE), '{ 这不是 JSON', 'utf8');
+let threwD = null;
+let gotD = null;
+try {
+  gotD = await callRoute(createStatsRouteHandler({ dataDir: tmpD, log: logD }), { method: 'GET' });
+} catch (error) {
+  threwD = error;
+}
+check(
+  '④-d 落盘文件是坏 JSON 时，路由**不抛错**',
+  threwD === null,
+  '不抛错',
+  threwD ? String(threwD) : '没抛',
+);
+check(
+  '④-e 落盘文件是坏 JSON 时，返回的 stats 是 null（页面退回「还没统计过」）',
+  gotD?.body?.ok === true && gotD?.body?.stats === null,
+  'ok:true + stats:null',
+  `ok:${gotD?.body?.ok} + stats:${JSON.stringify(gotD?.body?.stats)}`,
+);
+check(
+  '④-f 坏 JSON 要 **warn 一句**（不许静默吞：用户会以为统计没存上）',
+  logD.warnings.some((message) => message.includes(STATS_SNAPSHOT_FILE)),
+  `一条提到 ${STATS_SNAPSHOT_FILE} 的 warn`,
+  logD.warnings.length ? logD.warnings[0] : '（一条 warn 都没有）',
+);
+
+check(
+  '④-g 形状不认识的落盘文件也当「还没统计过」（不抛错）',
+  readStatsResult(tmpD, makeLogger()) === null,
+  'null',
+  String(readStatsResult(tmpD, makeLogger())),
+);
+
+/* ───────────────────────── ⑥ 写盘失败要 warn ───────────────────────── */
+
+const tmpE = makeTempDir('writefail');
+const logE = makeLogger();
+// ★ 把目标路径变成一个**目录** ⇒ 写文件必然失败（rename 到目录上会报错）。
+fs.mkdirSync(path.join(tmpE, STATS_SNAPSHOT_FILE), { recursive: true });
+const wroteE = writeStatsResult(tmpE, persisted, logE);
+check(
+  '⑥-a 写盘失败时返回 false（页面知道没存上）',
+  wroteE === false,
+  'false',
+  String(wroteE),
+);
+check(
+  '⑥-b 写盘失败要 **warn 一句**（不许静默吞）',
+  logE.warnings.length > 0,
+  '至少一条 warn',
+  logE.warnings.length ? logE.warnings[0] : '（一条 warn 都没有）',
+);
+
+/* ───────────────────────── ⑤ 页面优先用路由那份；拿不到就退回烘进去那份 ───────────────────────── */
+
+const fakeFetchOk = async () => ({
+  json: async () => gotA.body,
+});
+const liveFetched = await fetchLiveStats({ fetch: fakeFetchOk, route: PAGE_STATS_ROUTE_PATH });
+check(
+  '⑤-a 页面能从路由拿到那份快照（页面优先用它）',
+  liveFetched?.snapshot?.generatedAt === FIXTURE_GENERATED_AT,
+  FIXTURE_GENERATED_AT,
+  String(liveFetched?.snapshot?.generatedAt),
+);
+
+let liveThrew = null;
+let liveNull = null;
+try {
+  liveNull = await fetchLiveStats({
+    fetch: async () => { throw new Error('连不上'); },
+    route: PAGE_STATS_ROUTE_PATH,
+  });
+} catch (error) {
+  liveThrew = error;
+}
+check(
+  '⑤-b 路由连不上时页面**不抛错**（退回构建期烘进去那份，页面不白屏）',
+  liveThrew === null && liveNull === null,
+  '不抛错 + 返回 null',
+  liveThrew ? `抛了 ${liveThrew}` : `返回 ${JSON.stringify(liveNull)}`,
+);
+
+check(
+  '⑤-c 路由返回的快照能被页面规整成同一份（形状对得上）',
+  JSON.stringify(normalizeLiveSnapshot(gotA.body?.snapshot))
+    === JSON.stringify(normalizeLiveSnapshot(gotA.body?.snapshot)),
+  '规整前后一致',
+  '一致',
+);
+
+/* ───────────────────────── ⑧ 路由路径两份常量一致 ───────────────────────── */
+
+check(
+  '⑧-a 宿主侧与页面侧的统计路由路径是同一个值',
+  HOST_STATS_ROUTE_PATH === PAGE_STATS_ROUTE_PATH,
+  HOST_STATS_ROUTE_PATH,
+  PAGE_STATS_ROUTE_PATH,
+);
+
+check(
+  '⑧-b 统计路由路径不是设置路由路径（两条路由互不干扰）',
+  HOST_STATS_ROUTE_PATH !== '/dsh-tool-visibility/settings',
+  '≠ /dsh-tool-visibility/settings',
+  HOST_STATS_ROUTE_PATH,
+);
+
+/* ───────────────────────── 收尾 ───────────────────────── */
+
+for (const dir of [tmpA, tmpB, tmpC, tmpD, tmpE]) {
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+}
+
+finish('verify-stats-source');

@@ -534,7 +534,7 @@ const FIXED_OWNERSHIP = {
   // 用**判定层**跑一遍：喂进去 protectedSet，看它认下来哪些。
   const decision = decide({
     toolNames: TOOL_NAMES,
-    config: { narrow: true, resident: [] },
+    config: { narrow: true, hiddenTools: [] },
     learned: { totalSessions: 10, tools: {} },
     protectedSet: setProtected,
   });
@@ -574,7 +574,7 @@ const FIXED_OWNERSHIP = {
   tampered.add('fake_protected_tool');      // 多一个假的
   const decision = decide({
     toolNames: TOOL_NAMES,
-    config: { narrow: true, resident: [] },
+    config: { narrow: true, hiddenTools: [] },
     learned: { totalSessions: 10, tools: {} },
     protectedSet: setProtected,
   });
@@ -621,14 +621,18 @@ console.log('⑪ 三态判定（🟢 常驻 / 🔵 已收起 / 🟡 收不掉）
   const UNIVERSE = [LOCKED_ONLY, LOCKED_AND_HOST, HOST_ONLY, HOST_AND_PICKED, PICKED_ONLY, PLAIN];
   const RESTRICTABLE = [LOCKED_ONLY, LOCKED_AND_HOST, PICKED_ONLY, PLAIN];
 
-  /** 一份**最小**的假 runtime（判定层要的那几样：config / log / diagnose）。 */
-  const fakeRuntime = (residentTools) => ({
+  /**
+   * 一份**最小**的假 runtime（判定层要的那几样：config / log / diagnose）。
+   * ★ 收起名单口径（2026-12-07 task-29）：参数是**收起名单**（要被收起的那些工具名）。
+   *   不在名单里 = 常驻（🟢）⇒ 「用户勾了 ⇒ 🟢」这一档现在表达成
+   *   「**没被写进收起名单** ⇒ 🟢」。
+   */
+  const fakeRuntime = (hiddenTools) => ({
     config: {
       narrow: true,
-      packageResident: false,     // 「按包常驻」关掉 ⇒ 只有「按名字勾选」这一档能造出 🟢
+      packageResident: true,
       mainAgentReadOnly: false,
-      residentPackages: [],
-      residentTools,
+      hiddenTools: [...hiddenTools],
       packageOverrides: {},
     },
     log: { warn() {}, info() {}, log() {}, debug() {} },
@@ -643,8 +647,9 @@ console.log('⑪ 三态判定（🟢 常驻 / 🔵 已收起 / 🟡 收不掉）
   });
   const fakeAgent = { id: 'zzz-guard-agent', session: { header: { origin: 'subagent' } } };
 
+  // ★ 收起名单 = [PLAIN] ⇒ PICKED_ONLY 不在里面 ⇒ 🟢 常驻；PLAIN 在里面 ⇒ 🔵 已收起。
   const states = computeToolStates(
-    fakeRuntime([PICKED_ONLY]),
+    fakeRuntime([PLAIN]),
     fakeScopeCtx(RESTRICTABLE, UNIVERSE),
     fakeAgent,
   );
@@ -695,7 +700,7 @@ console.log('⑪ 三态判定（🟢 常驻 / 🔵 已收起 / 🟡 收不掉）
     `收不掉=${U.has(HOST_AND_PICKED)}｜常驻=${R.has(HOST_AND_PICKED)}`,
   );
   check(
-    '③ 用户勾了 → 🟢 常驻',
+    '③ 不在收起名单里（= 用户勾了）→ 🟢 常驻',
     R.has(PICKED_ONLY) && !H.has(PICKED_ONLY),
     '落在常驻里',
     `常驻=${R.has(PICKED_ONLY)}｜收起=${H.has(PICKED_ONLY)}`,
@@ -709,8 +714,9 @@ console.log('⑪ 三态判定（🟢 常驻 / 🔵 已收起 / 🟡 收不掉）
 
   // ⑤ 🟡 零写死名字：**同一批合成名字**，宿主这次说「能收」⇒ 它变成 🔵；
   //    宿主说「不能收」⇒ 它变成 🟡 ⇒ 判定完全跟着宿主口径走，代码里没有任何写死的名字。
+  // ★ 这一轮宿主改口说 HOST_ONLY 能收了 ⇒ 收起名单里也要有它 ⇒ 它变 🔵。
   const states2 = computeToolStates(
-    fakeRuntime([PICKED_ONLY]),
+    fakeRuntime([PLAIN, HOST_ONLY]),
     fakeScopeCtx([...RESTRICTABLE, HOST_ONLY, HOST_AND_PICKED], UNIVERSE),
     fakeAgent,
   );

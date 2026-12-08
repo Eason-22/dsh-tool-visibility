@@ -347,10 +347,12 @@ if (plugin && typeof plugin.apply === 'function') {
   try {
     // ★★ 夹具**同时**做两件事（缺一不可）：
     //   ① 装固定归属夹具（否则工具算不出归属 ⇒ 被当独立工具 ⇒ 保护工具被误伤）；
-    //   ② **显式存一份勾选**（residentPackages）—— 没有它就是「没存过配置」那一档，
+    //   ② **显式存一份勾选**（hiddenTools = 收起名单）—— 没有它就是「没存过配置」那一档，
     //      新默认是「全部常驻 ⇒ 一个都不收」⇒ deny 恒为空，5.4/5.5 测不到收窄路。
     //      装了之后证明的是「用户存了选择 ⇒ 收窄真的生效」，不是撞上新默认。
-    plugin.apply(narrowCtx.ctx, { dynamic: [...FAKE_TOOL_NAMES], residentPackages: ['dsh-ops'] });
+    // ★ 新口径：配置里**只有**收起名单这一个键（不在里面 = 常驻）。
+    //   这里显式存一份「这批工具都收起」⇒ 证明的是「用户存了选择 ⇒ 收窄真的生效」。
+    plugin.apply(narrowCtx.ctx, { dynamic: [...FAKE_TOOL_NAMES], hiddenTools: [...FAKE_TOOL_NAMES] });
     // ★ 归属夹具必须在 apply **之后**装（apply 内部会算一遍并写进全局槽位）。
     const { setRuntimeOwnership } = await import('../lib/packages.js');
     setRuntimeOwnership(FIXED_OWNERSHIP);

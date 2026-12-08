@@ -71,6 +71,18 @@ function rowCallTotal(rows) {
   return all.reduce((sum, row) => sum + (Number(row.calls) || 0), 0);
 }
 
+/**
+ * 列表（分组）里的工具数之和 —— **统计条的口径**（常驻 + 隐藏 === 列表里的工具总数）。
+ * ★ 为什么不能拿「各行工具数之和」当总数（2026-12-07 按包分组）：
+ *   各行里有一行是**本插件自己那个锁定包**（一个工具都没有），
+ *   老口径把「一行没有工具」按 1 个算 ⇒ 那个 1 是**行**、不是列表里的一项
+ *   ⇒ 统计条按分组算（列表同源）时它不该被算进去。
+ */
+function groupToolTotal(rows) {
+  const groups = rows?.groups || [];
+  return groups.reduce((sum, group) => sum + (group?.names?.length || 0), 0);
+}
+
 /** 视图模型里某个 class 的节点（页面上的数字就住在这些节点里）。 */
 function findByClass(node, className) {
   if (!node || typeof node !== 'object') return null;
@@ -220,21 +232,24 @@ console.log('');
 console.log('④ 页面显示的数字就是 summarize 算出来的数字');
 
 const SELECTION2 = { packages: ['fa-pkg-alpha'], tools: ['fa-solo-1'] };
-const sum2 = summarize(rows, SELECTION2);
+// ★ 2026-12-07 按包分组：**页面走的就是 summarize 的分组口径**（source: 'groups'）
+//   ⇒ 这里的参照物必须用**同一份口径**（拿老口径比 ⇒ 页面说「隐藏 1 个」、老口径说「隐藏 2 个」
+//   ⇒ 两条路各说各话，正是这条自检要治的病）。
+const sum2 = summarize(rows, SELECTION2, { source: 'groups' });
 
 check('④.1 已知答案：总调用数 === 14（8 + 0 + 4 + 2）', sum2.totalCalls === 14, 14, sum2.totalCalls);
 check('④.2 已知答案：常驻调用数 === 12（8 + 4）', sum2.residentCalls === 12, 12, sum2.residentCalls);
 check('④.3 已知答案：常驻工具数 === 4（包 α 的 3 + 独立工具的 1）', sum2.residentTools === 4, 4, sum2.residentTools);
-// ★ summarize 的口径：一行没有工具时按 1 个算（本插件自己那个锁定包行就是空的）
-//   ⇒ 这里也按同一个口径数，两边必须对得上。
-const rowTools2 = rowToolTotal(rows);
+// ★ 统计条与列表同源 ⇒ 「总数」= **列表（分组）里**的工具数之和（不是各行工具数之和：
+//   本插件自己那个锁定包行**一个工具都没有** ⇒ 老口径把它按 1 个算 ⇒ 那是行、不是列表里的一项）。
+const rowTools2 = groupToolTotal(rows);
 check(
-  '④.4 常驻工具数 + 隐藏工具数 === 各行工具数之和',
+  '④.4 常驻工具数 + 隐藏工具数 === 列表（分组）里的工具数之和',
   sum2.residentTools + sum2.hiddenTools === rowTools2,
   rowTools2,
   sum2.residentTools + sum2.hiddenTools,
 );
-check('④.5 已知答案：隐藏工具数 === 2', sum2.hiddenTools === 2, 2, sum2.hiddenTools);
+check('④.5 已知答案：隐藏工具数 === 1（只有归属异常那个工具没被勾上）', sum2.hiddenTools === 1, 1, sum2.hiddenTools);
 check('④.6 已知答案：已选项数 === 2', sum2.selectedCount === 2, 2, sum2.selectedCount);
 check(
   '④.7 已知答案：覆盖率 === 12/14',
@@ -259,9 +274,9 @@ check(
   barText || '(摘要条没找到)',
 );
 check(
-  '④.10 页面摘要条上的隐藏数 === 2',
-  barText.includes(`${PAGE_COPY.hiddenLabel} 2 ${PAGE_COPY.hiddenUnit}`),
-  `${PAGE_COPY.hiddenLabel} 2 ${PAGE_COPY.hiddenUnit}`,
+  '④.10 页面摘要条上的隐藏数 === 1',
+  barText.includes(`${PAGE_COPY.hiddenLabel} 1 ${PAGE_COPY.hiddenUnit}`),
+  `${PAGE_COPY.hiddenLabel} 1 ${PAGE_COPY.hiddenUnit}`,
   barText || '(摘要条没找到)',
 );
 check(

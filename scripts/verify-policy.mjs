@@ -149,8 +149,8 @@ const coldLearnedFixture = { totalSessions: 100, tools: { cold: { calls: 0, sess
     learned: learnedFixture,
   });
   check(
-    '3.1 统计上很热的 hot 也不进 resident（统计不参与判定）',
-    !hotResult.resident.includes('hot'),
+    '3.1 统计上很热的 hot 也在 resident（收起名单是唯一真相：不在里面 = 常驻，统计不参与）',
+    hotResult.resident.includes('hot'),
     `resident=${JSON.stringify(hotResult.resident)}`,
   );
   check(
@@ -171,6 +171,26 @@ const coldLearnedFixture = { totalSessions: 100, tools: { cold: { calls: 0, sess
       && JSON.stringify([...hotResult.hidden.entries()]) === JSON.stringify([...coldResult.hidden.entries()]),
     `热统计 resident=${JSON.stringify(hotResult.resident)} hidden=${JSON.stringify([...hotResult.hidden.entries()])}`
       + ` ｜ 冷统计 resident=${JSON.stringify(coldResult.resident)} hidden=${JSON.stringify([...coldResult.hidden.entries()])}`,
+  );
+
+  // ★ 反面那条同样要钉住：**在收起名单里**的工具，哪怕统计上再热，
+  //   也不许因此变常驻（统计救不了被收起的工具）。
+  // ★ 这是「统计不参与判定」在新口径下的**另一半**：3.1 守「不在名单里 = 常驻」，
+  //   3.4 守「在名单里 = 被收起」，两边合起来才是「判定只看收起名单」。
+  const hiddenHot = decide({
+    toolNames: ['hot', 'cold'],
+    config: normalizeConfig({ hiddenTools: ['hot'] }),
+    learned: learnedFixture,
+  });
+  check(
+    '3.4 在收起名单里的 hot 不会被统计救回常驻（统计再热也不进 resident）',
+    !hiddenHot.resident.includes('hot'),
+    `resident=${JSON.stringify(hiddenHot.resident)}`,
+  );
+  check(
+    '3.5 收起名单之外的 cold 照常常驻（不在里面 = 常驻，新工具默认常驻）',
+    hiddenHot.resident.includes('cold'),
+    `resident=${JSON.stringify(hiddenHot.resident)}`,
   );
 }
 
@@ -194,7 +214,7 @@ const coldLearnedFixture = { totalSessions: 100, tools: { cold: { calls: 0, sess
   );
 }
 
-/* ---------- 5. 显式常驻名单（config.resident）与保护名单的关系 ---------- */
+/* ---------- 5. 收起名单（config.hiddenTools）与保护名单的关系 ---------- */
 
 {
   // ★ 原来这组断言的是**已经被删掉的 dynamic 键**
@@ -209,19 +229,24 @@ const coldLearnedFixture = { totalSessions: 100, tools: { cold: { calls: 0, sess
     knownPackages: ['dsh-ops'],
   }).tools;
   const result = decide({
-    toolNames: ['ops_bash', 'exotic'],
-    config: normalizeConfig({ resident: ['exotic'] }),
+    toolNames: ['ops_bash', 'exotic', 'plain_tool'],
+    config: normalizeConfig({ hiddenTools: ['ops_bash', 'exotic'] }),
     learned: null,
     protectedSet: opsProtected,
   });
   check(
-    '5.1 显式常驻名单（config.resident）里的 exotic 在 resident',
-    result.resident.includes('exotic'),
+    '5.1 收起名单（config.hiddenTools）里的 exotic 不在 resident（被收起了）',
+    !result.resident.includes('exotic'),
     `resident=${JSON.stringify(result.resident)}`,
   );
   check(
-    '5.2 保护名单 ops_bash 也在 resident（保护优先，压得住任何名单）',
+    '5.2 保护名单 ops_bash 即使在收起名单里也仍在 resident（保护优先，压得住收起名单）',
     result.resident.includes('ops_bash'),
+    `resident=${JSON.stringify(result.resident)}`,
+  );
+  check(
+    '5.3 不在收起名单里的 plain_tool 在 resident（不在里面 = 常驻，新工具默认常驻）',
+    result.resident.includes('plain_tool'),
     `resident=${JSON.stringify(result.resident)}`,
   );
 }

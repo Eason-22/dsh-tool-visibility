@@ -4,12 +4,12 @@
  *
  * 这条验证证明四件事（任务单 task-53 的 ④，一条不多一条不少）：
  *
- *   ① **锁的优先级高于用户的显式名单**：
- *      造一份「显式 residentTools / residentPackages 都**不含** ask_user_question」的假配置
- *      ⇒ 宿主侧的常驻判定里**仍然有** ask_user_question（它被锁住了，用户名单压不住）。
+ *   ① **锁的优先级高于用户的收起名单**：
+ *      造一份「显式 hiddenTools **不含** ask_user_question」的假配置
+ *      ⇒ 宿主侧的常驻判定里**仍然有** ask_user_question（它被锁住了，用户的收起名单压不住）。
  *
  *   ② **回归（没把整条路径改坏）**：
- *      同一份配置下，**非锁的工具照常被收**（不再常驻）。
+ *      同一份配置下，**非锁的工具照常被收**（不在收起名单里 ⇒ 常驻；在里面 ⇒ 被收）。
  *
  *   ③ **设置页那一行是灰的**：
  *      渲染出来的 HTML 里，ask_user_question 那一行的勾选框带 disabled，
@@ -20,9 +20,10 @@
  *      —— 一个不多一个不少（用户 2026-12-05 拍板）。
  *
  * ★ 为什么「显式名单」这一档必须单独造夹具：
- *   默认配置（没存过勾选）⇒ 默认全开 ⇒ 什么都看得见 ⇒ 那条路证明不了任何事。
- *   本单修的正是「用户**显式**配了名单」这条分支（lib/packages.js 的 isResident：
- *   任何非空名单都会关掉「默认全开」的后备 ⇒ 不在名单里的工具被一起收走）。
+ *   默认配置（收起名单为空）⇒ 一个都不收起 ⇒ 什么都看得见 ⇒ 那条路证明不了任何事。
+ *   ★ 收起名单口径（2026-12-07 task-29）：判定的唯一真相是 **hiddenTools**
+ *     （不在里面 = 常驻，在里面 = 收起；锁名单永远常驻、压不住）。
+ *     ⇒ 这条自检的夹具一律**直接给一份 hiddenTools 名单**（不再有老那两份名单）。
  *
  * ★ 为什么设置页那一行要用**真的渲染**（而不是查源码里有没有那句话）：
  *   判据要证明「用户看到的是灰的框 + 那枚徽章」——只有真的渲染一次才算数。
@@ -158,16 +159,15 @@ check(
 console.log('');
 console.log('② 锁的优先级：用户显式配了名单（不含它）⇒ 它仍然常驻');
 
-// 用户**显式**配了名单：只勾了 ordinary_ 前缀，**没有**勾 ask_user_question。
+// 用户**显式**配了收起名单：收起了 ordinary + ops_bash，**没有**收起 ask_user_question。
 const EXPLICIT_CFG = {
-  residentPackages: ['ops_'],
-  residentTools: [],
+  hiddenTools: [ORDINARY, 'ops_bash'],
 };
 
 check(
-  `isResident('ask_user_question', 显式名单=${JSON.stringify(EXPLICIT_CFG.residentPackages)}) 为 true`,
+  `isResident('ask_user_question', 显式收起名单=${JSON.stringify(EXPLICIT_CFG.hiddenTools)}) 为 true`,
   isResident('ask_user_question', EXPLICIT_CFG) === true,
-  'true（锁赢过用户名单）',
+  'true（锁赢过用户的收起名单）',
   String(isResident('ask_user_question', EXPLICIT_CFG)),
 );
 
@@ -178,16 +178,16 @@ check(
   String(isResident(ORDINARY, EXPLICIT_CFG)),
 );
 
-// 「一个都不勾」那一档（哨兵）也一样压不住它。
-const NONE_CFG = { residentPackages: ['__none__'], residentTools: ['__none__'] };
+// 「把这一轮知道的都收起」那一档（最激进的那份）也一样压不住它。
+const NONE_CFG = { hiddenTools: [ORDINARY, 'ops_bash', 'zz_other_tool'] };
 check(
-  "isResident('ask_user_question', 一个都不勾) 为 true",
+  "isResident('ask_user_question', 全部收起) 为 true",
   isResident('ask_user_question', NONE_CFG) === true,
   'true',
   String(isResident('ask_user_question', NONE_CFG)),
 );
 check(
-  `同一份「一个都不勾」配置下，${ORDINARY} 照常**不常驻**`,
+  `同一份「全部收起」配置下，${ORDINARY} 照常**不常驻**`,
   isResident(ORDINARY, NONE_CFG) === false,
   'false',
   String(isResident(ORDINARY, NONE_CFG)),
@@ -196,7 +196,7 @@ check(
 // 本插件自己的两个元工具当然也仍然常驻（它们本来就锁着）。
 for (const name of SELF_TOOLS) {
   check(
-    `isResident('${name}', 显式名单) 为 true（本插件自己的元工具）`,
+    `isResident('${name}', 显式收起名单) 为 true（本插件自己的元工具）`,
     isResident(name, EXPLICIT_CFG) === true,
     'true',
     String(isResident(name, EXPLICIT_CFG)),
