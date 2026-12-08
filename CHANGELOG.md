@@ -22,6 +22,10 @@
 
 删掉了所有老格式兼容：没有老用户，所以不再保留「按前缀或包名换算」的读取分支，配置里只剩「收起哪些工具名」一份名单。
 
+设置页顶部做了压缩：覆盖率、每轮工具数、隐藏数这三个数字，以及「新出现的工具默认」开关，都从列表上方搬到了**列表下方的底部状态条**，列表因此拿到更多高度（可视区域从 420 提到 520）。覆盖率的口径说明压成一句话：「用你上次 <时间> 点「统计」的榜（近 N 天），已排除 N 个已下线工具；分子是已勾工具在这张榜上的调用数。」统计页的说明改成「每天 0 点后才可以统计前一天的数据，当天数据未统计。」这套数字只在「常驻勾选」页出现，切到「调用统计」页就没有。
+
+展开插件包、只勾其中一部分工具时，包名那一行的复选框会显示**半选**（横杠），既不是全选也不是空着——这个状态会跟着一起保存。
+
 ### English
 
 The settings page now groups tools **by plugin package** instead of by tool-name prefix. Each group is one real plugin and is titled with the plugin name (with a Chinese label where one is known) rather than a prefix such as `cua_driver_native__`. Tools whose owner cannot be determined are collected into a separate "standalone tools" group, whose header explains that the owning plugin may have just renamed its tools and that a restart will make the grouping more accurate.
@@ -35,6 +39,10 @@ A real bug is fixed: the call statistics shown in the settings page were a snaps
 The leaderboard gained a "Removed" badge and a filter: tools that are no longer in the current tool table (historical calls left behind by an uninstalled plugin, for example) are badged "Removed", and you can switch to "Current tools" to see only the ones that still exist, with a note reading "N removed tools hidden". If the snapshot only contains a window aggregate rather than per-day detail, the day selector is disabled and says why instead of passing the 7-day figure off as the 3 days you selected.
 
 All legacy compatibility has been removed: there are no existing users, so the read-time conversion from prefixes or package lists is gone and the configuration now holds a single list of hidden tool names.
+
+The top of the settings page has been compressed: the coverage, tools-per-turn and hidden counts, together with the "new tools default" switch, moved from above the list into a **status bar below the list**, giving the list more room to breathe (the visible area went from 420 to 520). The coverage explanation is now a single sentence: "From the board of your last 'Stats' run (<time>, last N days), excluding N removed tools; the numerator is the checked tools' call count on that board." The note on the stats pane now reads "A day's data becomes available only after 00:00 the next day; today is not counted yet." These figures appear only on the residency tab and are absent from the call-stats tab.
+
+When a package is expanded and only some of its tools are ticked, the checkbox next to the package name shows a **partial** state (a dash) rather than fully ticked or empty, and that state is saved along with the selection.
 
 ## 0.1.0 - 2026-12-05
 
