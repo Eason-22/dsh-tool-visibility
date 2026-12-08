@@ -1,6 +1,6 @@
 # 插件包 → 工具归属扫描报告
 
-> 生成时间：2026-12-02T23:05:27.571Z
+> 生成时间：2026-12-08T08:37:06.620Z
 > 生成方式：`node scripts/scan-package-tools.mjs`（只读脚本，不改 `lib/`，不装包、不重启宿主）
 > 扫描目录：`C:\Users\Administrator\.dsh\profiles\desktop\node_modules`
 > 宿主工具表来源：`<DSH_HOME>/sessions/**` 的 `request/header` 事件里的 `header.tools`（宿主实际发给模型的那份清单）
@@ -10,26 +10,26 @@
 
 | 指标 | 数字 |
 | --- | --- |
-| 扫了多少个包 | 319 |
-| 多少能解析入口 | 257 |
-| 多少提取到工具（包数） | 24 |
-| 一共读了源码文件 | 11009 个 |
-| **扫到 X 个工具名**（生产代码） | **142** |
-| **其中 Y 个在宿主工具表里对上** | **107** |
-| **其中 Z 个对不上** | **17** |
-| 对上的里面，「每会话最新」也还在的 | 89 |
-| 只在测试/脚本里扫到（**不算归属**） | 12 |
-| **插件启用** | **33** |
-| **插件被关掉**（disabled 或没接进树） | **286**（明确 disabled 5 + 没接进树 281） |
-| 确认归属的包（启用 + 宿主在跑） | 14 |
-| 被关掉但有工具的包（**不进映射**） | 3 个包 / 18 个工具 |
-| 新发现（有工具但当前认不出归属） | 14 |
-| 宿主工具表条数（48h 去重并集） | 271 |
-| 宿主「每会话最新一份」的并集 | 216 |
+| 扫了多少个包 | 322 |
+| 多少能解析入口 | 260 |
+| 多少提取到工具（包数） | 25 |
+| 一共读了源码文件 | 10883 个 |
+| **扫到 X 个工具名**（生产代码） | **134** |
+| **其中 Y 个在宿主工具表里对上** | **90** |
+| **其中 Z 个对不上** | **19** |
+| 对上的里面，「每会话最新」也还在的 | 81 |
+| 只在测试/脚本里扫到（**不算归属**） | 6 |
+| **插件启用** | **32** |
+| **插件被关掉**（disabled 或没接进树） | **290**（明确 disabled 5 + 没接进树 285） |
+| 确认归属的包（启用 + 宿主在跑） | 12 |
+| 被关掉但有工具的包（**不进映射**） | 5 个包 / 25 个工具 |
+| 新发现（有工具但当前认不出归属） | 12 |
+| 宿主工具表条数（48h 去重并集） | 278 |
+| 宿主「每会话最新一份」的并集 | 231 |
 | 宿主单份请求头里最多的一次 | 216（会话 --C-Users-Administrator-Documents-deepseek-harness-default-workspace--/session-3089dd44-be0b-4392-83bf-7a6f57b7697f） |
-| 宿主自报读数（tool-visibility runtime.json） | total 92 / visible 87 / hidden 5（2026-12-02T23:05:09.348Z） |
+| 宿主自报读数（tool-visibility runtime.json） | total 67 / visible 67 / hidden 0（2026-12-08T08:37:01.228Z） |
 
-> ⚠️ **包数口径**：设置页显示 247 个包；本脚本在 `node_modules` 里实际枚举到 **319** 个目录（顶层包 + `@scope/*`）。差值来自「传递依赖也在 node_modules 里」——设置页那一栏多半只算**直接安装的插件包**。两个数字都对，但**不是同一个集合**，别拿 247 对 319。
+> ⚠️ **包数口径**：设置页显示 247 个包；本脚本在 `node_modules` 里实际枚举到 **322** 个目录（顶层包 + `@scope/*`）。差值来自「传递依赖也在 node_modules 里」——设置页那一栏多半只算**直接安装的插件包**。两个数字都对，但**不是同一个集合**，别拿 247 对 322。
 
 ### 交叉验证的口径（这一节是整张单唯一的准确性保证）
 
@@ -38,11 +38,11 @@
 3. **这个插件当前是启用的** —— 按 patch 层判定（见 1.5 节）。**被关掉的包一律不进归属。**
 4. **三条都满足才算数**，只满足一两条的不算。
 
-宿主工具表怎么取到的：`request/header` 事件是宿主每次组装的请求头，里面的 `header.tools` 就是宿主**当前真正注册**的工具清单。本轮扫描读到 1038 份请求头（来自 374 个会话存档文件、262 个会话），48 小时内去重后共 271 个工具名。
+宿主工具表怎么取到的：`request/header` 事件是宿主每次组装的请求头，里面的 `header.tools` 就是宿主**当前真正注册**的工具清单。本轮扫描读到 903 份请求头（来自 287 个会话存档文件、253 个会话），48 小时内去重后共 278 个工具名。
 
 ⚠️ **为什么不用单一会话的工具表**：
 
-- `dsh-tool-visibility` 会把低频工具对主代理**收起**，主代理那一份请求头比宿主注册表小（runtime.json 自报 total 92 / visible 87 / hidden 5）。只看它会把「被收起的工具」误判成「没注册」。
+- `dsh-tool-visibility` 会把低频工具对主代理**收起**，主代理那一份请求头比宿主注册表小（runtime.json 自报 total 67 / visible 67 / hidden 0）。只看它会把「被收起的工具」误判成「没注册」。
 - 但 48 小时**并集**又会把**已经关掉的插件**历史上跑过的工具算进来 —— 所以第 3 条「插件是否启用」是必须加的闸，��不是可选项。
 
 ## 1.5 插件启用 / 关闭判定（这一节决定谁能进映射）
@@ -61,53 +61,52 @@
 | bundle dsh-cua-driver-indicator | `node_modules/dsh-cua-driver-indicator/cordis.patch.yml` | 1 |
 | bundle dshmarket | `node_modules/dshmarket/cordis.patch.yml` | 1 |
 | bundle dsh-github-guard | `node_modules/dsh-github-guard/cordis.patch.yml` | 1 |
-| bundle dsh-autorestart | `node_modules/dsh-autorestart/cordis.patch.yml` | 1 |
 | bundle dsh-plugin-feishu-im | `node_modules/dsh-plugin-feishu-im/cordis.patch.yml` | 1 |
 | bundle dsh-quality-gate | `node_modules/dsh-quality-gate/cordis.patch.yml` | 1 |
 | bundle dsh-web-fetch-fallback | `node_modules/dsh-web-fetch-fallback/cordis.patch.yml` | 2 |
 | bundle @michengai/dsh-archive-manager | `node_modules/@michengai/dsh-archive-manager/cordis.patch.yml` | 2 |
 | bundle dsh-better-sidebar | `node_modules/dsh-better-sidebar/cordis.patch.yml` | 1 |
 | bundle dsh-ops | `node_modules/dsh-ops/cordis.patch.yml` | 1 |
-| bundle @goodandready/dsh-context-lens | `node_modules/@goodandready/dsh-context-lens/cordis.patch.yml` | 1 |
-| bundle dsh-live-compact | `node_modules/dsh-live-compact/cordis.patch.yml` | 1 |
 | bundle dsh-intake-gate | `node_modules/dsh-intake-gate/cordis.patch.yml` | 1 |
 | bundle dsh-connect-minimaxcode | `node_modules/dsh-connect-minimaxcode/cordis.patch.yml` | 1 |
-| bundle dsh-before-code | `node_modules/dsh-before-code/cordis.patch.yml` | 1 |
-| bundle dsh-native-team-shell | `node_modules/dsh-native-team-shell/cordis.patch.yml` | 1 |
 | bundle dsh-mnemon | `node_modules/dsh-mnemon/cordis.patch.yml` | 11 |
 | bundle dsh-connect-workbuddy | `node_modules/dsh-connect-workbuddy/cordis.patch.yml` | 1 |
+| bundle dsh-window-state | `node_modules/dsh-window-state/cordis.patch.yml` | 1 |
+| bundle dsh-before-code | `node_modules/dsh-before-code/cordis.patch.yml` | 1 |
+| bundle dsh-autorestart | `node_modules/dsh-autorestart/cordis.patch.yml` | 1 |
 | bundle dsh-tool-visibility | `node_modules/dsh-tool-visibility/cordis.patch.yml` | 1 |
 | bundle dsh-goal-contract | `node_modules/dsh-goal-contract/cordis.patch.yml` | 1 |
-| profile | `cordis.patch.yml` | 36 |
+| bundle dsh-context | `node_modules/dsh-context/cordis.patch.yml` | 1 |
+| bundle @tt-a1i/archify-dsh | `node_modules/@tt-a1i/archify-dsh/cordis.patch.yml` | 1 |
+| bundle @nanmicoder/dsh-agent-teams | `node_modules/@nanmicoder/dsh-agent-teams/cordis.patch.yml` | 1 |
+| profile | `cordis.patch.yml` | 38 |
 
 | 判定 | 包数 |
 | --- | --- |
-| **启用**（被某层声明且没被 disabled） | 33 |
+| **启用**（被某层声明且没被 disabled） | 32 |
 | **明确 disabled**（条目写了 `disabled: true`） | 5 |
-| **没接进树**（装了，但没有任何一层声明它） | 281 |
+| **没接进树**（装了，但没有任何一层声明它） | 285 |
 
-### 1.5.1 启用的包（完整清单，33 个）
+### 1.5.1 启用的包（完整清单，32 个）
 
 | 包名 | 版本 | 判定依据 | 扫到几个工具 |
 | --- | --- | --- | --- |
 | `@deepseek-ai/dsh-computer-use` | 0.2.2-rc.5 | 条目 computer-use-registry 在 profile 启用 | 0 |
 | `@deepseek-ai/dsh-experimental-computer-use-cua-driver-native` | 0.2.2-rc.5 | 条目 computer-use-cua-driver-native 在 profile 启用 | 0 |
-| `@goodandready/dsh-context-lens` | 0.1.36 | 插件 dsh-context-lens 在 bundle @goodandready/dsh-context-lens 启用 | 2 |
 | `@michengai/dsh-archive-manager` | 1.3.0 | 插件 ui-workspace-archive-manager 在 profile 启用 | 1 |
-| `dsh-agent-teams` | 0.1.1 | 插件 agent-teams 在 profile 启用 | 16 |
-| `dsh-autorestart` | 1.1.1 | 插件 dsh-autorestart 在 profile 启用 | 8 |
+| `@nanmicoder/dsh-agent-teams` | 0.1.32 | 插件 agent-teams 在 profile 启用 | 14 |
+| `dsh-autorestart` | 1.2.1 | 插件 dsh-autorestart 在 profile 启用 | 8 |
 | `dsh-before-code` | 0.1.3 | 插件 dsh-before-code 在 profile 启用 | 5 |
-| `dsh-better-sidebar` | 0.32.1 | 插件 better-sidebar 在 bundle dsh-better-sidebar 启用 | 1 |
+| `dsh-better-sidebar` | 0.32.1 | 插件 better-sidebar 在 profile 启用 | 1 |
 | `dsh-codekg` | 1.10.3 | 插件 dsh-codekg 在 bundle dsh-codekg 启用 | 14 |
 | `dsh-connect-minimaxcode` | 0.7.2 | 插件 llm-minimaxcode 在 bundle dsh-connect-minimaxcode 启用 | 0 |
 | `dsh-connect-workbuddy` | 5.34.1 | 插件 dsh-connect-workbuddy 在 profile 启用 | 3 |
+| `dsh-context` | 0.91.0 | 插件 dsh-context 在 profile 启用 | 1 |
 | `dsh-cost-meter` | 1.9.22 | 插件 cost-meter 在 bundle dsh-cost-meter 启用 | 0 |
 | `dsh-cua-driver-indicator` | 0.8.0 | 插件 cua-driver-indicator 在 profile 启用 | 4 |
-| `dsh-tool-visibility` | 0.1.0 | 插件 dsh-tool-visibility 在 profile 启用 | 4 |
 | `dsh-github-guard` | 0.4.0 | 插件 github-guard 在 bundle dsh-github-guard 启用 | 0 |
-| `dsh-goal-contract` | 0.2.14 | 插件 dsh-goal-contract 在 bundle dsh-goal-contract 启用 | 13 |
+| `dsh-goal-contract` | 0.3.1 | 插件 dsh-goal-contract 在 bundle dsh-goal-contract 启用 | 7 |
 | `dsh-intake-gate` | 0.14.4 | 插件 intake-gate 在 bundle dsh-intake-gate 启用 | 9 |
-| `dsh-live-compact` | 1.1.14 | 插件 compaction-spine 在 bundle dsh-live-compact 启用 | 0 |
 | `dsh-mnemon` | 0.5.56 | 插件 mnemon 在 profile 启用 | 19 |
 | `dsh-mnemon-source-documents` | 0.6.7 | 插件 mnemon-source-documents 在 bundle dsh-mnemon 启用 | 0 |
 | `dsh-mnemon-source-memory-spaces` | 0.5.36 | 插件 mnemon-source-memory-spaces 在 bundle dsh-mnemon 启用 | 0 |
@@ -115,12 +114,13 @@
 | `dsh-mnemon-source-skills` | 0.5.20 | 插件 mnemon-source-skills 在 bundle dsh-mnemon 启用 | 0 |
 | `dsh-mnemon-strategy-auto-capture` | 0.5.7 | 插件 mnemon-strategy-auto-capture 在 profile 启用 | 0 |
 | `dsh-mnemon-strategy-default-three-tier` | 0.5.17 | 插件 mnemon-strategy-default-three-tier 在 bundle dsh-mnemon 启用 | 0 |
-| `dsh-native-team-shell` | 0.1.0 | 插件 native-team-shell 在 bundle dsh-native-team-shell 启用 | 5 |
 | `dsh-ops` | 0.5.5 | 插件 dsh-ops 在 bundle dsh-ops 启用 | 0 |
 | `dsh-plugin-feishu-im` | 1.16.0 | 插件 feishu-im 在 bundle dsh-plugin-feishu-im 启用 | 2 |
 | `dsh-quality-gate` | 0.1.0 | 插件 dsh-quality-gate 在 bundle dsh-quality-gate 启用 | 0 |
 | `dsh-secret-vault` | 0.5.3 | 插件 dsh-secret-vault 在 profile 启用 | 8 |
+| `dsh-tool-visibility` | 0.1.0 | 插件 dsh-tool-visibility 在 profile 启用 | 3 |
 | `dsh-web-fetch-fallback` | 0.1.0 | 插件 web-fetch-fallback 在 bundle dsh-web-fetch-fallback 启用 | 0 |
+| `dsh-window-state` | 0.2.0 | 插件 window-state 在 bundle dsh-window-state 启用 | 0 |
 | `dsh-wsl-workspace` | 0.7.8-dsh.1 | 插件 wsl-workspace 在 bundle dsh-wsl-workspace 启用 | 2 |
 | `dshmarket` | 1.71.1 | 插件 dsh-market 在 bundle dshmarket 启用 | 1 |
 
@@ -138,42 +138,40 @@
 
 | 状态 | 包数 |
 | --- | --- |
-| 启用 | 18 |
-| 关掉（disabled 或没接进树） | 6 |
+| 启用 | 17 |
+| 关掉（disabled 或没接进树） | 8 |
 
 **关掉的、但自己注册了工具的包**（这些的工具不进映射）：
 
 | 包名 | 版本 | 判定 | 理由 | 它注册的工具（宿主在跑，但不进映射） |
 | --- | --- | --- | --- | --- |
+| `@goodandready/dsh-context-lens` | 0.1.36 | **没接进树**（装了但没有任何一层声明它） | 装了，但没有任何一层 patch 声明它（不在 bundles，也没被 profile patch 声明） | `context_lens_code` `context_lens_log` |
 | `@modelcontextprotocol/client` | 2.2.0 | **没接进树**（装了但没有任何一层声明它） | 装了，但没有任何一层 patch 声明它（不在 bundles，也没被 profile patch 声明） | `deploy` `greet` |
 | `@studyzy/dsh-lazy-tools` | 0.0.1 | **没接进树**（装了但没有任何一层声明它） | 配置里声明的插件 id 是 dsh-lazy-tools（dsh-lazy-tools，本机没装这个包），而 @studyzy/dsh-lazy-tools 自己提供的插件 id 没人声明 —— 两者对不上，等同没接上 | `defer_execute_tool` `tool_search` |
 | `argparse` | 2.0.1 | **没接进树**（装了但没有任何一层声明它） | 装了，但没有任何一层 patch 声明它（不在 bundles，也没被 profile patch 声明） | `action` `type` |
 | `dsh-evidence-chain` | 0.1.0 | **没接进树**（装了但没有任何一层声明它） | 装了，但没有任何一层 patch 声明它（不在 bundles，也没被 profile patch 声明） | `ec` `evidence_brief` `evidence_claim` `evidence_close` `evidence_conclude` `evidence_dismiss` `evidence_hypothesis` `evidence_impact` `evidence_locate` `evidence_next` `evidence_note` `evidence_prioritize` `evidence_round` `evidence_search` `evidence_status` `evidence_suspend` |
+| `dsh-native-team-shell` | 0.1.0 | **没接进树**（装了但没有任何一层声明它） | 装了，但没有任何一层 patch 声明它（不在 bundles，也没被 profile patch 声明） | `native_team_brief` `native_team_dispatch` `native_team_ping` `native_team_resolve` `native_team_roles` |
 | `dsh-plugin-orchestrator` | 0.1.4 | **没接进树**（装了但没有任何一层声明它） | 装了，但没有任何一层 patch 声明它（不在 bundles，也没被 profile patch 声明） | `orchestrator_override` `orchestrator_status` |
 | `dsh-release-board` | 0.1.0 | **没接进树**（装了但没有任何一层声明它） | 装了，但没有任何一层 patch 声明它（不在 bundles，也没被 profile patch 声明） | `release_board` |
 
 ## 1. 能确认的归属（扫到 + 宿主在跑 + **插件启用**）
 
-共 14 个包、107 个工具名三关全过。
-
-（本表为 1.1.1 版扫描快照；`continuum_restart` 已于 2026-12-06 并入 `continuum_apply`）
+共 12 个包、90 个工具名三关全过。
 
 | 包名 | 版本 | 工具 | 归属依据 | 插件状态 |
 | --- | --- | --- | --- | --- |
-| `@goodandready/dsh-context-lens` | 0.1.36 | `context_lens_code` `context_lens_log` | register-call/schema-shape | **启用** |
-| `dsh-agent-teams` | 0.1.1 | `agent_teams_add_member`（较早） `agent_teams_amend_task`（较早） `agent_teams_approve`（较早） `agent_teams_claim_task`（较早） `agent_teams_create`（较早） `agent_teams_create_task`（较早） `agent_teams_delete`（较早） `agent_teams_edit_plan`（较早） `agent_teams_pause_member`（较早） `agent_teams_reassign_task`（较早） `agent_teams_remove_member`（较早） `agent_teams_resume`（较早） `agent_teams_resume_member`（较早） `agent_teams_send_message`（较早） `agent_teams_update_task`（较早） `spec_record`（较早） | register-call/schema-shape | **启用** |
-| `dsh-autorestart` | 1.1.1 | `continuum_abort_agent` `continuum_cancel_restart` `continuum_handoff` `continuum_park_goal` `continuum_recover_now` `continuum_apply` `continuum_status` `continuum_supervisor` | schema-shape | **启用** |
+| `@nanmicoder/dsh-agent-teams` | 0.1.32 | `agent_teams_add_member` `agent_teams_amend_task` `agent_teams_approve` `agent_teams_claim_task` `agent_teams_create` `agent_teams_create_task` `agent_teams_delete` `agent_teams_edit_plan` `agent_teams_reassign_task` `agent_teams_remove_member` `agent_teams_resume` `agent_teams_send_message` `agent_teams_status` | register-call/schema-shape | **启用** |
+| `dsh-autorestart` | 1.2.1 | `continuum_abort_agent` `continuum_apply` `continuum_cancel_restart` `continuum_handoff` `continuum_park_goal` `continuum_recover_now` `continuum_status` `continuum_supervisor` | schema-shape | **启用** |
 | `dsh-before-code` | 0.1.3 | `debug_history` `debug_hypothesis` `debug_result` `debug_start` | schema-shape | **启用** |
 | `dsh-codekg` | 1.10.3 | `codekg_build` `codekg_cochange` `codekg_diff` `codekg_diffcov` `codekg_doc` `codekg_explain` `codekg_impact` `codekg_query` `codekg_rebuild` `codekg_related_tests` `codekg_snapshot` `codekg_status` `codekg_testmap` `codekg_workflow` | register-call/schema-shape | **启用** |
 | `dsh-cua-driver-indicator` | 0.8.0 | `computer_control_goal` `cua_snap_click_named` `cua_snap_sequence` `cua_snap_wait_for` | register-call/schema-shape | **启用** |
-| `dsh-tool-visibility` | 0.1.0 | `tool_visibility_invoke` `tool_visibility_list` `tool_visibility_status` | schema-shape | **启用** |
-| `dsh-goal-contract` | 0.2.14 | `goal_accept` `goal_amend` `goal_claim` `goal_complete` `goal_contract` `goal_declare` `goal_history` `goal_item` `goal_lifecycle` `goal_owe` `goal_query` `goal_route` `goal_todo` | schema-shape | **启用** |
-| `dsh-intake-gate` | 0.14.4 | `intake_ask` `intake_card` `intake_cards` `intake_confirm` `intake_dims` `intake_elicit` `intake_purity` `intake_receipt` `intake_verify` | register-call | **启用** |
+| `dsh-goal-contract` | 0.3.1 | `goal_ask` `goal_claim` `goal_contract` `goal_item` `goal_lifecycle` `goal_query` `goal_todo` | schema-shape | **启用** |
+| `dsh-intake-gate` | 0.14.4 | `intake_ask`（较早） `intake_card`（较早） `intake_cards`（较早） `intake_confirm`（较早） `intake_dims`（较早） `intake_elicit`（较早） `intake_purity`（较早） `intake_receipt`（较早） `intake_verify`（较早） | register-call | **启用** |
 | `dsh-mnemon` | 0.5.56 | `mnemon_document_create` `mnemon_document_manage` `mnemon_document_search` `mnemon_forget` `mnemon_link` `mnemon_memory_bodies` `mnemon_memory_body_create` `mnemon_memory_body_merge` `mnemon_memory_body_update` `mnemon_recall` `mnemon_related` `mnemon_remember` `mnemon_runtime_memory` `mnemon_status` `mnemon_subagent_result` `mnemon_view_action` `mnemon_view_route` | register-call | **启用** |
-| `dsh-native-team-shell` | 0.1.0 | `native_team_brief` `native_team_dispatch` `native_team_ping` `native_team_resolve` `native_team_roles` | register-call/schema-shape | **启用** |
 | `dsh-plugin-feishu-im` | 1.16.0 | `feishu_permission` `feishu_sessions` | register-call/schema-shape | **启用** |
 | `dsh-secret-vault` | 0.5.3 | `vault_apply` `vault_approve` `vault_audit_tail` `vault_await` `vault_delete` `vault_list` `vault_run` `vault_suggest` | schema-shape | **启用** |
-| `dsh-wsl-workspace` | 0.7.8-dsh.1 | `glob`（较早） `grep`（较早） | schema-shape | **启用** |
+| `dsh-tool-visibility` | 0.1.0 | `tool_visibility_invoke` `tool_visibility_list` | schema-shape | **启用** |
+| `dsh-wsl-workspace` | 0.7.8-dsh.1 | `glob` `grep` | schema-shape | **启用** |
 
 ## 2. 扫到但宿主没在跑
 
@@ -184,38 +182,39 @@
 - 该工具属于**另一个 profile / 另一个宿主实例**，当前桌面版没加载；
 - 扫到的是**同名但不是工具**的字符串（提取规则的误报）——这一类要人工再看一眼。
 
-共 11 个包、17 个工具名。
+共 13 个包、19 个工具名。
 
 | 包名 | 版本 | 扫到但宿主没在跑的工具 | 提取依据 | 插件状态 |
 | --- | --- | --- | --- | --- |
 | `@michengai/dsh-archive-manager` | 1.3.0 | `main` | register-call | **启用** |
 | `@modelcontextprotocol/client` | 2.2.0 | `deploy` `greet` | register-call | **没接进树**（装了但没有任何一层声明它） |
+| `@nanmicoder/dsh-agent-teams` | 0.1.32 | `main` | register-call | **启用** |
 | `argparse` | 2.0.1 | `action` `type` | register-call | **没接进树**（装了但没有任何一层声明它） |
 | `dsh-before-code` | 0.1.3 | `debug` | register-call | **启用** |
 | `dsh-better-sidebar` | 0.32.1 | `sidebar_open` | register-call/schema-shape | **启用** |
 | `dsh-connect-workbuddy` | 5.34.1 | `codebuddy` `codebuddy_ask` `main` | register-call/schema-shape | **启用** |
-| `dsh-tool-visibility` | 0.1.0 | `xxx` | register-call | **启用** |
+| `dsh-context` | 0.91.0 | `main` | register-call | **启用** |
 | `dsh-evidence-chain` | 0.1.0 | `ec` | register-call | **没接进树**（装了但没有任何一层声明它） |
 | `dsh-mnemon` | 0.5.56 | `main` `mnemon` | register-call | **启用** |
 | `dsh-plugin-orchestrator` | 0.1.4 | `orchestrator_override` `orchestrator_status` | register-call/schema-shape | **没接进树**（装了但没有任何一层声明它） |
+| `dsh-tool-visibility` | 0.1.0 | `xxx` | register-call | **启用** |
 | `dshmarket` | 1.71.1 | `main` | register-call | **启用** |
 
 ### 2.1 只在测试 / 脚本 / 示例里扫到的名字（**不算归属，多半是夹具**）
 
 这些名字在包的 `tests/` `scripts/` `examples/` 等目录里出现过（常见于测试夹具、自检脚本里手写的工具 schema），但**生产代码里没有**。所以它们**不能**用来认归属。
 
-共 4 个包、12 个名字。
+共 3 个包、6 个名字。
 
 | 包名 | 只在夹具里出现的名字 | 宿主工具表里有吗 |
 | --- | --- | --- |
 | `@studyzy/dsh-lazy-tools` | `glob` `office_docx` `read` | 部分有 |
-| `dsh-agent-teams` | `lab_forbidden` `lab_step` `main` `write` | 部分有 |
-| `dsh-tool-visibility` | `cold_tool` `hot` `ops_bash` | 部分有 |
-| `dsh-plugin-orchestrator` | `bash` `read` | 部分有 |
+| `dsh-goal-contract` | `s1` | 部分有 |
+| `dsh-plugin-orchestrator` | `bash` `read` | 有 |
 
 ## 3. 没有工具的包
 
-### 3.1 确认没有工具（232 个）
+### 3.1 确认没有工具（234 个）
 
 **判定依据**：包内 `package.json` 能解析出入口文件，入口文件**读到了**，且整包**生产代码**（不含 `tests/` `scripts/` `examples/` 等目录）里**一次都没出现**工具注册形态（`tools.register` / `registerTool` / 工具 schema 对象字面量）。
 
@@ -285,6 +284,7 @@
 | `@protobufjs/utf8` | 1.1.2 | `index.js` | 2 | **没接进树**（装了但没有任何一层声明它） |
 | `@standard-schema/spec` | 1.1.0 | `dist/index.js` | 4 | **没接进树**（装了但没有任何一层声明它） |
 | `@trycua/cua-driver` | 0.28.0 | `dist/index.js` `dist/embedded.js` `dist/electron.js` `dist/fleet.js` | 20 | **没接进树**（装了但没有任何一层声明它） |
+| `@tt-a1i/archify-dsh` | 1.2.0 | `lib/index.js` | 231 | **没接进树**（装了但没有任何一层声明它） |
 | `@ubjs/core` | 0.31.0-3 | `dist/esm/index.js` `dist/cjs/index.js` | 75 | **没接进树**（装了但没有任何一层声明它） |
 | `@ubjs/node` | 0.31.0-3 | `lib.js` | 5 | **没接进树**（装了但没有任何一层声明它） |
 | `@upsetjs/venn.js` | 2.0.0 | `build/venn.esm.js` | 8 | **没接进树**（装了但没有任何一层声明它） |
@@ -351,7 +351,7 @@
 | `dsh-cost-meter` | 1.9.22 | `lib/bootstrap.js` `lib/client.js` `lib/typert.host.js` | 88 | **启用** |
 | `dsh-dispatch-guard` | 0.9.0 | `index.js` | 3 | **关掉**（patch 层 disabled） |
 | `dsh-github-guard` | 0.4.0 | `index.js` `client.js` | 2 | **启用** |
-| `dsh-live-compact` | 1.1.14 | `shell.js` `client.js` `index.js` `gate.js` `shadow-search.js` | 13 | **启用** |
+| `dsh-live-compact` | 1.1.14 | `shell.js` `client.js` `index.js` `gate.js` `shadow-search.js` | 13 | **没接进树**（装了但没有任何一层声明它） |
 | `dsh-mnemon-provider-byterover` | 0.5.9 | `lib/index.js` `lib/descriptor.js` | 5 | **没接进树**（装了但没有任何一层声明它） |
 | `dsh-mnemon-provider-hindsight` | 0.5.8 | `lib/index.js` `lib/descriptor.js` | 5 | **没接进树**（装了但没有任何一层声明它） |
 | `dsh-mnemon-provider-holographic` | 0.5.9 | `lib/index.js` `lib/descriptor.js` | 5 | **没接进树**（装了但没有任何一层声明它） |
@@ -371,9 +371,10 @@
 | `dsh-mnemon-strategy-light-context` | 0.5.8 | `lib/index.js` | 2 | **关掉**（patch 层 disabled） |
 | `dsh-mnemon-strategy-scoped` | 0.5.7 | `lib/index.js` | 2 | **关掉**（patch 层 disabled） |
 | `dsh-ops` | 0.5.5 | `lib/index.js` `lib/prompt-injection/index.js` `lib/policy.js` `lib/components/shell/index.js` `lib/components/file/index.js` `lib/components/background/index.js` `lib/components/ptc/index.js` `lib/components/panel/index.js` `lib/components/tui/index.js` `lib/components/discovery/index.js` `lib/components/download-guard/index.js` `lib/components/hide-official/index.js` `lib/components/mode-minimal/index.js` `lib/components/mode-standard/index.js` `lib/components/mode-ptc/index.js` `lib/components/mode-ops-ptc/index.js` `lib/components/mode-cordis/index.js` `lib/integration/index.js` `lib/adapter/dsh/host.js` `lib/client.js` | 525 | **启用** |
-| `dsh-quality-gate` | 0.1.0 | `index.js` `scan/security_scan.mjs` | 6 | **启用** |
+| `dsh-quality-gate` | 0.1.0 | `index.js` `scan/security_scan.mjs` | 7 | **启用** |
 | `dsh-skill-market` | 1.0.1 | `src/index.js` `src/client.js` | 2 | **没接进树**（装了但没有任何一层声明它） |
 | `dsh-web-fetch-fallback` | 0.1.0 | `index.js` `client.js` | 8 | **启用** |
+| `dsh-window-state` | 0.2.0 | `index.js` | 1 | **启用** |
 | `dunder-proto` | 1.0.1 | `get.js` `set.js` | 4 | **没接进树**（装了但没有任何一层声明它） |
 | `emoji-regex` | 8.0.0 | `index.js` | 5 | **没接进树**（装了但没有任何一层声明它） |
 | `es-define-property` | 1.0.1 | `index.js` | 2 | **没接进树**（装了但没有任何一层声明它） |
@@ -526,44 +527,35 @@
 
 ## 4. 与现有映射（`lib/packages.js`）的差集
 
-现有映射的判定口径：`packageOf(工具名)` —— ① 用户覆盖 → ② 运行时记账 → ③ 磁盘缓存 → ④ 扫源码找到的包 → ⑤ 宿主自带包 → ⑥ 宿主牌子。
-★ 2026-12-04（task-18）：**「归属层（layer）」与「未归属清单（unmapped）」整套机制已删** ——
-算不出归属的工具是**独立工具**（owner = null），照常列进设置页、可勾选，不再是「异常」。
+现有映射的判定口径：`packageOf(工具名)` —— ① 用户覆盖 → ② 显式工具名表（② 扫源码找到的包 → ③ 宿主自带包 → ④ 宿主牌子（算不出归属的就是「独立工具」（正常状态，不再有 unmapped 清单））。
 
 > 本节**只列启用的插件**。被关掉的包在第 1.5 节单独隔离，不在这里出现。
 
-### 4.1 有工具、但当前认不出归属的包（14 个）
+### 4.1 有工具、但当前认不出归属的包（12 个）
 
 这就是用户要补的那一栏：**包里确实有工具，而且宿主确实在跑，但 `packageOf()` 现在返回的不是这个包**。
 
-（本表为 1.1.1 版扫描快照；`continuum_restart` 已于 2026-12-06 并入 `continuum_apply`）
-
 | 包名 | 工具 | 当前 `packageOf()` 返回 | 那个包名本机装了吗 | 插件状态 | 提取依据 |
 | --- | --- | --- | --- | --- | --- |
-| `@goodandready/dsh-context-lens` | `context_lens_code` | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `@goodandready/dsh-context-lens` | `context_lens_log` | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-agent-teams` | `agent_teams_add_member`（较早） | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-agent-teams` | `agent_teams_amend_task`（较早） | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-agent-teams` | `agent_teams_approve`（较早） | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-agent-teams` | `agent_teams_claim_task`（较早） | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-agent-teams` | `agent_teams_create`（较早） | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-agent-teams` | `agent_teams_create_task`（较早） | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-agent-teams` | `agent_teams_delete`（较早） | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-agent-teams` | `agent_teams_edit_plan`（较早） | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-agent-teams` | `agent_teams_pause_member`（较早） | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-agent-teams` | `agent_teams_reassign_task`（较早） | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-agent-teams` | `agent_teams_remove_member`（较早） | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-agent-teams` | `agent_teams_resume`（较早） | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-agent-teams` | `agent_teams_resume_member`（较早） | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-agent-teams` | `agent_teams_send_message`（较早） | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-agent-teams` | `agent_teams_update_task`（较早） | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-agent-teams` | `spec_record`（较早） | `null`（未归属） | — | **启用** | register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_add_member` | `null`（未归属） | — | **启用** | register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_amend_task` | `null`（未归属） | — | **启用** | register-call |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_approve` | `null`（未归属） | — | **启用** | register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_claim_task` | `null`（未归属） | — | **启用** | register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_create` | `null`（未归属） | — | **启用** | register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_create_task` | `null`（未归属） | — | **启用** | register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_delete` | `null`（未归属） | — | **启用** | register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_edit_plan` | `null`（未归属） | — | **启用** | register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_reassign_task` | `null`（未归属） | — | **启用** | register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_remove_member` | `null`（未归属） | — | **启用** | register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_resume` | `null`（未归属） | — | **启用** | register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_send_message` | `null`（未归属） | — | **启用** | register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_status` | `null`（未归属） | — | **启用** | register-call/schema-shape |
 | `dsh-autorestart` | `continuum_abort_agent` | `null`（未归属） | — | **启用** | schema-shape |
+| `dsh-autorestart` | `continuum_apply` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-autorestart` | `continuum_cancel_restart` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-autorestart` | `continuum_handoff` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-autorestart` | `continuum_park_goal` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-autorestart` | `continuum_recover_now` | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-autorestart` | `continuum_apply` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-autorestart` | `continuum_status` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-autorestart` | `continuum_supervisor` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-before-code` | `debug_history` | `null`（未归属） | — | **启用** | schema-shape |
@@ -588,31 +580,22 @@
 | `dsh-cua-driver-indicator` | `cua_snap_click_named` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-cua-driver-indicator` | `cua_snap_sequence` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-cua-driver-indicator` | `cua_snap_wait_for` | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-tool-visibility` | `tool_visibility_invoke` | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-tool-visibility` | `tool_visibility_list` | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-tool-visibility` | `tool_visibility_status` | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-goal-contract` | `goal_accept` | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-goal-contract` | `goal_amend` | `null`（未归属） | — | **启用** | schema-shape |
+| `dsh-goal-contract` | `goal_ask` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-goal-contract` | `goal_claim` | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-goal-contract` | `goal_complete` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-goal-contract` | `goal_contract` | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-goal-contract` | `goal_declare` | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-goal-contract` | `goal_history` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-goal-contract` | `goal_item` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-goal-contract` | `goal_lifecycle` | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-goal-contract` | `goal_owe` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-goal-contract` | `goal_query` | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-goal-contract` | `goal_route` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-goal-contract` | `goal_todo` | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-intake-gate` | `intake_ask` | `null`（未归属） | — | **启用** | register-call |
-| `dsh-intake-gate` | `intake_card` | `null`（未归属） | — | **启用** | register-call |
-| `dsh-intake-gate` | `intake_cards` | `null`（未归属） | — | **启用** | register-call |
-| `dsh-intake-gate` | `intake_confirm` | `null`（未归属） | — | **启用** | register-call |
-| `dsh-intake-gate` | `intake_dims` | `null`（未归属） | — | **启用** | register-call |
-| `dsh-intake-gate` | `intake_elicit` | `null`（未归属） | — | **启用** | register-call |
-| `dsh-intake-gate` | `intake_purity` | `null`（未归属） | — | **启用** | register-call |
-| `dsh-intake-gate` | `intake_receipt` | `null`（未归属） | — | **启用** | register-call |
-| `dsh-intake-gate` | `intake_verify` | `null`（未归属） | — | **启用** | register-call |
+| `dsh-intake-gate` | `intake_ask`（较早） | `null`（未归属） | — | **启用** | register-call |
+| `dsh-intake-gate` | `intake_card`（较早） | `null`（未归属） | — | **启用** | register-call |
+| `dsh-intake-gate` | `intake_cards`（较早） | `null`（未归属） | — | **启用** | register-call |
+| `dsh-intake-gate` | `intake_confirm`（较早） | `null`（未归属） | — | **启用** | register-call |
+| `dsh-intake-gate` | `intake_dims`（较早） | `null`（未归属） | — | **启用** | register-call |
+| `dsh-intake-gate` | `intake_elicit`（较早） | `null`（未归属） | — | **启用** | register-call |
+| `dsh-intake-gate` | `intake_purity`（较早） | `null`（未归属） | — | **启用** | register-call |
+| `dsh-intake-gate` | `intake_receipt`（较早） | `null`（未归属） | — | **启用** | register-call |
+| `dsh-intake-gate` | `intake_verify`（较早） | `null`（未归属） | — | **启用** | register-call |
 | `dsh-mnemon` | `mnemon_document_create` | `null`（未归属） | — | **启用** | register-call |
 | `dsh-mnemon` | `mnemon_document_manage` | `null`（未归属） | — | **启用** | register-call |
 | `dsh-mnemon` | `mnemon_document_search` | `null`（未归属） | — | **启用** | register-call |
@@ -630,11 +613,6 @@
 | `dsh-mnemon` | `mnemon_subagent_result` | `null`（未归属） | — | **启用** | register-call |
 | `dsh-mnemon` | `mnemon_view_action` | `null`（未归属） | — | **启用** | register-call |
 | `dsh-mnemon` | `mnemon_view_route` | `null`（未归属） | — | **启用** | register-call |
-| `dsh-native-team-shell` | `native_team_brief` | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-native-team-shell` | `native_team_dispatch` | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-native-team-shell` | `native_team_ping` | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-native-team-shell` | `native_team_resolve` | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `dsh-native-team-shell` | `native_team_roles` | `null`（未归属） | — | **启用** | register-call/schema-shape |
 | `dsh-plugin-feishu-im` | `feishu_permission` | `null`（未归属） | — | **启用** | register-call/schema-shape |
 | `dsh-plugin-feishu-im` | `feishu_sessions` | `null`（未归属） | — | **启用** | register-call/schema-shape |
 | `dsh-secret-vault` | `vault_apply` | `null`（未归属） | — | **启用** | schema-shape |
@@ -645,8 +623,10 @@
 | `dsh-secret-vault` | `vault_list` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-secret-vault` | `vault_run` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-secret-vault` | `vault_suggest` | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-wsl-workspace` | `glob`（较早） | `null`（未归属） | — | **启用** | schema-shape |
-| `dsh-wsl-workspace` | `grep`（较早） | `null`（未归属） | — | **启用** | schema-shape |
+| `dsh-tool-visibility` | `tool_visibility_invoke` | `null`（未归属） | — | **启用** | schema-shape |
+| `dsh-tool-visibility` | `tool_visibility_list` | `null`（未归属） | — | **启用** | schema-shape |
+| `dsh-wsl-workspace` | `glob` | `null`（未归属） | — | **启用** | schema-shape |
+| `dsh-wsl-workspace` | `grep` | `null`（未归属） | — | **启用** | schema-shape |
 
 ### 4.2 已确认归属、无需改动的包（0 个）
 

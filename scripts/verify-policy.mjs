@@ -284,6 +284,16 @@ const coldLearnedFixture = { totalSessions: 100, tools: { cold: { calls: 0, sess
   );
 }
 
+/* ---------- 8.（2026-12-08 task-36 已撤销）----------
+ *   原来这一段钉的是 2026-12-08 task-34 那套「判不出归属的工具不许被收掉」的旁路补丁
+ *   （lib/packages.js 的 isAttributableTool + 这里的 8.1~8.10 共 10 条断言）。
+ *   ★ 那套修法**背离设计**（判定只看「是不是新工具」）⇒ 已整段撤销。
+ *   ★ 根因在**别处**：工具名历史以前存的是「上一次看到的工具表」⇒ 工具表一变窄，
+ *     那些名字就从历史里消失 ⇒ 再回来时被判成「第一次出现」⇒ 被「新工具默认收起」收掉
+ *     ⇒ 永远回不来（真机事故：skill / subagent / agent_teams_update_task）。
+ *   ★ 真修法 = 历史改**累积并集**（只增不减）：lib/tool-ownership.js 的
+ *     updateToolNameHistory；对应的断言在 scripts/verify-rename-inference.mjs 的 ⑨ 段。
+ */
 /* ---------- 附：保护名单本身的基本性质（不算施工单条目，只作上下文打印） ---------- */
 
 console.log(`  [信息] PROTECT_TOOLS 共 ${PROTECT_TOOLS.length} 条；DEFAULTS 键：${Object.keys(DEFAULTS).join(', ')}`);

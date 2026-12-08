@@ -131,6 +131,25 @@ function installOwnership(names) {
 }
 
 /**
+ * 一份假按天明细（最新那天 = 昨天；口径：窗口**不含当天**）。
+ *
+ * ★ 为什么这个自检要带 daily：
+ *   2026-12-08（t12，队长拍板 F1）之后，统计页那**一条**口径说明（stats-scope-note）
+ *   **只有有按天明细时才画**（没有按天明细 ⇒ 下拉框停用 ⇒ 那句承诺不成立 ⇒ 一条备注都不画）。
+ *   ⇒ 钉「那行还在表格上方」这条断言时，夹具必须**有**按天明细（那才是真机常态）。
+ */
+function fakeDailySnapshot() {
+  const days = [];
+  const today = new Date();
+  for (let k = 0; k < 5; k += 1) {
+    const d = new Date(today.getTime() - (k + 1) * 86400000);   // k=0 → 昨天
+    const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    days.push({ date, calls: 10 * (k + 1), sessions: k + 1, tools: { alpha_one: 10 * (k + 1) } });
+  }
+  return { windowDays: 5, days, updatedAt: '', lastRunAt: '' };
+}
+
+/**
  * 渲染整页（假数据 + 指定的排行榜状态）。
  * @param {string[]} names 当前工具表
  * @param {object} [state] 页面状态（statsResult / statsFilter …）
@@ -142,8 +161,12 @@ function renderPage(names, state = {}) {
     rows,
     selection: { hiddenTools: [] },
     restrictableNames: [...names],
-    statsExpanded: true,
+    // ★ t1 把「展开 / 收起」这个状态**整个删掉**了 ⇒ 这里**不再**传 statsExpanded
+    //   （2026-12-08 t16：那个死参数顺手删掉）。
     activeTab: 'stats',
+    // ★ 带按天明细 ⇒ 统计页那**一条**口径说明（stats-scope-note）会画出来
+    //   （t12 F1：没有按天明细时它整个不画）⇒ ⑦ 那几条断言才有对象可钉。
+    statsDaily: fakeDailySnapshot(),
     ...state,
   }));
 }

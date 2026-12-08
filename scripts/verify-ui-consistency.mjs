@@ -29,7 +29,9 @@
  *   ③ 两种数据不许混：统计表必须来自统计快照；勾选列表必须来自实时工具表；
  *     快照里有、实时列表里已没有的工具（插件被关掉）不计入「隐藏」。
  *   ④ 口径必须写给人看：渲染结果里必须能找到「哪次统计 / 什么时间窗 / 快照时间」
- *     「已排除多少个已下线工具」「关掉插件后工具会从列表消失」。
+ *     「已排除多少个已下线工具」「关掉插件后工具会从列表消失」；
+ *     统计页**只有一条**口径备注（2026-12-08 task-39）：逐字钉死「不含当天 / 从昨天往前数」，
+ *     t1 删掉的那几条旧备注**不许**再出现在页面上。
  *   ⑤ 点一下必须真的取消（2026-12-05 task-44 加的）：「全部勾选」状态下取消一个工具，
  *     框必须真的变成未勾选、它必须真的不再常驻 —— 通配态不许把它加回来；
  *     取消有前缀组里的一个时，同组其余工具仍常驻（不许整组被取消）。
@@ -64,10 +66,12 @@ import {
   buildRows,
   buildViewModel,
   computeStats,
+  localTodayKey,
   materializeSelection,
   renderToHtml,
   selectionFromConfig,
   selectionToConfig,
+  shiftLocalDateKey,
   toggleSelection,
   toolIsResident,
 } from '../lib/settings-page.js';
@@ -122,10 +126,13 @@ const MUTATIONS = [
   },
   {
     name: 'M4 判定「这个工具是不是常驻」的那一行（summarizeGroups）',
-    needle: '      if (!toolIsResident(name, selection, rows)) continue;',
+    needle: '      if (!toolIsResident(name, sel, rows)) continue;',
     comment: '      /* 变异：这一行已删 */',
     // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
     //   needle 改的是「这个工具是不是常驻」那一行 ⇒ 这条钉的是 ①.3（全不勾时常驻数必须是 0）。
+    //   ★ 2026-12-08（t14）：勾选机制改成「收起名单」之后，summarizeGroups 先**归一化**
+    //     （materializeSelection）⇒ 判定那一行的参数从 `selection` 变成了 `sel`
+    //     ⇒ needle 跟着改（needle 失效 = 变异白测 ⇒ 必须响亮地红）。
     expect: '①.3 全部不勾时常驻工具数必须是 0 —— 期望 0，实际',
   },
   {
@@ -148,10 +155,19 @@ const MUTATIONS = [
   },
   {
     name: 'M7 统计表里画工具名的那一格（buildStatsPanel）',
-    needle: "            el('td', { className: 'pkg-name' }, row.name),",
+    needle: "            el('td', { className: 'pkg-name' }, [\n"
+      + "              row.name,\n"
+      + "              isRemovedTool(String(row?.name ?? ''), toolTable)\n"
+      + "                ? el('span', { className: 'badge badge-solid' }, copy.removedBadge)\n"
+      + "                : null,\n"
+      + "            ]),",
     comment: '            /* 变异：这一行已删 */',
     // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
     //   needle 改的是「统计表里画工具名」那一格 ⇒ 这条钉的是 ③.1（统计表必须来自统计快照）。
+    //   ★ 2026-12-07（task-35）：那一格改成了「名字 + 已移除徽标」两段式
+    //     （原来是 `el('td', { className: 'pkg-name' }, row.name)` 一行）⇒
+    //     needle 跟着改成现在这段（needle 失效 = 变异白测 ⇒ 必须响亮地红）。
+    //   ★ 2026-12-08（t3）：本单把这条**钉旧结构**的 needle 同步到现结构 ⇒ 变异重新被抓住。
     expect: '③.1 统计表必须来自统计快照（点「统计」那一刻的账，一行不多一行不少） —— 期望 5 行：ghost_tool、beta_one、beta_two、alpha_one、alpha_two，实际',
   },
   {
@@ -189,47 +205,58 @@ const MUTATIONS = [
     expect: '④.1 页面必须写清统计范围（哪次统计 / 什么时间窗） —— 期望 「近 5 天」，实际',
   },
   {
-    name: 'M11 写「统计面板的口径说明」的那一段（buildStatsPanel）',
-    needle: "    el('p', { className: 'stats-note stats-scope-note' }, result\n"
-      + "      ? copy.statsSnapshotNote\n"
-      + "        .replace('{days}', String(result.windowDays))\n"
-      + "        .replace('{at}', String(result.generatedAt || '未知'))\n"
-      + "      : copy.statsNoRunNote.replace('{at}', String(state?.snapshotGeneratedAt || '未知'))),",
+    name: 'M11 写「统计面板的那一条口径备注」的那一段（buildStatsPanel）',
+    needle: "    hasDaily ? el('p', { className: 'stats-note stats-scope-note' },\n"
+      + "      copy.statsDailyNote || PAGE_COPY.statsDailyNote) : null,",
     comment: '    /* 变异：这一行已删 */',
     // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
-    //   needle 改的是统计面板的「口径说明」那一段（statsSnapshotNote / statsNoRunNote）
-    //   ⇒ 「还没统计过……采集快照」这句话**只**在这一段里 ⇒ 删了它 ④.6 先红。
-    //   ★★ 2026-12-08（task-40）：这一段原来写的是「统计范围 N 天」，用户已换新文案
-    //     （task-38）⇒ 钉 ④.1 就是钉了一句**已经不存在**的话 ⇒ 改钉 ④.6（这一段独有的那句）。
-    expect: '④.6 还没点过统计时，页面必须说清现在显示的是采集快照的账 —— 期望 有一句说明「还没统计过……采集快照」，实际',
+    //   ★★ 2026-12-08（task-39，t1）：这一段原来写的是 statsSnapshotNote / statsNoRunNote
+    //     —— t1 把那两条**删了**（口径说明合成一条）⇒ 注释掉它什么都不会发生
+    //     ⇒ 变异白测（needle 失效 = 白测）⇒ 改钉现在**唯一**的那条备注（statsDailyNote）。
+    //   ★ 2026-12-08（t12，队长拍板 F1）：那一段后来变成**有按天明细才画**
+    //     （hasDaily ? … : null）⇒ needle 跟着改成现在这段。
+    //   这条备注（不含当天 / 从昨天往前数）**只**在这一段里 ⇒ 删了它 ④.8 先红。
+    expect: '④.8 **有按天明细时**，统计面板的那条备注必须逐字等于新文案（含「不含当天」「从昨天往前数」）'
+      + ' —— 期望 「每天 0 点后才会统计前一天的数据，不含当天数据。你选几天，就显示从昨天往前数几天的数据。」，实际',
   },
   {
-    name: 'M12 取消「点名式组」里的工具时关掉「全部勾选」通配的那一行（toggleSelection 的 group-tool 分支）',
-    needle: '        if (pointNamedGroup) next.allPackages = false;',
-    comment: '        /* 变异：这一行已删 */',
+    name: 'M12 取消「组里的单个工具」时记进取消集合的那一行（toggleSelection 的 group-tool 分支）',
+    needle: '    else cancelled.add(name);',
+    comment: '    /* 变异：这一行已删 */',
     // ★ expect 用**失败行独有的整句**（带「期望…实际…」）——
     //   只写标签的话，标签在 [过] 那行里也出现 ⇒ 就算没变红也会被当成抓住了（假绿）。
+    //   ★ 2026-12-08（t14）：老机制那一行是「关掉 allPackages 这个通配」；
+    //     新机制（**收起名单**）里**没有通配**了 ⇒ 取消 = 「把这个工具名记进取消集合」，
+    //     再由 done() 交给机制层（detachPackageNames）落到收起名单。
+    //     ⇒ needle 改钉这一行：它没了 ⇒ 取消**根本没进取消集合** ⇒ ⑤.1 先红。
     expect: '⑤.1 全选态取消一个无前缀的工具 ⇒ 它的勾选框必须真的变成未勾选（真机：点了没反应，框还是勾着的）'
       + ' —— 期望 未勾选，实际 还是勾着的',
   },
   {
-    name: 'M13 取消整组时关掉「全部勾选」通配的那一行（toggleSelection 的 group 分支）',
-    needle: '      //   ⇒ 取消整组必须把这个通配关掉，否则整组一个都没取消掉（真机表现：点了没反应）。\n'
-      + '      next.allPackages = false;',
-    comment: '      /* 变异：这一行已删 */',
+    name: 'M13 取消「整个组」时记进取消集合的那一行（toggleSelection 的 group 分支）',
+    needle: '        cancelled.add(name);',
+    comment: '        /* 变异：这一行已删 */',
+    // ★ 2026-12-08（t14）：老机制那一行是「取消整组时关掉 allPackages 通配」；
+    //   新机制（**收起名单**）里取消整组 = 把组内**每个工具名**逐个记进取消集合
+    //   ⇒ needle 改钉这一行。
+    //   它没了 ⇒ 整组取消**一个都没生效** ⇒ ⑤.8 先红
+    //   （⑤.1 走的是 group-tool 分支，不受这一行影响 ⇒ 它不会抢在前面变红）。
     expect: '⑤.8 全选态取消整个独立工具组 ⇒ 组里的工具不许再常驻（组勾选框点了没反应就是这里）'
       + ' —— 期望 不常驻，实际 还是常驻',
   },
   {
-    name: 'M14 摘掉「老配置里那个包名」的那一行（detachPackageNames 机制层）',
-    needle: '    next.packages.delete(entry);',
+    name: 'M14 「取消 = 加入收起名单」的那一行（detachPackageNames 机制层）',
+    needle: '    next.hiddenTools.add(name);',
     comment: '    /* 变异：这一行已删 */',
     // ★ expect 用**失败行独有的整句**（带「期望…实际…」）——
     //   只写标签的话，标签在 [过] 那行里也出现 ⇒ 就算没变红也会被当成抓住了（假绿）。
-    // ★ 2026-12-07 按包分组：这一行是「取消工具 ⇒ 把那个**包名**从常驻名单里摘掉」的唯一实现
-    //   ⇒ 摘不掉时**最先**变红的是 ⑤.5（全选态取消包组里的一个工具 ⇒ 它不许再常驻）；
-    //   ⑥.2 / ⑥.3（老包名那一路）也会跟着红，但它们排在后面。
-    expect: '⑤.5 全选态取消一个有前缀组里的工具 ⇒ 它不许再常驻 —— 期望 不常驻，实际 还是常驻',
+    //   ★ 2026-12-08（t14）：老机制那一行是「把那个**包名**从常驻名单里摘掉」
+    //     （next.packages.delete(entry)）—— 新机制（**收起名单**）里**不再按包判定**，
+    //     机制层只剩这一条路：「取消 = 把工具名**加入收起名单**」。
+    //     ⇒ 它没了 ⇒ 取消**落不到收起名单**（取消进了集合也没用）⇒ ⑤.1 先红
+    //     （⑤.1 是第一个用到「取消」的断言 ⇒ 它最先变红）。
+    expect: '⑤.1 全选态取消一个无前缀的工具 ⇒ 它的勾选框必须真的变成未勾选（真机：点了没反应，框还是勾着的）'
+      + ' —— 期望 未勾选，实际 还是勾着的',
   },
 ];
 
@@ -608,7 +635,7 @@ function selectedCountFromList(html) {
 }
 
 /** 渲染整页（列表 + 统计面板）。 */
-function renderPage(rows, selection, statsResult) {
+function renderPage(rows, selection, statsResult, extra = {}) {
   const vm = buildViewModel({
     rows,
     selection,
@@ -616,9 +643,40 @@ function renderPage(rows, selection, statsResult) {
     statsResult: statsResult ?? null,
     snapshotGeneratedAt: SNAPSHOT_AT,
     statsDays: STATS_DAYS,
-    statsExpanded: true,
+    // ★ 2026-12-08（task-39）：统计页**永远展开** ⇒ 「展开 / 收起」这个状态
+    //   （statsExpanded）连同对应动作**整个删了** ⇒ 这里**不许**再传它
+    //   （传了也是死参数 ⇒ 留着只会让人以为还有折叠这回事）。
+    // ★ extra = 页面状态里别的槽位（例如 statsDaily / statsAggregate）。
+    ...extra,
   });
   return renderToHtml(vm);
+}
+
+/**
+ * 假「按天明细」快照（**有**按天明细时，页面才画那条口径备注）。
+ *
+ * ★ 2026-12-08（t12，队长拍板 F1）：统计页那条口径备注
+ *   （「每天 0 点后才会统计前一天的数据，不含当天数据。你选几天，就显示从昨天往前数几天的数据。」）
+ *   **只有有按天明细时才画** —— 没有明细时「选几天就显示几天」这句**不成立**
+ *   ⇒ 那时**一条备注都不许有**（跟旁边「按天筛不了」那行小提示不能互相矛盾）。
+ *   ⇒ 自检必须**两种都测**：有明细 ⇒ 备注逐字在；没明细 ⇒ 一条备注都没有。
+ *
+ * ★ 日期按**本机本地日期**算（与实现里的 dailyWindow 同一口径）：
+ *   窗口 = 从昨天往前数 N 天（今天-N … 今天-1），每天都有账
+ *   ⇒ 不触发「实际只有 N 天的数据」那行小提示（那是另一种情况）。
+ */
+function fakeDailySnapshot(days = STATS_DAYS) {
+  const today = localTodayKey();
+  const out = [];
+  for (let i = 1; i <= days; i += 1) {
+    out.push({
+      date: shiftLocalDateKey(today, -i),
+      calls: 10,
+      sessions: 4,
+      tools: {},
+    });
+  }
+  return { days: out, lastRunAt: SNAPSHOT_AT, updatedAt: SNAPSHOT_AT };
 }
 
 /* ═══════════════ 主体 ═══════════════ */
@@ -894,6 +952,67 @@ function runAssertions() {
     summaryBarNumbers(htmlNoRun).hiddenTools === '0',
     '0',
     summaryBarNumbers(htmlNoRun).hiddenTools,
+  );
+
+  // ★★ 2026-12-08（task-39，t1 改完设置页之后）：统计页的口径备注**合成了一条**
+  //   （原来那几条说的是同一件事）⇒ 这一条同时说清两件事：
+  //   ① 每天 0 点后才统计**前一天**的数据、**不含当天**；
+  //   ② 选几天 = 显示**从昨天往前数**几天（跟按天窗口的口径一致）。
+  //   ★ **逐字钉死**：这句话是用户拍板的口径，改一个字都要有人拍板。
+  const STATS_DAILY_NOTE = '每天 0 点后才会统计前一天的数据，不含当天数据。你选几天，就显示从昨天往前数几天的数据。';
+  // ★ t1 删掉的那几条旧备注 —— **一个字都不许再出现在页面上**。
+  //   ★ 2026-12-08（t12，队长拍板 O1）：「实际只有 N 天的数据，先按 N 天显示。」
+  //     那一条**被队长拍板恢复了**（但它占的是 .stats-hint 小提示位，不是备注位）
+  //     ⇒ 它不再算「被删掉的旧备注」⇒ 不在这份清单里。
+  const REMOVED_NOTES = [
+    '每天 0 点后才可以统计前一天的数据',   // 老 statsSnapshotNote（口径说明）
+    '下面显示的是采集快照',                 // 老 statsNoRunNote
+    '数据每天更新一次',                     // 老 statsDailyNote
+    '从今天往前数',                         // 老口径窗口（现在是「从昨天往前数」）
+    '今天还没有统计结果',                   // 老 statsDailyTodayMissing
+  ];
+
+  // ★ 2026-12-08（t12，队长拍板 F1）：那条口径备注**只有有按天明细时才画**
+  //   （没有明细 ⇒「选几天就显示几天」不成立 ⇒ 一条备注都不许有）
+  //   ⇒ 两种页面**各测一次**：有明细 ⇒ 备注逐字在；没明细 ⇒ 一条备注都没有。
+  const htmlDaily = renderPage(rowsA, SEL_ALL, statsA, { statsDaily: fakeDailySnapshot() });
+  const htmlAggregate = renderPage(rowsA, SEL_ALL, statsA, {
+    statsAggregate: true,
+    statsAggregateDays: STATS_DAYS,
+  });
+
+  check(
+    '④.8 **有按天明细时**，统计面板的那条备注必须逐字等于新文案（含「不含当天」「从昨天往前数」）',
+    htmlDaily.includes(STATS_DAILY_NOTE),
+    `「${STATS_DAILY_NOTE}」`,
+    htmlDaily.includes(STATS_DAILY_NOTE) ? '在' : '不在',
+  );
+
+  const statsNoteCount = (html) => (html.match(/class="stats-note/g) || []).length;
+  const noteCountAll = statsNoteCount(htmlAll);
+  const noteCountAggregate = statsNoteCount(htmlAggregate);
+
+  check(
+    '④.9 **没有按天明细时**（汇总模式），统计面板**一条备注都不许有**（那句口径这时不成立）',
+    noteCountAll === 0 && noteCountAggregate === 0,
+    '0 条 .stats-note（普通模式与汇总模式都是 0 条）',
+    `普通模式 ${noteCountAll} 条 / 汇总模式 ${noteCountAggregate} 条`,
+  );
+
+  const stillOld = REMOVED_NOTES.filter((t) => htmlAll.includes(t) || htmlDaily.includes(t));
+
+  check(
+    '④.10 t1 删掉的那几条旧备注**不许**再出现在页面上',
+    stillOld.length === 0,
+    `${REMOVED_NOTES.length} 条旧备注全都不在`,
+    stillOld.join(' | ') || '（都不在）',
+  );
+
+  check(
+    '④.11 **有按天明细时**，统计面板**恰好那一条备注**（别的提示一律是 .stats-hint）',
+    statsNoteCount(htmlDaily) === 1,
+    '1 条 .stats-note',
+    `${statsNoteCount(htmlDaily)} 条`,
   );
 
   /* ═══════════════ ⑤ 点一下必须真的取消（通配态不许把它加回来） ═══════════════ */

@@ -400,7 +400,9 @@ async function main() {
     'let __query = \'\';',
     'let __status = \'\';',
     'let __statsDays = 5;',
-    'let __statsExpanded = false;',
+    // ★ 2026-12-08（task-39/t30）：**__statsExpanded 这个状态整个没了** ——
+    //   统计页永远展开（产品页那边 t1 已经把 statsExpanded / 展开动作删干净了）
+    //   ⇒ 预览壳不许再留一个没人读的变量（留着就是「预览跟产品页不一样」的暗坑）。
     'let __statsResult = null;',
     'let __statsAttempted = false;',
     // ★ 2026-12-05（task-40）：标签页 / 一键勾选 / 自动展开 / 统计表铺开
@@ -413,7 +415,7 @@ async function main() {
     'function __render() {',
     '  const vm = buildViewModel({',
     '    rows: __rows, selection: __selection, query: __query, status: __status,',
-    '    statsDays: __statsDays, statsExpanded: __statsExpanded,',
+    '    statsDays: __statsDays,',
     '    statsResult: __statsResult, statsAttempted: __statsAttempted,',
     '    activeTab: __activeTab, quickPick: __quickPick, quickPickNote: __quickPickNote,',
     '    expandedGroupIds: __expandedGroupIds, statsAllOpen: __statsAllOpen,',
@@ -502,14 +504,15 @@ async function main() {
     '});',
     "__app.addEventListener('click', (event) => {",
     '  const action = __actionOf(event.target);',
-    "  if (action === 'stats-toggle') { __statsExpanded = !__statsExpanded; __render(); return; }",
+    // ★ 2026-12-08（task-39/t30）：**'stats-toggle' 分派器删掉** ——
+    //   统计页永远展开 ⇒ 产物里 data-action="stats-toggle" 出现 0 次
+    //   ⇒ 这个分派器是**死代码**（留着就等于预览页里还认一个已经不存在的动作）。
     // ★ 标签切换（方案 A）：点哪个下面显示哪一块，另一块整个收起。
     "  if (action === 'tab') {",
     '    const node = event.target && event.target.closest ? event.target.closest(\'[data-pane]\') : null;',
     "    const pane = node ? node.getAttribute('data-pane') : null;",
     "    if (pane !== 'stats' && pane !== 'tools') return;",
     '    __activeTab = pane;',
-    "    if (pane === 'stats') __statsExpanded = true;",
     '    __render();',
     '    return;',
     '  }',
@@ -517,12 +520,16 @@ async function main() {
     "  if (action === 'stats-run') {",
     '    __statsResult = computeStats(__DT_SNAPSHOT__, __statsDays);',
     '    __statsAttempted = true;',
-    '    __statsExpanded = true;',
     '    __render();',
     '    return;',
     '  }',
     "  if (action === 'save') { __status = '预览：勾选已切换（真实页面会写进宿主配置，下回合生效）'; __render(); return; }",
-    "  if (action === 'reset') { __selection = selectionFromConfig({}); __status = '已恢复默认（未保存）'; __render(); }",
+    // ★ 2026-12-08（task-39/t30）：**文案不许写死** ——
+    //   产品页那边 t1 已经把 copy.reset / copy.resetDone 删了，
+    //   预览壳却还写死「已恢复默认（未保存）」⇒ 同一个动作（点「全选」）
+    //   在两个地方说不一样的话（产品页是「已全选（未保存）」）⇒ 最容易被当成 bug 报回来。
+    //   ⇒ 统一用 PAGE_COPY.selectAllDone（与产品页**同一份文案**）。
+    "  if (action === 'reset') { __selection = selectionFromConfig({}); __status = PAGE_COPY.selectAllDone; __render(); }",
     '});',
     '__render();',
     '})();',
@@ -530,6 +537,30 @@ async function main() {
   ].join('\n');
 
   const bodyCss = 'body { margin: 0; padding: 0; background: oklch(0.985 0.002 260); }';
+
+  // ★★ 2026-12-08（task-39/t30）：**产物里不许再出现这些已删符号的代码** ——
+  //   统计页去折叠（stats-toggle / stats-collapse）、顶部说明删掉（dt-intro / note-box）、
+  //   「工具调用次数统计」标题删掉、「恢复默认」按钮删掉之后，
+  //   预览壳里就不该再有它们的**代码**了。
+  //   ★ 上一次就是这么漏出去的（壳里还留着 'stats-toggle' 死分派器 + 写死的「已恢复默认（未保存）」）
+  //     ⇒ 现在**构建时当场拦住**：发现了直接报错，不让带残留的产物生成出去。
+  //   ★ 只查**代码行**：壳里的注释提到那些旧名字是**文档**（说明「为什么删了」），不算残留。
+  const REMOVED_UI_SYMBOLS = [
+    'stats-collapse', 'stats-toggle', 'dt-intro', 'note-box', '工具调用次数统计', '恢复默认',
+  ];
+  for (const symbol of REMOVED_UI_SYMBOLS) {
+    const hit = previewScript.split('\n').find((line) => {
+      const trimmed = line.trim();
+      if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return false;
+      return line.includes(symbol);
+    });
+    if (hit) {
+      throw new Error(
+        `预览壳里还有已删符号「${symbol}」的残留：${hit.trim()}`
+        + ' —— 那是上一版的残留（死代码 / 写死的旧文案），先删掉再构建',
+      );
+    }
+  }
 
   const preview = [
     '<!DOCTYPE html>',

@@ -15,6 +15,11 @@
  *   ⑦ 磁盘上那份是**窗口汇总**（没有按天明细）⇒ 统计的窗口**不许**拿用户选的天数冒充；
  *   ⑧ 路由路径在宿主侧与页面侧**是同一个值**（两份常量，不一致当场报错）。
  *
+ * ★ 后来加的一条（2026-12-08 task-23）：
+ *   ⑨ 路由返回里带**扫描进度**（scan 字段）：形状固定（四个键）；
+ *     进度来自 stats-daily 的 getScanProgress()（现读，不缓存）；
+ *     **拿不到进度（模块没加载 / 抛错）时降级成「没在扫」，整个请求不许失败**。
+ *
  * ★ 为什么 bug 的根在「数据源」而不是「页面上怎么显示」：
  *   页面原先读的是**构建时烘进产物**的那份快照（lib/client.js 的 __DT_SNAPSHOT__）——
  *   构建那台机器、构建那一刻的数据。用户后来重跑过统计（磁盘上 policy.json 已经是新的）
@@ -35,11 +40,16 @@ import { fileURLToPath } from 'node:url';
 import {
   STATS_ROUTE_PATH as HOST_STATS_ROUTE_PATH,
   STATS_SNAPSHOT_FILE,
+  collectAllNames,
   createStatsRouteHandler,
   learnedToStatsSnapshot,
+  pickScanProgress,
   readStatsResult,
   writeStatsResult,
 } from '../lib/index.js';
+// ★ 2026-12-08（task-23）：/stats 的返回里带「扫描进度」⇒ 自检要能对得上
+//   stats-daily 里那个**真进度**（同一个模块实例 ⇒ 读到的就是宿主此刻那份）。
+import { getScanProgress } from '../lib/stats-daily.js';
 import {
   STATS_ROUTE_PATH as PAGE_STATS_ROUTE_PATH,
   computeStats,
@@ -508,6 +518,240 @@ check(
   HOST_STATS_ROUTE_PATH !== '/dsh-tool-visibility/settings',
   '≠ /dsh-tool-visibility/settings',
   HOST_STATS_ROUTE_PATH,
+);
+
+/* ───────────────────────── ⑨ /stats 返回里的「扫描进度」字段（task-23） ───────────────────────── */
+
+console.log('');
+console.log('⑨ /stats 返回里的 scan 字段（扫描进度：形状固定 + 拿不到就降级）');
+
+/** scan 字段的形状对不对（四个键、类型对）。 */
+function scanShapeOk(scan) {
+  if (!scan || typeof scan !== 'object') return false;
+  if (Object.keys(scan).sort().join(',') !== 'inProgress,processed,startedAt,total') return false;
+  if (typeof scan.inProgress !== 'boolean') return false;
+  if (typeof scan.processed !== 'number' || !Number.isFinite(scan.processed)) return false;
+  if (typeof scan.total !== 'number' || !Number.isFinite(scan.total)) return false;
+  if (scan.startedAt !== null && (typeof scan.startedAt !== 'number' || !Number.isFinite(scan.startedAt))) return false;
+  return true;
+}
+
+/** 拿不到进度时统一降级成这一份。 */
+const FALLBACK_SCAN = { inProgress: false, processed: 0, total: 0, startedAt: null };
+
+// ★ 默认路径：路由读的就是 stats-daily 里那个真进度（不缓存 ⇒ 每次现读）。
+const realProgress = getScanProgress();
+const gotScan = await callRoute(handlerA, { method: 'GET' });
+
+check(
+  '⑨-a 路由返回的 scan **就是 stats-daily 那个真进度**（不是自造的）',
+  JSON.stringify(gotScan.body?.scan) === JSON.stringify(realProgress),
+  JSON.stringify(realProgress),
+  JSON.stringify(gotScan.body?.scan),
+);
+
+check(
+  '⑨-b scan 的形状固定：只有 inProgress / processed / total / startedAt 四个键，类型也对',
+  scanShapeOk(gotScan.body?.scan),
+  'inProgress:boolean / processed:number / total:number / startedAt:number|null',
+  JSON.stringify(gotScan.body?.scan),
+);
+
+check(
+  '⑨-c 没有扫描在跑时，scan.inProgress 必须是 false（页面据此不弹浮窗）',
+  gotScan.body?.scan?.inProgress === false,
+  'inProgress=false',
+  String(gotScan.body?.scan?.inProgress),
+);
+
+// ★ 扫描中：注入一个假的进度源（自检专用）⇒ 路由必须把**真实进度**返回给页面。
+const fakeProgress = { inProgress: true, processed: 3, total: 10, startedAt: 1700000000000 };
+const handlerScan = createStatsRouteHandler({
+  dataDir: tmpA,
+  log: logA,
+  getScanProgress: () => ({ ...fakeProgress }),
+});
+const gotScan2 = await callRoute(handlerScan, { method: 'GET' });
+
+check(
+  '⑨-d 扫描中：/stats 返回**真实进度**（inProgress=true / processed / total / startedAt 一字不差）',
+  JSON.stringify(gotScan2.body?.scan) === JSON.stringify(fakeProgress),
+  JSON.stringify(fakeProgress),
+  JSON.stringify(gotScan2.body?.scan),
+);
+
+// ★ 不缓存：同一个 handler 连发两次 ⇒ 进度源变 ⇒ 第二次的响应跟着变。
+let progressCalls = 0;
+let progressValue = { inProgress: true, processed: 1, total: 5, startedAt: 111 };
+const handlerLive = createStatsRouteHandler({
+  dataDir: tmpA,
+  log: logA,
+  getScanProgress: () => { progressCalls += 1; return { ...progressValue }; },
+});
+const live1 = await callRoute(handlerLive, { method: 'GET' });
+progressValue = { inProgress: true, processed: 4, total: 5, startedAt: 111 };
+const live2 = await callRoute(handlerLive, { method: 'GET' });
+
+check(
+  '⑨-e 路由**不缓存**进度：连发两次，第二次的响应跟着进度源的变化走（每次现读）',
+  live1.body?.scan?.processed === 1 && live2.body?.scan?.processed === 4 && progressCalls === 2,
+  '第一次 processed=1、第二次 processed=4，进度源被调用 2 次',
+  `第一次 ${live1.body?.scan?.processed} / 第二次 ${live2.body?.scan?.processed} / 调用 ${progressCalls} 次`,
+);
+
+// ★ 降级一：进度源抛错 ⇒ 整个请求**照样 200**，scan 变成「没在扫」。
+const handlerThrow = createStatsRouteHandler({
+  dataDir: tmpA,
+  log: logA,
+  getScanProgress: () => { throw new Error('进度源炸了'); },
+});
+const gotThrow = await callRoute(handlerThrow, { method: 'GET' });
+
+check(
+  '⑨-f 进度源**抛错**时降级不炸：请求照样 200 + ok:true，scan 变成「没在扫」',
+  gotThrow.status === 200 && gotThrow.body?.ok === true
+    && JSON.stringify(gotThrow.body?.scan) === JSON.stringify(FALLBACK_SCAN),
+  `HTTP 200 + ok:true + ${JSON.stringify(FALLBACK_SCAN)}`,
+  `HTTP ${gotThrow.status} + ok:${gotThrow.body?.ok} + ${JSON.stringify(gotThrow.body?.scan)}`,
+);
+
+// ★ 降级二：进度源**没加载**（不是函数）⇒ 同样降级不炸。
+const handlerNoModule = createStatsRouteHandler({
+  dataDir: tmpA,
+  log: logA,
+  getScanProgress: null,
+});
+const gotNoModule = await callRoute(handlerNoModule, { method: 'GET' });
+
+check(
+  '⑨-g 进度源**没加载**（不是函数）时同样降级不炸：请求照样 200 + ok:true',
+  gotNoModule.status === 200 && gotNoModule.body?.ok === true
+    && JSON.stringify(gotNoModule.body?.scan) === JSON.stringify(FALLBACK_SCAN),
+  `HTTP 200 + ok:true + ${JSON.stringify(FALLBACK_SCAN)}`,
+  `HTTP ${gotNoModule.status} + ok:${gotNoModule.body?.ok} + ${JSON.stringify(gotNoModule.body?.scan)}`,
+);
+
+check(
+  '⑨-h 加了 scan 之后，**其余字段原样不动**（ok / snapshot / stats / daily 都还在）',
+  gotScan.body?.ok === true
+    && gotScan.body?.snapshot?.generatedAt === FIXTURE_GENERATED_AT
+    && 'stats' in (gotScan.body || {})
+    && 'daily' in (gotScan.body || {}),
+  'ok:true + snapshot 还是夹具那份 + stats/daily 两个老字段都在',
+  `ok:${gotScan.body?.ok} snapshot:${gotScan.body?.snapshot?.generatedAt}`
+    + ` stats:${'stats' in (gotScan.body || {})} daily:${'daily' in (gotScan.body || {})}`,
+);
+
+check(
+  '⑨-i 进度源给的**乱的形状**也一样被整成那四个键（形状由路由自己保证）',
+  JSON.stringify(pickScanProgress(() => ({ inProgress: 'yes', processed: '3', total: null, startedAt: 'x', extra: 1 })))
+    === JSON.stringify({ inProgress: false, processed: 3, total: 0, startedAt: null }),
+  '{"inProgress":false,"processed":3,"total":0,"startedAt":null}',
+  JSON.stringify(pickScanProgress(() => ({ inProgress: 'yes', processed: '3', total: null, startedAt: 'x', extra: 1 }))),
+);
+
+/* ───────────────────────── ⑩ 归属表的「已知工具全集」口径（t32） ───────────────────────── */
+
+console.log('');
+console.log('⑩ collectAllNames 的口径：宿主给的三份工具名必须取并（漏一个 = 设置页误标「已移除」）');
+
+/**
+ * 造一个假的 agent：ctx.tools.view(agent) 返回给定的 view。
+ * @param {object} view
+ */
+function mockAgent(view) {
+  return { ctx: { tools: { view: () => view } } };
+}
+
+/** 一份把三份来源都摆开的 view（每个来源各有独有名 + 一个三份共有的名字）。 */
+const MOCK_VIEW = {
+  knownNames: ['known_only', 'shared_name', 'alpha_tool'],
+  restrictableNames: ['restrict_only', 'shared_name', 'alpha_tool'],
+  // 宿主的 visible 是 **Map**（forEach 的回调签名是 (value, key) ⇒ 第二个参数才是名字）
+  visible: new Map([
+    ['visible_only', {}],
+    ['shared_name', {}],
+    ['alpha_tool', {}],
+  ]),
+};
+const collected = collectAllNames(mockAgent(MOCK_VIEW));
+
+check(
+  '⑩-a 只在 knownNames 里的工具名必须被返回',
+  collected.includes('known_only'),
+  'known_only 在里面',
+  collected.includes('known_only') ? '在' : `不在（返回了 ${collected.join('、')}）`,
+);
+
+check(
+  '⑩-b 只在 restrictableNames 里的工具名必须被返回（老口径只取 knownNames ⇒ 必漏）',
+  collected.includes('restrict_only'),
+  'restrict_only 在里面',
+  collected.includes('restrict_only') ? '在' : `不在（返回了 ${collected.join('、')}）`,
+);
+
+check(
+  '⑩-c 只在 visible 里的工具名必须被返回（老口径压根不看 visible ⇒ 必漏）',
+  collected.includes('visible_only'),
+  'visible_only 在里面',
+  collected.includes('visible_only') ? '在' : `不在（返回了 ${collected.join('、')}）`,
+);
+
+check(
+  '⑩-d 三份都有的名字只许出现**一次**（不许重复）',
+  collected.filter((n) => n === 'shared_name').length === 1,
+  'shared_name 出现 1 次',
+  `出现 ${collected.filter((n) => n === 'shared_name').length} 次`,
+);
+
+check(
+  '⑩-e 改动前的已知名字集合**一个都不许少**（原来收着的工具不许被踢出归属表）',
+  MOCK_VIEW.knownNames.every((n) => collected.includes(n)),
+  'knownNames 里每个名字都在结果里',
+  MOCK_VIEW.knownNames.filter((n) => !collected.includes(n)).join('、') || '（一个都没少）',
+);
+
+check(
+  '⑩-f knownNames 为空时也不许只剩空（要落回另外两份）',
+  (() => {
+    const only = collectAllNames(mockAgent({
+      knownNames: [],
+      restrictableNames: ['r_only'],
+      visible: new Map([['v_only', {}]]),
+    }));
+    return only.includes('r_only') && only.includes('v_only');
+  })(),
+  'r_only 与 v_only 都在',
+  (() => {
+    const only = collectAllNames(mockAgent({
+      knownNames: [],
+      restrictableNames: ['r_only'],
+      visible: new Map([['v_only', {}]]),
+    }));
+    return only.join('、');
+  })(),
+);
+
+// ★ 真机形状的 mock（按 lib/index.js 里记的真机读数：restrictable=191 / visible=65 ⇒ 全集 210）：
+//   knownNames 那 200 条**不含 ops_***（会话自己那一层发布的）——
+//   那 10 个**在** restrictableNames 与 visible 里（只是 knownNames 没有）
+//   ⇒ 老口径（只取 knownNames）会漏掉它们，新口径（三份取并）一个不少。
+const REALISHAPE_ALL = Array.from({ length: 210 }, (_, i) => `tool_${i}`);
+const REALISHAPE_MISSING = REALISHAPE_ALL.slice(200);            // 那 10 个（真机上是 ops_*）
+const REALISHAPE_KNOWN = REALISHAPE_ALL.slice(0, 200);           // knownNames：200 条，缺最后 10 个
+const REALISHAPE_RESTRICTABLE = [...REALISHAPE_ALL.slice(0, 181), ...REALISHAPE_MISSING];   // 191 条
+const REALISHAPE_VISIBLE = [...REALISHAPE_ALL.slice(0, 55), ...REALISHAPE_MISSING];         // 65 条
+const realishape = collectAllNames(mockAgent({
+  knownNames: REALISHAPE_KNOWN,
+  restrictableNames: REALISHAPE_RESTRICTABLE,
+  visible: new Map(REALISHAPE_VISIBLE.map((n) => [n, {}])),
+}));
+
+check(
+  '⑩-g 「真机形状」的 view：三份取并 = 210 条（老口径只取 knownNames ⇒ 只有 200 条，漏掉那 10 个）',
+  realishape.length === 210 && REALISHAPE_ALL.every((n) => realishape.includes(n)),
+  '210 条，且 210 个名字一个都不少',
+  `${realishape.length} 条`,
 );
 
 /* ───────────────────────── 收尾 ───────────────────────── */

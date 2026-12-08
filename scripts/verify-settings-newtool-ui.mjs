@@ -13,7 +13,9 @@
  * 外加三条守底线的：
  *   ⑦ **认得出包的组一个字都不许多写**（不许给正常工具加任何提示文字）；
  *   ⑧ 中英文案**两套都齐**（PAGE_COPY / PAGE_COPY_EN 各一份，且非空）；
- *   ⑨ 开关与统计行都在**分组列表下方**（底部状态条内，位置钉死，不许乱放）；
+ *   ⑨ 底部状态条的结构（**2026-12-08 task-39 改口径**）：开关与统计条都在**分组列表下方**
+ *      （位置钉死）；统计面板**永远展开**（展开/收起那几样不许再冒出来）；底部只剩
+ *      **全选 + 保存**两个按钮（「恢复默认」与状态药丸不许再冒出来）；
  *   ⑩ 开关**走现有的保存通道**（宿主表单那条），失败时**说清断在哪一环**。
  *
  * ★ 为什么用**假数据集**、不读真机数据：
@@ -44,6 +46,9 @@ import {
   setHostAmbiguousNames,
 } from '../lib/settings-page.js';
 import { setRuntimeOwnership } from '../lib/packages.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let total = 0;
 const failures = [];
@@ -367,17 +372,70 @@ check(
     && typeof PAGE_COPY_EN[key] === 'string' && PAGE_COPY_EN[key].trim())).join(' | ') || '（无缺）',
 );
 
-/* ───────────────────────── ⑨ 开关的位置 ───────────────────────── */
+/* ───────────────────────── ⑨ 底部状态条的结构 ───────────────────────── */
+
+/*
+ * ★★ 2026-12-08（task-39，t1 改完设置页之后）：这一节改钉**新结构** ——
+ *   ① 统计面板**永远展开** ⇒ 展开/收起那几样（stats-toggle / stats-collapse）
+ *      连同标题行（stats-title）、三角（stats-chevron）**全删了**；
+ *   ② 统计面板的标题行没了 ⇒「上次统计…」挪到「统计」按钮右侧（stats-summary）；
+ *   ③ 底部状态条只剩**两个**按钮（全选 / 保存）⇒「恢复默认」按钮与
+ *      「已全选 / 未全选」那个状态药丸**都删了**。
+ *   ⇒ 老口径那条「分组列表 < 统计行 < 开关」**只保留位置那一半**，
+ *     另外把「已删的那几样不许再冒出来」钉死（不许它们偷偷回来）。
+ */
 
 const switchAt = htmlWithSolo.indexOf('dt-new-tool-default');
 const listAt = htmlWithSolo.indexOf('id="dt-resident-list"');
 const statsAt = htmlWithSolo.indexOf('summary-bar');
 
 check(
-  '⑨ 统计行与开关都在**分组列表下方**（底部状态条内），且开关紧跟统计行',
-  listAt < statsAt && switchAt > statsAt && switchAt !== -1 && listAt !== -1,
-  '分组列表 < 统计行 < 开关',
-  `列表 ${listAt}｜统计行 ${statsAt}｜开关 ${switchAt}`,
+  '⑨.1 统计条与开关都在**分组列表下方**（底部状态条内），且开关紧跟统计条',
+  listAt !== -1 && statsAt !== -1 && switchAt !== -1 && listAt < statsAt && switchAt > statsAt,
+  '分组列表 < 统计条 < 开关',
+  `列表 ${listAt}｜统计条 ${statsAt}｜开关 ${switchAt}`,
+);
+
+/** t1 从统计面板里删掉的那几样（**不许再出现**）。 */
+const REMOVED_STATS_PARTS = ['stats-toggle', 'stats-collapse', 'stats-chevron', 'stats-title'];
+const stillThere = REMOVED_STATS_PARTS.filter((part) => htmlWithSolo.includes(part));
+
+check(
+  '⑨.2 统计面板**永远展开**：t1 删掉的展开/收起那几样一个都不许再出现',
+  stillThere.length === 0,
+  'stats-toggle / stats-collapse / stats-chevron / stats-title 全都不在',
+  stillThere.join(' | ') || '（都不在）',
+);
+
+const statsBodyTag = (htmlWithSolo.match(/<div[^>]*id="dt-stats-body"[^>]*>/) || [''])[0];
+
+check(
+  '⑨.3 统计结果**永远展开**（结果容器不许带 hidden）',
+  statsBodyTag.includes('id="dt-stats-body"') && !/\shidden(\s|=|>)/.test(statsBodyTag),
+  '容器在，且没有 hidden 属性',
+  statsBodyTag || '（没找到那个容器）',
+);
+
+const footActionsHtml = (htmlWithSolo.match(/<div class="foot-actions">([\s\S]*?)<\/div>/) || ['', ''])[1];
+const footActions = [...footActionsHtml.matchAll(/data-action="([^"]+)"/g)].map((m) => m[1]);
+
+check(
+  '⑨.4 底部状态条只剩**两个**按钮：全选（reset）与保存（save）——「恢复默认」删了',
+  footActions.length === 2 && footActions.includes('reset') && footActions.includes('save'),
+  'reset + save 两个',
+  footActions.join(' + ') || '（一个都没有）',
+);
+
+// ★ 状态药丸（「已全选 / 未全选」）原来住在**底部** ⇒ 现在底部不许再有它
+//   （页面上还剩的那一枚在**组头**里，是「已选 N 项」，跟它不是一回事）。
+const footAt = htmlWithSolo.indexOf('panel-foot');
+const footHtml = footAt === -1 ? '' : htmlWithSolo.slice(footAt);
+
+check(
+  '⑨.5 底部状态条里不许再有「已全选 / 未全选」那个状态药丸',
+  !footHtml.includes('count-pill') && !/已全选|未全选/.test(footHtml),
+  '底部没有状态药丸',
+  footHtml.includes('count-pill') ? '有 count-pill' : (/已全选|未全选/.test(footHtml) ? '有「已全选/未全选」' : '没有'),
 );
 
 /* ───────────────────────── ⑩ 走现有的保存通道 ───────────────────────── */
@@ -415,6 +473,71 @@ check(
   'ok=false，reason 里点着名表单 / 插件路由 / 编辑器',
   `ok=${failed.ok}｜reason=${failed.reason}`,
 );
+
+/* ───────────────────────── ⑪ 构建产物：新东西在里面，已删的没残留 ───────────────────────── */
+
+/*
+ * ★ 2026-12-08（task-30，t7 第 4 条验收的落点）：
+ *   设置页改了之后，**浏览器真正跑的那份产物**（lib/client.js）与
+ *   **给人看的预览产物**（docs/settings-preview.html）必须跟上：
+ *     · 新东西搜得到：新备注逐字原文、stats-scan-overlay（浮窗）、STATS_SCAN_POLL_MS；
+ *     · 已删的搜不到：stats-collapse / stats-toggle / dt-intro / note-box /
+ *       「工具调用次数统计」/「恢复默认」。
+ *   ★ 只查**代码**：源码注释里提到旧名字是**文档**（说明「为什么删了」），不算残留。
+ *   ★ 产物是**构建产物**（都不跟踪 git）⇒ 不在时**跳过**，不许因为没构建就报红。
+ */
+
+const ARTIFACT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ARTIFACTS = [
+  path.join(ARTIFACT_DIR, 'lib', 'client.js'),
+  path.join(ARTIFACT_DIR, 'docs', 'settings-preview.html'),
+];
+const REMOVED_SYMBOLS = [
+  'stats-collapse', 'stats-toggle', 'dt-intro', 'note-box', '工具调用次数统计', '恢复默认',
+];
+const REQUIRED_IN_ARTIFACT = [
+  '每天 0 点后才会统计前一天的数据，不含当天数据。你选几天，就显示从昨天往前数几天的数据。',
+  'stats-scan-overlay',
+  'STATS_SCAN_POLL_MS',
+];
+
+/** 一行是不是注释（整行注释 / 块注释里的行）—— 那些行不算「代码残留」。 */
+function isCommentLine(line) {
+  const t = line.trim();
+  return t.startsWith('//') || t.startsWith('*') || t.startsWith('/*');
+}
+
+const missingArtifacts = ARTIFACTS.filter((file) => !fs.existsSync(file));
+
+if (missingArtifacts.length > 0) {
+  console.log(`  [过] ⑪ 构建产物不在（没构建过）⇒ 产物检查跳过：${missingArtifacts.map((f) => path.basename(f)).join('、')}`);
+} else {
+  for (const file of ARTIFACTS) {
+    const text = fs.readFileSync(file, 'utf8');
+    const codeLines = text.split('\n').filter((line) => !isCommentLine(line));
+    const leftovers = REMOVED_SYMBOLS.filter((s) => codeLines.some((line) => line.includes(s)));
+    const absent = REQUIRED_IN_ARTIFACT.filter((s) => !text.includes(s));
+
+    // ★ 逐个打印读数（六个已删符号各多少处代码命中、三个新东西在不在）——
+    //   光看「过了」不够：得能一眼看出**每个**符号的命中数。
+    console.log(`      · ${path.basename(file)} 已删符号代码命中：${REMOVED_SYMBOLS.map((s) => `${s}=${codeLines.filter((line) => line.includes(s)).length}`).join('、')}`);
+    console.log(`      · ${path.basename(file)} 新东西：${REQUIRED_IN_ARTIFACT.map((s) => `${s.slice(0, 10)}…=${text.includes(s) ? '在' : '缺'}`).join('、')}`);
+
+    check(
+      `⑪-a ${path.basename(file)}：已删的符号在**代码**里一个都不许残留`,
+      leftovers.length === 0,
+      '0 处代码命中',
+      leftovers.join(' | ') || '（0 处）',
+    );
+
+    check(
+      `⑪-b ${path.basename(file)}：新东西必须搜得到（新备注逐字原文 / stats-scan-overlay / STATS_SCAN_POLL_MS）`,
+      absent.length === 0,
+      '三个都在',
+      absent.join(' | ') || '（都在）',
+    );
+  }
+}
 
 /* 还原：不给后面的人留残留。 */
 setRuntimeOwnership(null);
