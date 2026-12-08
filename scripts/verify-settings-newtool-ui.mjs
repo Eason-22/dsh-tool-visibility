@@ -13,7 +13,7 @@
  * 外加三条守底线的：
  *   ⑦ **认得出包的组一个字都不许多写**（不许给正常工具加任何提示文字）；
  *   ⑧ 中英文案**两套都齐**（PAGE_COPY / PAGE_COPY_EN 各一份，且非空）；
- *   ⑨ 开关在**统计行下方、分组列表上方**（位置钉死，不许乱放）；
+ *   ⑨ 开关与统计行都在**分组列表下方**（底部状态条内，位置钉死，不许乱放）；
  *   ⑩ 开关**走现有的保存通道**（宿主表单那条），失败时**说清断在哪一环**。
  *
  * ★ 为什么用**假数据集**、不读真机数据：
@@ -374,10 +374,10 @@ const listAt = htmlWithSolo.indexOf('id="dt-resident-list"');
 const statsAt = htmlWithSolo.indexOf('summary-bar');
 
 check(
-  '⑨ 开关在**统计行下方、分组列表上方**（单独一行）',
-  switchAt > statsAt && listAt > switchAt && switchAt !== -1 && listAt !== -1,
-  '统计行 < 开关 < 分组列表',
-  `统计行 ${statsAt}｜开关 ${switchAt}｜列表 ${listAt}`,
+  '⑨ 统计行与开关都在**分组列表下方**（底部状态条内），且开关紧跟统计行',
+  listAt < statsAt && switchAt > statsAt && switchAt !== -1 && listAt !== -1,
+  '分组列表 < 统计行 < 开关',
+  `列表 ${listAt}｜统计行 ${statsAt}｜开关 ${switchAt}`,
 );
 
 /* ───────────────────────── ⑩ 走现有的保存通道 ───────────────────────── */

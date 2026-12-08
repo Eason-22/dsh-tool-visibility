@@ -29,7 +29,7 @@
  *   ③ 两种数据不许混：统计表必须来自统计快照；勾选列表必须来自实时工具表；
  *     快照里有、实时列表里已没有的工具（插件被关掉）不计入「隐藏」。
  *   ④ 口径必须写给人看：渲染结果里必须能找到「哪次统计 / 什么时间窗 / 快照时间」
- *     「不点统计它不会自己更新」「关掉插件后工具会从列表消失」。
+ *     「已排除多少个已下线工具」「关掉插件后工具会从列表消失」。
  *   ⑤ 点一下必须真的取消（2026-12-05 task-44 加的）：「全部勾选」状态下取消一个工具，
  *     框必须真的变成未勾选、它必须真的不再常驻 —— 通配态不许把它加回来；
  *     取消有前缀组里的一个时，同组其余工具仍常驻（不许整组被取消）。
@@ -177,15 +177,19 @@ const MUTATIONS = [
       + "      ? copy.summarySourceNote\n"
       + "        .replace('{days}', String(statsResult.windowDays))\n"
       + "        .replace('{at}', String(statsResult.generatedAt || '未知'))\n"
+      + "        .replace('{removed}', String(removedCount))\n"
       + "      : copy.summarySourceNoteNoRun.replace('{at}', String(snapshotAt || '未知'))),",
     comment: '    /* 变异：这一行已删 */',
     // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
-    //   needle 改的是「哪次统计 / 什么时间窗」那一段（summarySourceNote）
-    //   ⇒ 「勾选状态是实时的」这句话**只**在这一段里 ⇒ 删了它 ④.5 先红。
-    expect: '④.5 页面必须写清勾选状态是实时的 —— 期望 有一句说明「勾选状态是实时的」，实际',
+    //   needle 改的是「哪次统计 / 什么时间窗 / 已排除多少个已下线工具」那一段（summarySourceNote）
+    //   ⇒ 「近 5 天」这句话**只**在这一段里 ⇒ 删了它 ④.1 先红。
+    //   ★★ 2026-12-08（task-40）：「勾选状态是实时的」现在**有两处**（summarySourceNoteNoRun
+    //     与 summaryLiveNote）⇒ 删掉这一段**不再**让 ④.5 变红 ⇒ 这条变异改钉 ④.1
+    //     （④.1 才是这一段独有的那句话；钉 ④.5 就是白测）。
+    expect: '④.1 页面必须写清统计范围（哪次统计 / 什么时间窗） —— 期望 「近 5 天」，实际',
   },
   {
-    name: 'M11 写「哪次统计 / 什么时间窗 / 不点不会自己更新」的那一段（buildStatsPanel）',
+    name: 'M11 写「统计面板的口径说明」的那一段（buildStatsPanel）',
     needle: "    el('p', { className: 'stats-note stats-scope-note' }, result\n"
       + "      ? copy.statsSnapshotNote\n"
       + "        .replace('{days}', String(result.windowDays))\n"
@@ -193,9 +197,11 @@ const MUTATIONS = [
       + "      : copy.statsNoRunNote.replace('{at}', String(state?.snapshotGeneratedAt || '未知'))),",
     comment: '    /* 变异：这一行已删 */',
     // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
-    //   needle 改的是统计面板的「口径说明」那一段（statsSnapshotNote）
-    //   ⇒ 「统计范围 N 天」这句话**只**在这一段里 ⇒ 删了它 ④.1 先红。
-    expect: '④.1 页面必须写清统计范围（哪次统计 / 什么时间窗） —— 期望 「统计范围 5 天」，实际',
+    //   needle 改的是统计面板的「口径说明」那一段（statsSnapshotNote / statsNoRunNote）
+    //   ⇒ 「还没统计过……采集快照」这句话**只**在这一段里 ⇒ 删了它 ④.6 先红。
+    //   ★★ 2026-12-08（task-40）：这一段原来写的是「统计范围 N 天」，用户已换新文案
+    //     （task-38）⇒ 钉 ④.1 就是钉了一句**已经不存在**的话 ⇒ 改钉 ④.6（这一段独有的那句）。
+    expect: '④.6 还没点过统计时，页面必须说清现在显示的是采集快照的账 —— 期望 有一句说明「还没统计过……采集快照」，实际',
   },
   {
     name: 'M12 取消「点名式组」里的工具时关掉「全部勾选」通配的那一行（toggleSelection 的 group-tool 分支）',
@@ -839,27 +845,27 @@ function runAssertions() {
   console.log('');
   console.log('④ 口径必须写给人看（这些数是哪来的，页面上必须写清楚）');
 
-  const snapshotAtRe = new RegExp(`快照生成于\\s*${SNAPSHOT_AT.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
+  const snapshotAtRe = new RegExp(`用你上次\\s*${SNAPSHOT_AT.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
 
   check(
     '④.1 页面必须写清统计范围（哪次统计 / 什么时间窗）',
-    /统计范围\s*5\s*天/.test(htmlAll),
-    '「统计范围 5 天」',
-    /统计范围\s*5\s*天/.test(htmlAll) ? '在' : '不在',
+    /近\s*5\s*天/.test(htmlAll),
+    '「近 5 天」',
+    /近\s*5\s*天/.test(htmlAll) ? '在' : '不在',
   );
 
   check(
     '④.2 页面必须写清快照时间',
     snapshotAtRe.test(htmlAll),
-    `「快照生成于 ${SNAPSHOT_AT}」`,
+    `「用你上次 ${SNAPSHOT_AT}」`,
     snapshotAtRe.test(htmlAll) ? '在' : '不在',
   );
 
   check(
-    '④.3 页面必须写清「不点统计它不会自己更新」',
-    /不点[^。]{0,12}不会自己更新/.test(htmlAll),
-    '有一句说明「不点「统计」它不会自己更新」',
-    /不点[^。]{0,12}不会自己更新/.test(htmlAll) ? '有' : '没有',
+    '④.3 页面必须写清「已排除多少个已下线工具」',
+    /已排除/.test(htmlAll) && /个已下线工具/.test(htmlAll),
+    '有一句说明「已排除 N 个已下线工具」',
+    /已排除/.test(htmlAll) && /个已下线工具/.test(htmlAll) ? '有' : '没有',
   );
 
   check(
