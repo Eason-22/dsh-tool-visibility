@@ -381,6 +381,14 @@ try {
   oldMod = null;
 }
 
+// ★ 2026-12-09（t8）：HEAD 现在**本身就是新口径**（「官方包判定改成按作者标识」那次改动已提交）
+//   ⇒ `git show HEAD:...` 取到的是新实现，既没有旧名单（OFFICIAL_BUNDLES）也没有旧函数
+//   （isOfficialBundle）。这不是「改后坏了」，而是**没有「改前」可比** ——
+//   按下面那句「取不到改前版本 ⇒ 跳过」处理，不许在这里抛 TypeError。
+if (oldMod && typeof oldMod.isOfficialBundle !== 'function' && !Array.isArray(oldMod.OFFICIAL_BUNDLES)) {
+  oldMod = null;
+}
+
 if (!oldMod) {
   console.log('  [跳过] ⑳-d：git 历史里取不到「改前」那版实现（已提交）⇒ 没法做前后逐包对比');
 } else {

@@ -44,10 +44,13 @@ import {
   buildGroups,
   buildRows,
   buildViewModel,
+  computeDisplayOrder,
+  displayOrderOf,
   fetchLiveOwnership,
   filterGroups,
   getHostRestrictableNames,
   groupToolNames,
+  invalidateDisplayOrder,
   renderToHtml,
   selectionToConfig,
   setHostRestrictableNames,
@@ -152,6 +155,16 @@ const MUTATIONS = [
     //     （⑨.8）—— 因为「不可取消」那一组的组头禁用态改由它自己的标记决定
     //     （group.unremovable），不再依赖 groupIsAllUnrestrictable。
     expect: '⑨.8 整组都是🟡时组头底下写清了原因 —— 期望 页面里有那句话，实际',
+  },
+  {
+    name: 'M9 搜索时又排一遍（把「套快照」换成「按筛过的组重算」）',
+    // ★ 2026-12-09（t10 / F2，验收人指出）：这条变异就是「搜索时会重排」那个 bug 本身 ——
+    //   它必须被 ⑪.7 当场抓住（⑪.7 的判据是「搜索后顺序是未搜索顺序的子序列」，与具体数据无关）。
+    //   ⚠ 这里替换进去的**不是注释**（字段名叫 comment，但内容会被原样写回文件）：
+    //     写一行与 needle 等价的「按筛过的组重算」的代码。
+    needle: '  const sortedGroups = applyDisplayOrder(filteredGroups, displayOrder);',
+    comment: '  const sortedGroups = applyDisplayOrder(filteredGroups, computeDisplayOrder(filteredGroups.map((group) => ({ ...group, allNames: group.names })), rows, selection, { unrestrictable: unrestrictableSet }));',
+    expect: '⑪.7 搜索只筛不重排：搜索后的组顺序必须是未搜索顺序的**子序列**（且确实筛到了 ≥2 组） —— 期望',
   },
 ];
 
@@ -1640,5 +1653,206 @@ check(
 
 // 还原：不给后面的人留残留。
 setHostRestrictableNames(null);
+
+/* ═══════════ ⑪ 显示顺序：按调用次数排、且**只在打开时算一次**（2026-12-09 t8） ═══════════ */
+
+console.log('');
+console.log('⑪ 显示顺序：包三段按调用次数、包内两段按调用次数，且**只在打开时算一次**（勾选不重排）');
+
+// 夹具：五个包，调用数故意拉开 —— pkg-a 的**全部**之和最大（2100），但**已勾选**之和很小（100）。
+const ROWS_ORDER = {
+  packages: [
+    pkgRow('pkg-a', ['a1', 'a2', 'a3'], 2100),
+    pkgRow('pkg-b', ['b1', 'b2'], 505),
+    pkgRow('pkg-c', ['c1'], 57),
+    pkgRow('pkg-e', ['e1', 'e0', 'e2'], 57),
+    pkgRow('pkg-z', ['z0', 'z9'], 0),
+  ],
+  tools: [],
+  anomalies: [],
+  toolCalls: {
+    a1: 100, a2: 1000, a3: 1000,
+    b1: 500, b2: 5,
+    c1: 57,
+    e1: 50, e0: 0, e2: 7,
+    z0: 0, z9: 0,
+  },
+};
+// 勾选：pkg-b 全勾；pkg-a 只勾 a1（a2/a3 收起）；pkg-c / pkg-e / pkg-z 一个都没勾。
+const SEL_ORDER = { hiddenTools: ['a2', 'a3', 'c1', 'e0', 'e1', 'e2', 'z0', 'z9'] };
+// 全都不勾（用来验「重新打开后按新的勾选状态重算」）。
+const SEL_ALL_OFF = { hiddenTools: ['a1', 'a2', 'a3', 'b1', 'b2', 'c1', 'e0', 'e1', 'e2', 'z0', 'z9'] };
+
+const groupsOrder = buildGroups(ROWS_ORDER);
+const order1 = computeDisplayOrder(groupsOrder, ROWS_ORDER, SEL_ORDER);
+
+check(
+  '⑪.1 包三段：有勾选的包在前（按已勾选之和降序），一个都没勾的在后（按全部之和降序）',
+  JSON.stringify(order1.packages) === JSON.stringify(['pkg-b', 'pkg-a', 'pkg-c', 'pkg-e', 'pkg-z']),
+  '["pkg-b","pkg-a","pkg-c","pkg-e","pkg-z"]',
+  JSON.stringify(order1.packages),
+);
+check(
+  '⑪.2 部分勾选的包按「**已勾选**工具之和」排，不是按全部之和（pkg-a 全部 2100，已勾选只有 100）',
+  order1.packages.indexOf('pkg-b') < order1.packages.indexOf('pkg-a'),
+  'pkg-b（已勾选 505）排在 pkg-a（已勾选 100）前面',
+  `pkg-b 第 ${order1.packages.indexOf('pkg-b')} 名 / pkg-a 第 ${order1.packages.indexOf('pkg-a')} 名`,
+);
+check(
+  '⑪.3 包内两段：已勾选的在上（次数降序），未勾选的在下（次数降序）；并列按名字，0 次沉底',
+  JSON.stringify(order1.tools['pkg-a']) === JSON.stringify(['a1', 'a2', 'a3'])
+    && JSON.stringify(order1.tools['pkg-b']) === JSON.stringify(['b1', 'b2'])
+    && JSON.stringify(order1.tools['pkg-e']) === JSON.stringify(['e1', 'e2', 'e0'])
+    && JSON.stringify(order1.tools['pkg-z']) === JSON.stringify(['z0', 'z9']),
+  'pkg-a=[a1,a2,a3]（a1 已勾选排最前，a2/a3 各 1000 次也只能在下段）/ pkg-e=[e1,e2,e0]（0 次沉底）/ pkg-z=[z0,z9]',
+  JSON.stringify(order1.tools),
+);
+
+/** 渲染结果里组头的顺序（组头那一句 span）。 */
+const groupHeaderOrder = (html) => {
+  const out = [];
+  const re = /<span class="(?:pkg-name|pkg-category) group-prefix">([^<]*)<\/span>/g;
+  let hit = null;
+  const text = String(html || '');
+  while ((hit = re.exec(text)) !== null) out.push(hit[1]);
+  return out;
+};
+
+const vmOrderA = buildViewModel({ rows: ROWS_ORDER, selection: SEL_ORDER, query: '' });
+const htmlOrderA = renderToHtml(vmOrderA);
+const orderRenderedA = groupHeaderOrder(htmlOrderA);
+check(
+  '⑪.4 渲染出来的组顺序 = 排序快照（pkg-b 在最前，pkg-z 沉底）',
+  JSON.stringify(orderRenderedA) === JSON.stringify(['pkg-b', 'pkg-a', 'pkg-c', 'pkg-e', 'pkg-z']),
+  '与快照逐项一致',
+  JSON.stringify(orderRenderedA),
+);
+
+// ★ 关键：模拟一次勾选（把 a1 也收起）⇒ 顺序**一个都不许动**（这是用户最在意的「不要跳」）。
+const vmOrderB = buildViewModel({ rows: ROWS_ORDER, selection: { hiddenTools: [...SEL_ORDER.hiddenTools, 'a1'] }, query: '' });
+const orderRenderedB = groupHeaderOrder(renderToHtml(vmOrderB));
+check(
+  '⑪.5 勾选变化后顺序**完全没动**（快照只在打开时算一次，列表不许跳来跳去）',
+  JSON.stringify(orderRenderedB) === JSON.stringify(orderRenderedA),
+  '与勾选前完全一致',
+  JSON.stringify(orderRenderedB),
+);
+
+// ★ 重新打开（invalidate）⇒ 按**当前**勾选状态重算：全不勾时按全部之和 ⇒ pkg-a（2100）回到第一。
+invalidateDisplayOrder(ROWS_ORDER);
+const vmOrderC = buildViewModel({ rows: ROWS_ORDER, selection: SEL_ALL_OFF, query: '' });
+const orderRenderedC = groupHeaderOrder(renderToHtml(vmOrderC));
+check(
+  '⑪.6 重新打开后按新的勾选状态重算（全不勾 ⇒ 按全部之和：pkg-a 2100 排第一）',
+  JSON.stringify(orderRenderedC) === JSON.stringify(['pkg-a', 'pkg-b', 'pkg-c', 'pkg-e', 'pkg-z']),
+  '["pkg-a","pkg-b","pkg-c","pkg-e","pkg-z"]',
+  JSON.stringify(orderRenderedC),
+);
+
+// ★★ F2（2026-12-09，验收人指出）：旧写法把「搜索后的组顺序」写死成一份具体数组 ——
+//   搜索后各组按调用数重算**碰巧**也是那个顺序，于是「搜索时又排一遍」这个错误照样全绿。
+//   现在改成**不依赖具体数据**的判据：搜索后的相对顺序必须是**未搜索顺序的子序列**。
+//   夹具只负责让搜索**确实筛掉一些组、又留下 ≥2 组**（否则断言空转），顺序由判据说了算。
+const ROWS_SEARCH = {
+  packages: [
+    pkgRow('pkg-a', ['a_high', 'a_hidden'], 1005),
+    pkgRow('pkg-b', ['b_hidden_pick', 'b_other'], 501),
+    pkgRow('pkg-c', ['c_side'], 1),
+  ],
+  tools: [],
+  anomalies: [],
+  toolCalls: { a_high: 1000, a_hidden: 5, b_hidden_pick: 500, b_other: 1, c_plain: 1 },
+};
+// 勾选：a_high / b_hidden_pick 已勾选，其余收起。
+// ⇒ 未搜索时：pkg-a（已勾选 1000）→ pkg-b（已勾选 500）→ pkg-c（一个没勾，全部 1）。
+const SEL_SEARCH = { hiddenTools: ['a_hidden', 'b_other', 'c_side'] };
+
+/** 判「子序列」：subset 的每一项都按顺序出现在 full 里。 */
+const isSubsequence = (subset, full) => {
+  let at = 0;
+  for (const item of subset) {
+    while (at < full.length && full[at] !== item) at += 1;
+    if (at >= full.length) return false;
+    at += 1;
+  }
+  return true;
+};
+
+const groupsSearch = buildGroups(ROWS_SEARCH);
+invalidateDisplayOrder(ROWS_SEARCH);
+const orderNoSearch = groupHeaderOrder(renderToHtml(
+  buildViewModel({ rows: ROWS_SEARCH, selection: SEL_SEARCH, query: '' }),
+));
+invalidateDisplayOrder(ROWS_SEARCH);
+// 搜 'n'：只命中 a_hidden / b_hidden_pick（pkg-a、pkg-b 各留 1 个工具；pkg-c 整组不出现）。
+const orderSearched = groupHeaderOrder(renderToHtml(
+  buildViewModel({ rows: ROWS_SEARCH, selection: SEL_SEARCH, query: 'n' }),
+));
+check(
+  '⑪.7 搜索只筛不重排：搜索后的组顺序必须是未搜索顺序的**子序列**（且确实筛到了 ≥2 组）',
+  orderSearched.length >= 2
+    && orderSearched.length < orderNoSearch.length
+    && isSubsequence(orderSearched, orderNoSearch),
+  `≥2 组、比未搜索少、且是 [${orderNoSearch.join(',')}] 的子序列`,
+  `[${orderSearched.join(',')}]（未搜索 [${orderNoSearch.join(',')}]）`,
+);
+// ★★ 反向验证（证明这条判据不是空转）：故意按**筛过的组**再排一遍（=那个 bug 的做法），
+//   顺序就不再是未搜索顺序的子序列 ⇒ ⑪.7 会红。M9 变异进一步证明：在实现里真这么改，
+//   --mutate 跑出来就是 ⑪.7 变红（不是只在这段代码里自说自话）。
+//   ★ 「搜索时又排一遍」在实现里的写法 = 拿**筛过的组**重算；而筛过的组只剩「看得见的」
+//     那几个工具（allNames 也只剩它们）⇒ 部分勾选的包会被算成「一个都没勾」，段位就变了。
+const narrowedVisible = filterGroups(groupsSearch, 'n').map((g) => ({ ...g, allNames: g.names }));
+const wrongSearchedOrder = computeDisplayOrder(narrowedVisible, ROWS_SEARCH, SEL_SEARCH);
+check(
+  '⑪.7b 反向验证：搜索时若又排一遍（按筛过的组重算），顺序就不再是子序列 —— 这条判据咬得住',
+  wrongSearchedOrder.packages.length >= 2
+    && !isSubsequence(wrongSearchedOrder.packages, orderNoSearch),
+  `重算顺序 [${[...wrongSearchedOrder.packages].join(',')}] 不是子序列（⑪.7 会红）`,
+  `[${[...wrongSearchedOrder.packages].join(',')}]（未搜索 [${orderNoSearch.join(',')}]）`,
+);
+
+// ★ 「不可取消」组：固定第一；组内的工具也按调用数降序（不是按名字）。
+const rowsLockedCalls = {
+  ...ROWS_ORDER,
+  toolCalls: { ...ROWS_ORDER.toolCalls, lk1: 2, lk2: 9, lk3: 0 },
+};
+const groupsLocked = [
+  ...groupsOrder,
+  {
+    kind: 'group', id: LOCKED_GROUP_ID, prefix: '', package: '', label: '不可取消',
+    solo: false, unremovable: true,
+    names: ['lk1', 'lk2', 'lk3'],
+    allNames: ['lk1', 'lk2', 'lk3'],
+    tools: [{ id: 'lk1', calls: 2 }, { id: 'lk2', calls: 9 }, { id: 'lk3', calls: 0 }],
+    calls: 11, toolCount: 3, locked: false,
+  },
+];
+const orderLocked = computeDisplayOrder(groupsLocked, rowsLockedCalls, SEL_ORDER);
+check(
+  '⑪.8 「不可取消」固定第一，组内也按调用数降序（lk2 9 次 > lk1 2 次 > lk3 0 次）',
+  orderLocked.packages[0] === LOCKED_GROUP_ID
+    && JSON.stringify(orderLocked.tools[LOCKED_GROUP_ID]) === JSON.stringify(['lk2', 'lk1', 'lk3']),
+  `「不可取消」第一 + 组内 [lk2,lk1,lk3]`,
+  `第一=${orderLocked.packages[0]} / 组内=${JSON.stringify(orderLocked.tools[LOCKED_GROUP_ID])}`,
+);
+
+// ★ 快照机制本身：同一份 rows 只算一次；invalidate 之后才重算。
+const memoRows = { ...ROWS_ORDER };
+const firstOrder = displayOrderOf(memoRows, () => computeDisplayOrder(groupsOrder, memoRows, SEL_ORDER));
+const sameOrder = displayOrderOf(memoRows, () => computeDisplayOrder(groupsOrder, memoRows, SEL_ALL_OFF));
+check(
+  '⑪.9 同一份 rows 上快照只算一次（第二次就算给不同的勾选也返回同一份 ⇒ 勾选不会触发重排）',
+  firstOrder === sameOrder && JSON.stringify(firstOrder.packages) === JSON.stringify(order1.packages),
+  '同一个对象、顺序不变',
+  `${firstOrder === sameOrder ? '同一个对象' : '换了新对象'} / ${JSON.stringify(firstOrder.packages)}`,
+);
+invalidateDisplayOrder(memoRows);
+const refreshedOrder = displayOrderOf(memoRows, () => computeDisplayOrder(groupsOrder, memoRows, SEL_ALL_OFF));
+check(
+  '⑪.10 重新打开（invalidate）之后才重算（全不勾 ⇒ pkg-a 第一，且换了新对象）',
+  refreshedOrder !== firstOrder && refreshedOrder.packages[0] === 'pkg-a',
+  '新对象 + pkg-a 第一',
+  `${refreshedOrder !== firstOrder ? '新对象' : '旧对象'} / ${refreshedOrder.packages[0]}`,
+);
 
 finish('verify-settings-groups');
