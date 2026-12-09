@@ -1,5 +1,8 @@
 name: Release
 
+# 2026-12-09：重新提交一次，让 GitHub 把这个工作流索引进「Actions」列表。
+# （首版发布时发现：通过 GitHub Git Data API 推送的工作流文件，GitHub 没在 Actions 里列出。）
+
 # 触发条件：只在「发布 Release」时跑（草稿不触发，点 Publish 才触发）。
 # 这是 npm 发布的唯一扳机 —— Release 一发布，这个工作流就自己跑测试、核对版本号、发 npm。
 on:
