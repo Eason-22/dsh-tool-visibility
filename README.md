@@ -353,3 +353,10 @@ When you have changed this plugin and want to prove "the tools really work", fol
    Do not actually perform the action: do not write the clipboard, do not click a window, do not type, do not start or stop apps.
 
 Why these two rules cannot be skipped: the point of real testing is **to assign responsibility to the plugin**. Side effects pollute the user's environment and make "who did it" unclear.
+
+## Measurements
+
+Every number quoted in this README, in `CHANGELOG.md` and in the release notes — tokens saved, how many packages were scanned, real-machine readings — comes from a record file under [`docs/measurements/`](./docs/measurements/). That directory has its own [README](./docs/measurements/README.md) describing what a record must contain (date, version, environment, the exact criterion, the raw output, the conclusion, what was *not* covered).
+
+If you ever see a number here that you cannot trace to a file in that directory, treat it as stale and say so — a figure without a record is worse than no figure at all.
+

@@ -1,0 +1,62 @@
+name: Bug report
+description: 报告这个插件的一个问题
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。填得越具体越快定位 —— 尤其是**工具表**和**设置页截图**。
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么
+      description: 你看到了什么？期望是什么？
+      placeholder: 比如「勾选了某个工具，但它在下一轮对话里又不见了」
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从打开 DSH 开始，一步步写
+      placeholder: |
+        1. 打开设置 → 工具可见性
+        2. 勾选 xx
+        3. 保存后新建对话
+        4. 看到 …
+    validations:
+      required: true
+  - type: input
+    id: plugin-version
+    attributes:
+      label: 插件版本
+      description: 设置页顶部或 `npm ls dsh-tool-visibility` 里能看到
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: dsh-version
+    attributes:
+      label: DSH 版本
+      placeholder: 0.2.1-rc.2
+    validations:
+      required: false
+  - type: dropdown
+    id: os
+    attributes:
+      label: 系统
+      options:
+        - Windows 桌面端
+        - macOS 桌面端
+        - Linux 桌面端
+        - WSL 里的 dsh web
+        - 其它
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 截图 / 读数 / 日志
+      description: 设置页截图、终端里的报错、或 `tool_visibility_status` 的输出
+    validations:
+      required: false

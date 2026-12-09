@@ -1,0 +1,26 @@
+# 插件市场条目草稿（awesome-dsh-plugin）
+#
+# 用途：提交到 awesome-dsh-plugin/awesome-dsh-plugin 的
+#      data/plugins/Eason-22__dsh-tool-visibility.yml
+#
+# 状态：**未提交**（本插件首次发版时一起提）。
+#
+# 格式硬要求（站点 CI）：description.en / description.zh 必须是**单行**标量；
+# 写成 `|` / `|-` 多行块会被 scripts/generate-readme.mjs 直接拒绝
+#（"description.en" must be a single line），PR 挂在第 9 步 `READMEs match data/plugins`。
+# 另：description.en 必须以句号结尾；描述里每个具体声明都要能在代码里对上。
+#
+# 卖点口径（用户 2026-12-09 给的方向，逐条对应到代码）：
+#   ① 统计工具调用情况 → 你据此选择常驻哪些（对应「调用统计」页 + 常驻勾选）
+#   ② 不勾选的工具被收起 → 省掉常驻工具定义（对应收窄：只把 deny 名单交给宿主）
+#   ③ 收起不等于不可用 → 仍可通过本插件代理通道临时调用一次，用完继续收起
+#      （对应 tool_visibility_invoke：临时解封 → 调用 → 重新收窄）
+#   ④ 统计只帮判断、不参与判定（对应「统计不参与判定」这条安全底线）
+
+name: dsh-tool-visibility
+url: https://github.com/Eason-22/dsh-tool-visibility
+category: tools
+
+description:
+  en: "DeepSeek Harness plugin: it narrows the tool list sent to the model down to the tools you actually use. It counts how often each tool is called, you pick the resident ones in the settings page by call volume, and everything you leave unticked gets hidden — every tool definition you drop is tokens saved on every turn. Hidden does not mean unavailable: a hidden tool is still callable through this plugin's proxy channel, one call at a time, and it goes back to hidden afterwards with no configuration change needed. Narrowing only touches the list the model sees; it never changes a tool's permission, guard or approval path, and any failure passes the full list through instead of half-narrowing a session. The settings page has two tabs, call stats and resident selection; the statistics exist only to help you decide and never take part in the decision."
+  zh: "DSH 插件：把每次请求里发给模型的工具定义，收窄成你真正在用的那些。它统计每个工具被调用的次数，你在设置页按调用量挑出要常驻的，没勾的就收起来——少一条工具定义，每轮就少烧一份 token。收起不等于不能用：被收起的工具仍可通过本插件的代理通道调用，一次一个，用完自动回到收起状态，不需要改任何配置。收窄只动「给模型看的清单」，不改变工具自己的权限、守卫与审批；任何异常一律原样放行，不会出现收了一半把会话弄瘫。设置页分「调用统计」和「常驻勾选」两页：统计只用来帮你判断勾什么，不参与任何判定。"
