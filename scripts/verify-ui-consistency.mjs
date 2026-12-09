@@ -62,14 +62,18 @@ import { fileURLToPath } from 'node:url';
 
 import {
   PAGE_COPY,
+  PAGE_COPY_EN,
   buildGroups,
   buildRows,
   buildViewModel,
   computeStats,
+  copyForLanguage,
   currentToolTable,
   localTodayKey,
   materializeSelection,
+  pageCopy,
   renderToHtml,
+  resolveLanguageTag,
   selectionFromConfig,
   selectionToConfig,
   shiftLocalDateKey,
@@ -138,7 +142,9 @@ const MUTATIONS = [
   },
   {
     name: 'M5 组头画包名的那一行（buildViewModel 的 groupRow）',
-    needle: "    headerParts.push(el('span', { className: 'pkg-name group-prefix' }, groupName));",
+    // ★ 2026-12-09（t1/t2）：组头从「中文名 · 包名」两段改成**只有完整包名**一段 ⇒
+    //   needle 重锚到那一行 push（注释掉它 ⇒ 组头一段都不画 ⇒ ②.1 先红）。
+    needle: "    headerParts.push(el('span', { className: groupIsCategory ? 'pkg-category group-prefix' : 'pkg-name group-prefix' }, label));",
     comment: '    /* 变异：这一行已删 */',
     // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
     //   needle 改的是「组头画包名」那一行 ⇒ 这条钉的是 ②.1（组头必须画出来）。
@@ -297,6 +303,9 @@ function runMutationSelfTest() {
   let controlOk = false;
   try {
     fs.cpSync(path.join(repo, 'lib'), path.join(tmp, 'lib'), { recursive: true });
+    // ★ 2026-12-09（t2）：settings-page.js 现在从 ../locale/*.json 读词条
+    //   ⇒ 副本必须带上 locale/，否则副本一启动就 import 失败（恒红 ⇒ 变异全假绿）。
+    fs.cpSync(path.join(repo, 'locale'), path.join(tmp, 'locale'), { recursive: true });
     // ★ scripts/ 要拷**全量**（不是只拷这一个脚本）：
     //   副本里只放 1 个脚本 ⇒ 「数文件」那类断言必然红 ⇒ 副本恒红 ⇒
     //   「抓住变异」这件事跟变异无关（恒红 ⇒ 恒过 = 假绿）。
@@ -1539,6 +1548,119 @@ function runAssertions() {
       );
     }
   }
+
+  /* ═══════════ ⑨ 文案词条：真身在 locale/*.json，语言由宿主语言服务定，缺键有兜底 ═══════════ */
+
+  console.log('');
+  console.log('⑨ 文案词条：真身在 locale/zh.json + locale/en.json，运行时按宿主语言取，缺键有兜底');
+
+  const localeDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'locale');
+  const readLocale = (name) => JSON.parse(fs.readFileSync(path.join(localeDir, name), 'utf8'));
+  const zhFile = readLocale('zh.json');
+  const enFile = readLocale('en.json');
+  const zhKeys = Object.keys(zhFile).sort();
+  const enKeys = Object.keys(enFile).sort();
+
+  check(
+    '⑨.1 两份词条的键**完全一一对应**（少一个 / 多一个都判失败）',
+    zhKeys.length > 0 && zhKeys.join('\n') === enKeys.join('\n'),
+    `${zhKeys.length} 个键完全一致`,
+    `zh ${zhKeys.length} 键 / en ${enKeys.length} 键`,
+  );
+
+  const zhMismatch = zhKeys.filter((key) => PAGE_COPY[key] !== zhFile[key]);
+  const enMismatch = enKeys.filter((key) => PAGE_COPY_EN[key] !== enFile[key]);
+  check(
+    '⑨.2 运行时词条表与 locale 文件**逐键逐字相同**（抽取是纯搬家，没改一个字）',
+    zhMismatch.length === 0 && enMismatch.length === 0,
+    '0 处不同',
+    `zh 不同 ${zhMismatch.length} 处 / en 不同 ${enMismatch.length} 处`,
+  );
+
+  const badValues = zhKeys.filter((key) => {
+    const zh = zhFile[key];
+    const en = enFile[key];
+    return typeof zh !== 'string' || zh === '' || zh === key
+      || typeof en !== 'string' || en === '' || en === key;
+  });
+  check(
+    '⑨.3 没有空值、也没有裸键名（值非空且不等于键名本身）',
+    badValues.length === 0,
+    '0 个',
+    JSON.stringify(badValues.slice(0, 10)),
+  );
+
+  const enCtx = { locale: { getLocale: () => ({ locale: 'en-US' }) } };
+  const zhCtx = { locale: { getLocale: () => ({ locale: 'zh-CN' }) } };
+  check(
+    '⑨.4 宿主说英文 ⇒ 页面取英文词条（标题是英文那份，不是代码里写死的）',
+    pageCopy(enCtx).title === PAGE_COPY_EN.title && pageCopy(enCtx).title !== PAGE_COPY.title,
+    PAGE_COPY_EN.title,
+    pageCopy(enCtx).title,
+  );
+  check(
+    '⑨.5 宿主说中文 ⇒ 页面取中文词条',
+    pageCopy(zhCtx).title === PAGE_COPY.title,
+    PAGE_COPY.title,
+    pageCopy(zhCtx).title,
+  );
+
+  const brokenCtx = { locale: { getLocale: () => { throw new Error('locale service down'); } } };
+  const brokenCopy = pageCopy(brokenCtx);
+  const brokenEmpty = zhKeys.filter((key) => typeof brokenCopy[key] !== 'string' || brokenCopy[key] === '');
+  check(
+    '⑨.6 降级：语言服务抛错 ⇒ 退回内置中文词条，一个空值都没有（不抛错、不空白）',
+    brokenEmpty.length === 0 && brokenCopy.title === PAGE_COPY.title,
+    '全部有值且是中文默认',
+    `空值 ${brokenEmpty.length} 个`,
+  );
+  check(
+    '⑨.7 降级：认不出的语言 / 没有语言服务 ⇒ 退回中文默认（copyForLanguage）',
+    copyForLanguage('xx').title === PAGE_COPY.title
+      && copyForLanguage(undefined).title === PAGE_COPY.title
+      && copyForLanguage('en').title === PAGE_COPY_EN.title,
+    '未知语言 = 中文，en = 英文',
+    `${copyForLanguage('xx').title} / ${copyForLanguage('en').title}`,
+  );
+
+  // ★ 原本「某句话写死在代码里」的检查 → 改成「该键在 locale 文件里且值相同」（用户拍板的口径）。
+  const settingsSource = fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'lib', 'settings-page.js'),
+    'utf8',
+  );
+  check(
+    '⑨.8 文案不在代码里：PAGE_COPY 只剩导入（没有对象字面量），句子在 locale/zh.json 里逐字有',
+    !/export const PAGE_COPY = Object\.freeze\(\{\s*\n/.test(settingsSource)
+      && settingsSource.includes('export const PAGE_COPY = Object.freeze({ ...ZH_DICTIONARY });')
+      && settingsSource.includes('export const PAGE_COPY_EN = Object.freeze({ ...EN_DICTIONARY });')
+      && zhFile.title === '哪些工具常驻？'
+      && zhFile.navLabel === '工具可见性'
+      && zhFile.categoryHostBuiltin === '宿主内置',
+    '源码里只有导入、locale/zh.json 里逐字有那三句',
+    `字面量残留=${/export const PAGE_COPY = Object\.freeze\(\{\s*\n/.test(settingsSource)}, 导入=${settingsSource.includes('...ZH_DICTIONARY')}`,
+  );
+
+  const enVm = buildViewModel({
+    rows: ROWS_A,
+    copy: PAGE_COPY_EN,
+    selection: selectionFromConfig({}),
+    query: '',
+  });
+  const enHtml = renderToHtml(enVm);
+  check(
+    '⑨.9 英文词条真的画进页面（列表标题 / 搜索提示是英文），页面里没有出现任何词条键名',
+    enHtml.includes(PAGE_COPY_EN.listTitle)
+      && enHtml.includes(PAGE_COPY_EN.searchPlaceholder)
+      && !enHtml.includes(PAGE_COPY.listTitle)
+      && !enHtml.includes(PAGE_COPY.searchPlaceholder)
+      && !enHtml.includes('residentAria')
+      && !enHtml.includes('groupResidentAria')
+      && !enHtml.includes('categoryHostBuiltin'),
+    '英文文案在、中文文案与 3 个键名都不在',
+    `英文在=${enHtml.includes(PAGE_COPY_EN.listTitle)}, 中文泄漏=${
+      enHtml.includes(PAGE_COPY.listTitle) || enHtml.includes(PAGE_COPY.searchPlaceholder)}, 键名泄漏=${
+      ['residentAria', 'groupResidentAria', 'categoryHostBuiltin'].filter((key) => enHtml.includes(key)).join(',') || '无'}`,
+  );
 
   finish('verify-ui-consistency');
 }

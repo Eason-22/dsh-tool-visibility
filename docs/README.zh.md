@@ -225,7 +225,7 @@ tool_visibility_invoke({ tool: "cua_driver_native__click", arguments: { x: 100, 
 
 ## 自检
 
-`scripts/` 下现在有 **49 条**自检（48 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），一条命令跑完：
+`scripts/` 下现在有 **50 条**自检（49 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），一条命令跑完：
 
 ```bash
 node scripts/run-all-checks.mjs            # 跑全部，逐条报过/挂，末尾给总数
@@ -234,7 +234,7 @@ node scripts/run-all-checks.mjs --verbose  # 顺带把每条的输出也打出�
 
 任一脚本退出码非 0 即未通过。**规矩：`verify-host-link` 不通过时不许声称「改完生效了」**——那说明宿主跑的是另一份副本。
 
-要单跑某一条（下面 49 条是 `ls scripts/verify-*` 的真实清单，与仓库里实际存在的文件一一对应）：
+要单跑某一条（下面 50 条是 `ls scripts/verify-*` 的真实清单，与仓库里实际存在的文件一一对应）：
 
 ```bash
 node scripts/verify-artifact-freshness.mjs        # 产物 lib/client.js 里烘的包判定表过期了要能被发现
@@ -247,7 +247,7 @@ node scripts/verify-host-link.mjs                 # 宿主加载的是软链、�
 node scripts/verify-host-restrict-report.mjs      # 「宿主拒绝收窄」那条路 + 老字段读时迁移：一个名字收不掉不许拖垮全部收窄
 node scripts/verify-host-table-epoch.mjs          # 宿主工具表「纪元口径」（不拿子代理的窄表当权威）
 node scripts/verify-inventory.mjs                 # 设置页的插件包列表走宿主实时清单，取不到时安全降级
-node scripts/verify-known-runtime-publishers.mjs  # 「已知运行时发布者」清单过期时红灯
+node scripts/verify-known-runtime-publishers.mjs  # 运行时读到的工具名与那个包自己的源码对得上
 node scripts/verify-list-hidden.mjs               # tool_visibility_list 的两条命脉（能列出被收起的工具）
 node scripts/verify-live-narrow.mjs               # 真机收窄证据（只读）：runtime.json + 会话归档
 node scripts/verify-lock-ask-user-question.mjs     # 「ask_user_question 进锁」：锁赢过用户名单，设置页里灰掉
@@ -301,24 +301,41 @@ node scripts/verify-volatile-form.mjs             # 用宿主真实的 volatileF
 结果就是：归属系统拿不到它们的名字，**任何「按名字推断」的办法都没有对象**。
 在设置页上看起来，这个插件就显示成「0 个工具」。
 
-**本插件的处理方式**（`lib/tool-ownership.js` 的 `KNOWN_RUNTIME_PUBLISHERS`）：
+**本插件的处理方式**（`lib/tool-ownership.js`）：
 
 1. **只在宿主机确实装着那个包时才生效**（`enabled === true`）。没装 ⇒ 完全不提它，
-   不伪造任何条目。所以「换个人用」不会出错——他那台机器上要么装了（清单生效），
+   不伪造任何条目。所以「换个人用」不会出错——他那台机器上要么装了（这条机制生效），
    要么没装（什么都不显示）。
-2. 清单里的名字是**从那个包自己的源码算出来的**，不是手写猜的：
-   `dsh-ops` 的 18 个名字 = `lib/capabilities/registry.js` 的
-   `NATIVE_FILE_TOOLS`(16) + `IN_PROCESS_TOOLS`(1) + `DISCOVERY_TOOL_NAME`(1)，
-   每个都等于 `TOOL_PREFIX + 裸名`。
-3. **两份诚实的限制**：
-   - 这只是**源码声明**的清单。插件按会话/预设**按需发布**，本机当前只发布其中一部分
+2. **工具名是运行时从那个包自己的源码读出来的**——本插件**不维护任何工具名清单**：
+   用的是那个包**自己导出**的东西（`lib/capabilities/registry.js` 的
+   `NATIVE_FILE_TOOLS` + `IN_PROCESS_TOOLS` + `DISCOVERY_TOOL_NAME`，每个都等于
+   `TOOL_PREFIX + 裸名`）。
+   ⇒ 那个包以后加工具、改名，**本插件自己就跟上**；这里没有要手工更新的东西。
+3. **读不到就跳过**（没装 / 升级后结构变了 / 文件读不到）⇒ 那个包**不出现在结果里**：
+   不列它、不编造，也不影响别的包。
+4. **一份诚实的限制**：
+   - 这只是**源码声明**的东西。插件按会话/预设**按需发布**，本机当前只发布其中一部分
      （实测 5 个）。所以设置页显示「这个插件声明了 18 个工具」**不等于**「此刻能调 18 个」。
-   - 那个包以后改了工具名/改了常量名，这份清单会**过期**。
-     自检 `scripts/verify-known-runtime-publishers.mjs` 会**当场红灯并点名**是哪个名字对不上，
-     不会静默给出错归属。
 
-怎么加新的：在 `KNOWN_RUNTIME_PUBLISHERS` 里加一个包名 + 它的工具清单 + `source` 说明来源，
-然后跑那条自检确认名字能在源码里对上。
+要加另一个这样的包：只需在 `lib/tool-ownership.js` 的 `RUNTIME_PUBLISHER_PACKAGES` 里加一个**包名**——
+工具名从它自己那里读，**没有工具清单要手写**。
+
+### 哪些包算「官方」（按**作者标识**判断，不靠名单）
+
+`describePackage()` 给每个包返回一个 `official` 标记。它只有**一条**判据：**包名以 `@deepseek-ai/` 开头**。
+
+- **这里不再维护任何名单**。以前有一份**手抄下来的官方包名单**（2026-12-01 从宿主的
+  `@deepseek-ai/dsh-official-bundles` 里抄的）；它跟不上 DSH 的升级——新出的官方包会被漏认，
+  而且没人发现。现在**规则本身就是答案**：宿主升级带进新的官方包时**自动就认**，一个文件都不用动。
+- **为什么 scope 前缀可靠**：npm 的 scope（`@deepseek-ai/`）是**账号级受控**的——只有这个 scope 的持有者
+  能发布它，第三方既发不出也占不了 ⇒ 「带这个前缀」= 「官方作者发布的」。
+- **哪些不会被标成官方**：官方作者**不带这个前缀**发布的包（生态里的其它插件）仍然不标；
+  这**不代表它有问题、不代表有风险**——这个标记只说明「官方作者发布的」。
+- **裸名不再算官方**：去掉 scope 的名字（`dsh-cua-bundle` 而不是 `@deepseek-ai/dsh-cua-bundle`）
+  **不再**算官方——否则第三方发布的同名裸包会被错标成官方。
+
+自检 `scripts/verify-packages.mjs` 把这件事钉住：它把「改前名单口径」与「新规则」**逐包对比**
+（改前那版实现从 git 历史里取，不抄进脚本），只要有包掉了官方标记就判红。
 
 ## 怎么验证这个插件（实测约束）
 

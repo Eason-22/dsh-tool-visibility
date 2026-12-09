@@ -5,14 +5,16 @@
  * 这条验证证明什么：
  *   1) 包列表的来源**可以是宿主实时清单**（ctx.remote.pluginInventory.list()），
  *      而不是写死的常量清单；
- *   2) 宿主清单里没登记过的包，**如实显示包名本身**（不编中文名）；
+ *   2) 宿主清单里没登记过的包，**如实显示完整包名**（插件名一律显示完整包名，
+ *      与插件市场列表一致；手写中文名表已删，不再有「给包补中文名」这回事）；
  *   3) ★ 拿不到清单时（remote 没注入 / 调用抛错 / 宿主回 ok:false / 形状不认识）
- *      **不抛错**，页面退回 PACKAGE_INFO 那批兜底 —— **绝不白屏**。
+ *      **不抛错**，页面退回分类标签那条兜底 —— **绝不白屏**。
  *
  * ★ 兜底条数**从 PACKAGE_INFO 现算**，不写死（2026-12-01，task-55）：
  *   以前这里写死「6 条」—— 那 6 是当时表里恰好只有 6 个包。
- *   表会随着「给新装的包补中文名」不断变长，写死的数字每补一次名就过期一次
- *   （自检会误报「兜底行数不对」）。判据的**意思一个字没变**：
+ *   ★ 2026-12-09（t1）：那张 53 条的**手写中文名表已删**，PACKAGE_INFO 现在只剩
+ *     **分类标签**（`dsh-host` = 宿主内置，文案走 locale 词条）⇒ 兜底行就是
+ *     「分类标签」那一条，同样**现算**、不写死条数。判据的**意思一个字没变**：
  *   兜底行 = 表里的条数，一个不少；表长几条，兜底就几条。
  *
  * 失败意味着什么：
@@ -97,8 +99,8 @@ check(unknown?.title === 'dsh-not-in-table',
   '未登记包显示包名本身（不编中文名）',
   `实际 title = ${JSON.stringify(unknown?.title)}`);
 const known = liveRows.packages.find((r) => r.id === 'dsh-ops');
-check(known?.title === '系统运维',
-  '已登记包仍显示中文名（PACKAGE_INFO 降级成补充表）',
+check(known?.title === 'dsh-ops',
+  '已登记包显示**完整包名**（2026-12-09 t1：手写中文名表已删，与插件市场列表一致）',
   `实际 title = ${JSON.stringify(known?.title)}`);
 
 /* ── ④ ★ 降级：拿不到清单时不抛错、退回 PACKAGE_INFO 那批兜底 ───────────── */
@@ -273,6 +275,10 @@ let orderDetail = '';
   try {
     const libDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'lib');
     await fsp.cp(libDir, path.join(tmpRoot, 'lib'), { recursive: true });
+    // ★ 2026-12-09（t2）：settings-page.js 从 ../locale/*.json 读词条 ⇒ 副本要带上 locale/，
+    //   否则副本 import 就失败（这条反向验证会变成「跑副本失败」而不是「顺序无关」）。
+    await fsp.cp(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'locale'),
+      path.join(tmpRoot, 'locale'), { recursive: true });
     const copyPath = path.join(tmpRoot, 'lib', 'settings-page.js');
     const src = await fsp.readFile(copyPath, 'utf8');
     const rowsDecl = '      const [rows, setRows] = React.useState(() => fallbackRows);\n';

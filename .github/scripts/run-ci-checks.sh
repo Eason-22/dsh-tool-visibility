@@ -6,7 +6,7 @@
 #   红的是「环境不具备」，不是「代码坏了」—— 那种红留在 CI 里只会让人忽略 CI。
 #     verify-live-narrow  —— 要 runtime.json（宿主真的收窄过一次）+ 会话归档里的 request/header
 #     verify-protect-list  —— 要宿主真实的工具表（要定位到装着本插件的 profile/node_modules）
-#   这两条在维护者的机器上跑 `npm test`（49 条全跑，退出码非 0 即不过）。
+#   这两条在维护者的机器上跑 `npm test`（50 条全跑，退出码非 0 即不过）。
 #
 # ★ 排除名单必须与本文件一起改：宿主条件变了（CI 能拿到宿主了）就把这两条加回来。
 #

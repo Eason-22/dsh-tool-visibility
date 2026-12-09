@@ -22,14 +22,12 @@
  *                              重扫判定表都会刷新它），烘进产物会让产物在**每次重启后**
  *                              都判「过期」—— 假红，而且永远红。指纹才是「内容变没变」的判据。
  *
- * 产物里还烘了**包描述**（2026-12-01，task-55）：
- *   __DT_PKG_DESCRIPTIONS__ —— 包名 → package.json 的 description。
- *                            lib/packages.js 的中文名有三档：
- *                              ① PACKAGE_INFO 表里有 ⇒ 用表里的；
- *                              ② 表里没有，但 description 能算出中文名 ⇒ 用算出来的；
- *                              ③ 都拿不到 ⇒ 显示包名本身（并由 scripts/verify-package-names.mjs 报出来）。
- *                            ② 需要 description，而**浏览器半侧拿不到文件系统** ——
- *                            所以它只能跟 __DT_VERDICTS__ 一样在构建时烘进去。
+ * 产物里还烘了**设置页词条**（2026-12-09，t2）：
+ *   ZH_DICTIONARY / EN_DICTIONARY —— locale/zh.json 与 locale/en.json 的内容。
+ *                           文案的**真身是那两个 JSON**（代码里不再有中英两套常量）；
+ *                           浏览器半侧拿不到文件系统 ⇒ 构建时把同一份 JSON 烘成常量，
+ *                           settings-page.js 里被剥掉的两行 JSON import 正好由它们补上。
+ *                           ★ 读不到 / 两边键不一致 ⇒ 构建**直接失败**（页面裸键名比构建失败更糟）。
  *
  * 产物里还烘了**运行时归属的容器**（__DT_OWNERSHIP__）：
  *   __DT_OWNERSHIP__ —— 运行时归属（工具 → 包名）的容器。
@@ -50,7 +48,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { locateProfileDir, resolveInstalledPackages } from '../lib/tool-ownership.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -113,9 +110,13 @@ function toClassicScript(source, file) {
     const line = lines[i];
     if (/^\s*import\s/.test(line)) {
       // 多行 import：从 import 那一行一直吃到含 from '...' 的那一行。
+      // ★ 2026-12-09（t2）：也要认「带 import attributes」的写法
+      //   （`import X from '../locale/zh.json' with { type: 'json' };`）——
+      //   不认它就会以为这一行没写完，把后面的源码一起吃进去。
+      const isImportEnd = (text) => /\bfrom\s+['"][^'"]+['"](?:\s+with\s*\{[^}]*\})?;?\s*$/.test(text);
       let end = i;
-      if (!/\bfrom\s+['"][^'"]+['"];?\s*$/.test(line)) {
-        while (end + 1 < lines.length && !/\bfrom\s+['"][^'"]+['"];?\s*$/.test(lines[end + 1])) {
+      if (!isImportEnd(line)) {
+        while (end + 1 < lines.length && !isImportEnd(lines[end + 1])) {
           end += 1;
         }
         if (end + 1 < lines.length) end += 1;
@@ -141,48 +142,37 @@ function jsonLiteral(value) {
 }
 
 /**
- * 读「已启用插件包的 description」（包名 → package.json 的 description）。
+ * 读设置页的**词条文件**（locale/zh.json + locale/en.json）。
  *
- * ★ 为什么要有它（task-55 的降级机制）：
- *   lib/packages.js 的 PACKAGE_INFO 是**人工维护**的中文名表 ——
- *   以后装一个新插件，它必然不在表里，页面就会显示英文包名。
- *   降级做法：从这个包自己的 description 里**算**一个中文名顶着。
- *   但浏览器半侧**拿不到文件系统**（它是 classic script，跑在浏览器里），
- *   所以 description 只能像 __DT_VERDICTS__ 那样**在构建时烘进去**。
+ * ★★ 2026-12-09（t2，用户拍板）：文案的真身是那两个 JSON 文件（与 dsh-autorestart 一致），
+ *   代码里不再有中英两套常量。浏览器半侧拿不到文件系统 ⇒ 构建时把**同一份 JSON**
+ *   烘成常量（与 __DT_VERDICTS__ 同一个套路），页面 script 里那两行
+ *   `import … from '../locale/*.json'` 被剥掉后正好由这里补上同名常量。
  *
- * ★ 取哪些包：profile 里**启用中**的那些（与页面上的包列表同源，
- *   口径见 lib/tool-ownership.js 的 resolveInstalledPackages）。
- *   拿不到 profile / 读不到清单 ⇒ 烘一份空表（页面退回到「显示包名本身」，
- *   **不白屏、不报错**），并打一条 warn。
+ * ★ 读不到就**直接报错退出**（不是静默烘空表）：文案没了页面会变成裸键名，
+ *   那比构建失败严重得多 —— 构建失败至少有人当场发现。
  *
- * @returns {Record<string,string>} 包名 → description
+ * @returns {{zh: Record<string,string>, en: Record<string,string>}} 两个语言包
  */
-function collectPackageDescriptions() {
-  const located = locateProfileDir();
-  if (!located || !located.nodeModules) {
-    console.warn('[build-settings-client] 定位不到 profile/node_modules，页面不带包描述（降级取名用不了）');
-    return {};
-  }
-  const installed = resolveInstalledPackages({ nodeModules: located.nodeModules });
-  if (installed.degraded) {
-    console.warn(`[build-settings-client] 读不到已安装的插件清单，页面不带包描述：${installed.notes.join('; ')}`);
-    return {};
-  }
-  /** @type {Record<string,string>} */
-  const descriptions = {};
-  for (const pkg of installed.packages) {
-    if (!pkg.enabled) continue;
-    let json = null;
+function loadLocaleDictionaries() {
+  const read = (name) => {
+    const file = path.join(ROOT, 'locale', name);
     try {
-      json = JSON.parse(readText(path.join(pkg.dir, 'package.json')));
-    } catch {
-      continue;
+      return JSON.parse(readText(file));
+    } catch (error) {
+      throw new Error(`[build-settings-client] 读不到词条文件 ${file}：${error.message}`);
     }
-    const description = json && typeof json.description === 'string' ? json.description.trim() : '';
-    if (description) descriptions[pkg.name] = description;
+  };
+  const zh = read('zh.json');
+  const en = read('en.json');
+  // ★ 键必须完全一一对应（少一个键 ⇒ 另一边退回中文兜底；多一个键 ⇒ 永远用不上）。
+  const zhKeys = Object.keys(zh).sort().join('\n');
+  const enKeys = Object.keys(en).sort().join('\n');
+  if (zhKeys !== enKeys) {
+    throw new Error('[build-settings-client] locale/zh.json 与 locale/en.json 的键不一致 —— 先补齐再来构建');
   }
-  console.log(`[build-settings-client] 已带上包描述：${Object.keys(descriptions).length} 个包（profile：${located.profileDir}）`);
-  return descriptions;
+  console.log(`[build-settings-client] 已带上词条：${Object.keys(zh).length} 个键 × 2 种语言（locale/*.json）`);
+  return { zh, en };
 }
 
 async function main() {
@@ -190,11 +180,9 @@ async function main() {
 
   const { DEFAULTS } = await import(pathToFileURL(path.join(LIB, 'policy.js')).href);
   const { officialBundleSourceNote } = await import(pathToFileURL(path.join(LIB, 'official-bundles.js')).href);
-  // ★ 官方组合包名单是**硬编码**的（运行时读不到宿主 app.asar 里那个官方包，
-  //   原因见 lib/official-bundles.js 的文件头注释），随 DSH 升级会过期 ——
-  //   所以每次构建/自检都提醒一句，让人知道该去核对名单。
+  // ★ 官方包判定按**作者标识**（包名以 @deepseek-ai/ 开头）——
+  //   不维护名单：宿主升级带进新的官方包时自动就认（见 lib/official-bundles.js）。
   console.log(`[build-settings-client] ${officialBundleSourceNote()}`);
-  console.log('[build-settings-client] 提醒：官方组合包名单是硬编码的，随 DSH 升级可能过期 —— 需要时重新核对 lib/official-bundles.js');
   const { PAGE_CSS, buildRows, buildViewModel, renderToHtml, selectionFromConfig } =
     await import(pathToFileURL(path.join(LIB, 'settings-page.js')).href);
   // ★ 运行时归属（宿主实时工具表 + 包归属表）：**装进模块级槽位**，
@@ -294,7 +282,8 @@ async function main() {
 
   // ★ 包描述（包名 → package.json 的 description）：**降级取中文名**的原料。
   //   浏览器半侧拿不到文件系统 ⇒ 跟 __DT_VERDICTS__ 一样在构建时烘进去。
-  const packageDescriptions = collectPackageDescriptions();
+  // ★ 2026-12-09（t2）：词条的真身是 locale/*.json —— 烘进产物，页面按宿主语言取。
+  const locale = loadLocaleDictionaries();
 
   // ★ 把归属表装进模块级槽位（构建进程里的 buildRows 也要看得见它）。
   //   放在这里是因为 ownershipPayload 在上面才算出来。
@@ -328,8 +317,10 @@ async function main() {
     `const __DT_VERDICTS__ = ${jsonLiteral(verdicts)};`,
     `const __DT_VERDICTS_META__ = ${jsonLiteral(verdictsMeta)};`,
     `const __DT_OWNERSHIP__ = ${jsonLiteral(ownershipPayload)};`,
-    `const __DT_PKG_DESCRIPTIONS__ = ${jsonLiteral(packageDescriptions)};`,
     'const DEFAULTS = __DT_DEFAULTS__;',
+    '/* ---- 设置页词条（真身 locale/*.json，构建时烘进来）---- */',
+    `const ZH_DICTIONARY = ${jsonLiteral(locale.zh)};`,
+    `const EN_DICTIONARY = ${jsonLiteral(locale.en)};`,
     '',
     '/* ---- lib/official-bundles.js（classic script 形态）---- */',
     officialBundlesSrc,
@@ -337,8 +328,6 @@ async function main() {
     '/* ---- lib/packages.js（classic script 形态）---- */',
     packagesSrc,
     '',
-    '/* ---- 装入包描述：表里没有的包靠它算中文名（降级）---- */',
-    'setPackageDescriptions(__DT_PKG_DESCRIPTIONS__);',
     'setRuntimeOwnership(__DT_OWNERSHIP__);',
     '',
     '/* ---- lib/settings-page.js（classic script 形态）---- */',
@@ -381,15 +370,15 @@ async function main() {
     `const __DT_VERDICTS__ = ${jsonLiteral(verdicts)};`,
     `const __DT_VERDICTS_META__ = ${jsonLiteral(verdictsMeta)};`,
     `const __DT_OWNERSHIP__ = ${jsonLiteral(ownershipPayload)};`,
-    `const __DT_PKG_DESCRIPTIONS__ = ${jsonLiteral(packageDescriptions)};`,
     'const DEFAULTS = __DT_DEFAULTS__;',
+    '/* ---- 设置页词条（真身 locale/*.json，构建时烘进来）---- */',
+    `const ZH_DICTIONARY = ${jsonLiteral(locale.zh)};`,
+    `const EN_DICTIONARY = ${jsonLiteral(locale.en)};`,
     '',
     officialBundlesSrc,
     '',
     packagesSrc,
     '',
-    '/* ---- 装入包描述：表里没有的包靠它算中文名（降级）---- */',
-    'setPackageDescriptions(__DT_PKG_DESCRIPTIONS__);',
     'setRuntimeOwnership(__DT_OWNERSHIP__);',
     '',
     pageSrc,

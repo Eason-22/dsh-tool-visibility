@@ -230,7 +230,7 @@ Apart from these three, every other tool is yours to tick or untick freely.
 
 ## Self-checks
 
-There are now **49** self-checks under `scripts/` (48 `verify-*.mjs` + 1 `verify-client-load.cjs`), and one command runs them all:
+There are now **50** self-checks under `scripts/` (49 `verify-*.mjs` + 1 `verify-client-load.cjs`), and one command runs them all:
 
 ```bash
 node scripts/run-all-checks.mjs            # run them all, report pass/fail per script, print the total at the end
@@ -239,7 +239,7 @@ node scripts/run-all-checks.mjs --verbose  # also print each script's output
 
 Any script with a non-zero exit code means it did not pass. **The rule: when `verify-host-link` does not pass, you may not claim "the change took effect"** — that means the host is running a different copy.
 
-To run one on its own (the 49 below are the real contents of `ls scripts/verify-*`, one for one with the files in the repository):
+To run one on its own (the 50 below are the real contents of `ls scripts/verify-*`, one for one with the files in the repository):
 
 ```bash
 node scripts/verify-artifact-freshness.mjs        # the package verdict table baked into the artifact lib/client.js must be detected when stale
@@ -252,7 +252,7 @@ node scripts/verify-host-link.mjs                 # the host loads a symlink and
 node scripts/verify-host-restrict-report.mjs      # the "host refuses to narrow" path and the legacy-field read-time migration: one name that cannot be narrowed must not drag down the whole narrowing
 node scripts/verify-host-table-epoch.mjs          # the host tool table "epoch rule" (never take a sub-agent's narrow table as authoritative)
 node scripts/verify-inventory.mjs                 # the plugin package list in the settings page uses the host's live list, degrading safely when it cannot be fetched
-node scripts/verify-known-runtime-publishers.mjs  # red lights when the "known runtime publishers" list goes stale
+node scripts/verify-known-runtime-publishers.mjs  # the tool names read at runtime still match the package's own source
 node scripts/verify-list-hidden.mjs               # the two lifelines of tool_visibility_list (it can list hidden tools)
 node scripts/verify-live-narrow.mjs               # real-machine narrowing evidence (read-only): runtime.json + session archives
 node scripts/verify-lock-ask-user-question.mjs     # "ask_user_question is locked": the lock beats the user's list, the settings page greys it out
@@ -305,23 +305,41 @@ Some plugins (typically `dsh-ops`) build their tool names at **runtime** by conc
 The consequence: the ownership system cannot get their names, so **no "infer it from the name" approach has anything to work on**.
 In the settings page, such a plugin shows up as "0 tools".
 
-**How this plugin handles it** (`KNOWN_RUNTIME_PUBLISHERS` in `lib/tool-ownership.js`):
+**How this plugin handles it** (`lib/tool-ownership.js`):
 
 1. **It only applies when the host really has that package installed** (`enabled === true`). Not installed ⇒ it is not mentioned at all and
-   no entry is faked. So "another person using it" does not break: on their machine it is either installed (the list applies) or
+   no entry is faked. So "another person using it" does not break: on their machine it is either installed (this mechanism applies) or
    not (nothing is shown).
-2. The names in the list are **computed from that package's own source**, not hand-guessed:
-   `dsh-ops`'s 18 names = `NATIVE_FILE_TOOLS` (16) + `IN_PROCESS_TOOLS` (1) + `DISCOVERY_TOOL_NAME` (1) in
-   `lib/capabilities/registry.js`, each equal to `TOOL_PREFIX` + the bare name.
-3. **Two honest limitations**:
-   - This is a list **declared by the source**. The plugin publishes its tools on demand per session/preset, and this machine currently publishes only a subset of them
+2. **The names are read from that package's own source at runtime** — this plugin keeps **no list of tool names**:
+   what it uses is what that package itself exports (`NATIVE_FILE_TOOLS` + `IN_PROCESS_TOOLS` + `DISCOVERY_TOOL_NAME` in
+   `lib/capabilities/registry.js`, each equal to `TOOL_PREFIX` + the bare name).
+   ⇒ When that package adds or renames a tool, this plugin follows **by itself**; there is nothing here to update by hand.
+3. **If it cannot be read** (not installed / the structure changed after an upgrade / the file is unreadable) ⇒ that package is
+   **skipped**: it is not listed at all, nothing is faked, and no other package is affected.
+4. **One honest limitation**:
+   - This is what the **source declares**. The plugin publishes its tools on demand per session/preset, and this machine currently publishes only a subset of them
      (measured: 5). So the settings page showing "this plugin declares 18 tools" is **not** "you can call 18 right now".
-   - If that package later changes a tool name or a constant name, this list goes **stale**.
-     The self-check `scripts/verify-known-runtime-publishers.mjs` **turns red on the spot and names** which name no longer matches,
-     instead of silently handing out a wrong ownership.
 
-How to add a new one: add the package name, its tool list and a `source` note to `KNOWN_RUNTIME_PUBLERS`,
-then run that self-check to confirm the names match the source.
+To add another package of this kind: add only its **package name** to `RUNTIME_PUBLISHER_PACKAGES` in `lib/tool-ownership.js` — the tool names come from that package itself, so there is no tool list to write down.
+
+### Which packages count as "official" (decided by the **author identifier**, not by a list)
+
+`describePackage()` returns an `official` flag per package. It is decided by **one** rule: **the package name starts with `@deepseek-ai/`**.
+
+- **No list is maintained here any more.** There used to be a hand-copied list of the official bundles (copied out of the host's
+  `@deepseek-ai/dsh-official-bundles` on 2026-12-01); it could not keep up with DSH upgrades — a newly shipped official package was
+  simply not recognized, and nothing noticed. Now the rule *is* the answer: when a host upgrade brings in a new official package, it is
+  recognized **automatically**, and no file has to be touched.
+- **Why the scope prefix is reliable**: an npm scope (`@deepseek-ai/`) is controlled at the **account** level — only the holder of that
+  scope can publish under it, so a third party can neither publish nor squat that prefix. "Carries the prefix" = "published by the official author".
+- **What stays unmarked**: a package the official author publishes **without** that prefix (other plugins in the ecosystem) is not marked
+  official. That does not mean it is problematic or risky — the flag only says "published by the official author".
+- **Bare names no longer count.** A name with the scope stripped off (`dsh-cua-bundle` instead of `@deepseek-ai/dsh-cua-bundle`)
+  is **not** official any more — otherwise a third-party package with the same bare name would be marked official by mistake.
+
+The self-check `scripts/verify-packages.mjs` pins this down: it compares the old list-based verdict with the new rule **package by package**
+(the old implementation is read from the git history, not copied into the script), and it fails if any package that used to be marked
+official loses that mark.
 
 ## How to verify this plugin (constraints on real testing)
 

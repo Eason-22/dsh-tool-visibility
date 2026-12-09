@@ -1172,6 +1172,10 @@ if (process.env.STATS_DAILY_UI_SKIP_MUTANTS === '1') {
   // ★ 整个 lib / scripts 都拷过去（副本里的脚本还要 import lib/index.js、读 usage-raw.json）。
   fs.cpSync(path.join(repoRoot, 'lib'), mutantLib, { recursive: true });
   fs.cpSync(path.join(repoRoot, 'scripts'), mutantScripts, { recursive: true });
+  // ★★ 2026-12-09（t2）：settings-page.js 现在从 ../locale/*.json 读词条
+  //   （真身是 locale/zh.json + locale/en.json）⇒ 副本必须带上 locale/，
+  //   否则副本一 import 就失败 ⇒ 下面每一条变异都报「没找到该行」（假红/白测）。
+  fs.cpSync(path.join(repoRoot, 'locale'), path.join(mutantRoot, 'locale'), { recursive: true });
   const implPath = path.join(mutantLib, 'settings-page.js');
   const copyPath = path.join(mutantScripts, 'verify-stats-daily-ui.mjs');
   const realImpl = path.join(repoRoot, 'lib', 'settings-page.js');

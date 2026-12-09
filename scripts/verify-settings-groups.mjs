@@ -177,6 +177,10 @@ async function runMutationSelfTest() {
   let controlOk = false;
   try {
     fs.cpSync(path.join(repo, 'lib'), path.join(tmp, 'lib'), { recursive: true });
+    // ★★ 2026-12-09（t2）：settings-page.js 现在从 ../locale/*.json 读词条
+    //   （真身 locale/zh.json + locale/en.json）⇒ 副本必须带上 locale/，
+    //   否则副本一 import 就失败 ⇒ 零变异对照恒红（变异自测整个失效）。
+    fs.cpSync(path.join(repo, 'locale'), path.join(tmp, 'locale'), { recursive: true });
     // ★ scripts/ 要拷**全量**（不是只拷这一个脚本）：
     //   本自检里有「⑥.1 自检脚本一共 38 条」这种**数文件**的断言 ——
     //   副本里只放 1 个脚本 ⇒ 它必然红 ⇒ 副本退出码恒为 1 ⇒
@@ -425,10 +429,9 @@ const ROWS_D = {
 /**
  * 数据集 E：一个**包组**，包名写的是一个**真实存在的插件包**（dsh-mnemon）。
  *
- * ★ 为什么单独造这一份：搜索要验「中文包名也能搜」那条规则，
- *   而中文包名（group.zh）是**按这一组对应的那个包**取出来的 ——
- *   包名得是一个 lib/packages.js 认得的包名，才算得出中文名。
- *   （fa-pkg-alpha 这种假包名算不出 zh ⇒ 那条规则验不了。）
+ * ★ 为什么单独造这一份：搜索要验「组名 = **完整包名**」那条规则，
+ *   而组名（group.label）就是组对应的那个包名 ——
+ *   （2026-12-09 起手写中文名表已删，不再有 group.zh 这个字段，也不再有「中文名能搜」那条规则。）
  */
 const ROWS_E = {
   packages: [pkgRow('dsh-mnemon', ['mnemon_alpha', 'mnemon_beta'], 40)],
@@ -1148,7 +1151,7 @@ setRuntimeOwnership(null);   // 还原：不留残留给后面的人
 /* ═══════════════ ⑧ 搜索：工具名命中只出那一个；组名/前缀/中文包名命中才出整组 ═══════════════ */
 
 console.log('');
-console.log('⑧ 搜索：搜工具名只出命中的那些；搜组名/包名/中文包名才出整组（用户 2026-12-06 报障）');
+console.log('⑧ 搜索：搜工具名只出命中的那些；搜**完整包名**才出整组（用户 2026-12-06 报障）');
 
 // ★ 用户截图那条 bug 的判据（真机实证）：
 //   搜 `run` ⇒ 列出来的是 mnemon_document_create / mnemon_forget / mnemon_link —— 一个都不含 run。
@@ -1208,30 +1211,39 @@ check(
   `${hitsSolo.length} 组（${hitsSolo.map((g) => g.id).join(', ')}），成员 ${JSON.stringify(hitsSolo[0]?.names)}`,
 );
 
-// ── ④ 中文包名（group.zh）现在**还填着值** ⇒ 那条搜索规则不是死代码 ──
+// ── ④ 组头**只显示完整包名**（2026-12-09：手写中文名表已删，「中文名 · 包名」两段改成一段）──
 const groupsE = buildGroups(ROWS_E);
 const mnemonGroupE = groupsE.find((g) => g.id === 'dsh-mnemon');
 check(
-  '⑧.7 中文包名确实填着值（group.zh 不是死字段 —— 按这一组对应的那个包取出来的）',
-  mnemonGroupE?.zh === '记忆',
-  '"记忆"',
-  JSON.stringify(mnemonGroupE?.zh),
+  '⑧.7 组头显示**完整包名**：group.label === 包名，且组对象上不再有 zh 字段',
+  mnemonGroupE?.label === 'dsh-mnemon' && mnemonGroupE?.id === 'dsh-mnemon'
+    && !Object.prototype.hasOwnProperty.call(mnemonGroupE || {}, 'zh'),
+  "label='dsh-mnemon' 且没有 zh 字段",
+  JSON.stringify({ label: mnemonGroupE?.label, zh: mnemonGroupE?.zh }),
 );
-// ★ 反面也钉住：认不出来的包名**不许编**一个中文名出来（查不到就是 null）。
+// ★ 反面也钉住：认不出来的包名**不许编**任何名字出来（组头上只有包名本身）。
 const fakePkgGroupA = prefixGroups(groupsA).find((g) => g.prefix === 'fa-pkg-alpha');
 check(
-  '⑧.7b 认不出来的包名没有中文名（查不到就是 null，绝不编一个）',
-  fakePkgGroupA?.zh === null,
-  'null',
-  JSON.stringify(fakePkgGroupA?.zh),
+  '⑧.7b 认不出来的包名不编任何名字（没有 zh 字段，label 就是包名本身）',
+  !Object.prototype.hasOwnProperty.call(fakePkgGroupA || {}, 'zh')
+    && fakePkgGroupA?.label === 'fa-pkg-alpha',
+  "没有 zh 字段且 label='fa-pkg-alpha'",
+  JSON.stringify({ label: fakePkgGroupA?.label, zh: fakePkgGroupA?.zh }),
 );
 const hitsZh = filterGroups(groupsE, '记忆');
 check(
-  '⑧.8 搜中文包名「记忆」：整组返回（那一族的工具名里一个中文都没有）',
-  hitsZh.length === 1 && hitsZh[0]?.id === 'dsh-mnemon'
-    && JSON.stringify(hitsZh[0]?.names) === JSON.stringify(['mnemon_alpha', 'mnemon_beta']),
+  '⑧.8 搜旧中文名「记忆」不再命中任何组（手写中文名表已删，中文名搜索规则一并删掉 —— 不留死代码）',
+  hitsZh.length === 0,
+  '0 组',
+  `${hitsZh.length} 组（${hitsZh.map((g) => g.id).join(', ')}）`,
+);
+const hitsPackageE = filterGroups(groupsE, 'dsh-mnemon');
+check(
+  '⑧.8b 搜**完整包名** dsh-mnemon：整组返回（包名是现在唯一的组名来源）',
+  hitsPackageE.length === 1 && hitsPackageE[0]?.id === 'dsh-mnemon'
+    && JSON.stringify(hitsPackageE[0]?.names) === JSON.stringify(['mnemon_alpha', 'mnemon_beta']),
   '1 组（dsh-mnemon，含两个工具）',
-  `${hitsZh.length} 组，成员 ${JSON.stringify(hitsZh[0]?.names)}`,
+  `${hitsPackageE.length} 组，成员 ${JSON.stringify(hitsPackageE[0]?.names)}`,
 );
 
 // ── ⑤ 收窄后仍带着**整组**名单 ⇒ 组级勾选框按整组判定（显示与动作对得上）──

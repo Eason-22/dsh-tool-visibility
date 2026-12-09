@@ -2,6 +2,7 @@
 
 > 这份文件是**验收证据快照**：下面的每一段都是真跑出来的输出（2026-12-01，Windows / Node v24.22.1），
 > 不是一个「应该会怎样」的描述。复现命令就在每段前面。
+> （② 构建输出那段在 **2026-12-09 重录**过 —— 官方包判定改成按作者标识后，构建输出变了。）
 
 ## ① `node --check lib/packages.js`
 
@@ -18,18 +19,27 @@
 
 ## ② `node scripts/build-settings-client.mjs` / `--check`
 
+> ★ 这一段在 **2026-12-09 重录**：官方包判定改成「按**作者标识**」（`@deepseek-ai/` 前缀）、
+> 不再维护任何名单，于是构建输出里那条「要去手工核对官方包名单」的提醒**已删** ——
+> 现在没有名单要维护 ⇒ 宿主升级带进新的官方包时，也不用改任何文件。
+
 ```
 > node scripts/build-settings-client.mjs
-[build-settings-client] 官方组合包名单：@deepseek-ai/dsh-official-bundles@0.2.2-rc.5（抓取于 2026-12-01，OPTIONAL_BUNDLES（16 条）+ ON_DEMAND_BUNDLES（2 条），共 18 条）
-[build-settings-client] 已带上包判定表：319 个包
-[build-settings-client] 判定表指纹：acaaa7b1861e58a533df52259481c3801c40fd3a53a076eeba92f1e73beaa89a
-[build-settings-client] 判定表扫描时刻：2026-12-01T05:55:06.173Z
-[build-settings-client] 已带上包描述：33 个包（profile：C:\Users\Administrator\.dsh\profiles\desktop）
-[build-settings-client] 已写入：lib\client.js（275924 字符）
-[build-settings-client] 已写入：docs\settings-preview.html（308638 字符）
+[build-settings-client] 官方包判定：作者标识：包名以 @deepseek-ai/ 开头 —— 不维护名单：宿主升级带进新的官方包时自动就认；npm scope 受控，第三方占不了这个前缀
+[build-settings-client] 已带上包判定表：322 个包
+[build-settings-client] 判定表指纹：4ee6224a75cdbd35a9f0fac73752f0c011ed32151af147cbe7eb9cf1f2b91b25
+[build-settings-client] 判定表扫描时刻（只打印，不烘进产物）：2026-12-09T03:35:21.278Z
+[build-settings-client] 已带上词条：137 个键 × 2 种语言（locale/*.json）
+[build-settings-client] 未变化：lib\client.js
+[build-settings-client] 未变化：docs\settings-preview.html
 （exit 0）
 
 > node scripts/build-settings-client.mjs --check
+[build-settings-client] 官方包判定：作者标识：包名以 @deepseek-ai/ 开头 —— 不维护名单：宿主升级带进新的官方包时自动就认；npm scope 受控，第三方占不了这个前缀
+[build-settings-client] 已带上包判定表：322 个包
+[build-settings-client] 判定表指纹：4ee6224a75cdbd35a9f0fac73752f0c011ed32151af147cbe7eb9cf1f2b91b25
+[build-settings-client] 判定表扫描时刻（只打印，不烘进产物）：2026-12-09T03:35:21.278Z
+[build-settings-client] 已带上词条：137 个键 × 2 种语言（locale/*.json）
 [build-settings-client] 未变化：lib\client.js
 [build-settings-client] 未变化：docs\settings-preview.html
 （exit 0）
@@ -59,7 +69,7 @@ scripts/verify-status-schema.mjs               exit=0
 
 > **2026-12-04 更正**：这份快照是 2026-12-01 当时的读数，**列表里原本还有两条自检脚本（一条查「阶段门控」的阶段清单、一条查工具调用的先后顺序）已随对应机制一起删除** —— 阶段门控机制整个撤掉了（见 `README.md`「本插件现在做什么」）。上面这两行已从清单里去掉，别照着去跑。
 > **2026-12-05 更正**：快照里的 `scripts/verify-tool-ownership.mjs` 那行也已删 —— 那个文件早就不存在了（归属自检现在拆成 `verify-ownership-live.mjs` / `verify-ownership-scope.mjs` 两条），照着去跑会「文件不存在」。
-> 现在 `scripts/` 下实际有 **49 条**自检（48 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），跑全用一条命令：`node scripts/run-all-checks.mjs`。
+> 现在 `scripts/` 下实际有 **50 条**自检（49 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），跑全用一条命令：`node scripts/run-all-checks.mjs`。
 
 ## ④ 页面上的包逐个打印「包名 → 中文名」（0 个显示英文原文）
 

@@ -1,6 +1,6 @@
 # 插件包 → 工具归属扫描报告
 
-> 生成时间：2026-12-08T08:37:06.620Z
+> 生成时间：2026-12-09T00:51:59.138Z
 > 生成方式：`node scripts/scan-package-tools.mjs`（只读脚本，不改 `lib/`，不装包、不重启宿主）
 > 扫描目录：`C:\Users\Administrator\.dsh\profiles\desktop\node_modules`
 > 宿主工具表来源：`<DSH_HOME>/sessions/**` 的 `request/header` 事件里的 `header.tools`（宿主实际发给模型的那份清单）
@@ -13,21 +13,21 @@
 | 扫了多少个包 | 322 |
 | 多少能解析入口 | 260 |
 | 多少提取到工具（包数） | 25 |
-| 一共读了源码文件 | 10883 个 |
-| **扫到 X 个工具名**（生产代码） | **134** |
-| **其中 Y 个在宿主工具表里对上** | **90** |
+| 一共读了源码文件 | 10884 个 |
+| **扫到 X 个工具名**（生产代码） | **135** |
+| **其中 Y 个在宿主工具表里对上** | **91** |
 | **其中 Z 个对不上** | **19** |
-| 对上的里面，「每会话最新」也还在的 | 81 |
+| 对上的里面，「每会话最新」也还在的 | 82 |
 | 只在测试/脚本里扫到（**不算归属**） | 6 |
 | **插件启用** | **32** |
 | **插件被关掉**（disabled 或没接进树） | **290**（明确 disabled 5 + 没接进树 285） |
 | 确认归属的包（启用 + 宿主在跑） | 12 |
 | 被关掉但有工具的包（**不进映射**） | 5 个包 / 25 个工具 |
 | 新发现（有工具但当前认不出归属） | 12 |
-| 宿主工具表条数（48h 去重并集） | 278 |
-| 宿主「每会话最新一份」的并集 | 231 |
+| 宿主工具表条数（48h 去重并集） | 279 |
+| 宿主「每会话最新一份」的并集 | 232 |
 | 宿主单份请求头里最多的一次 | 216（会话 --C-Users-Administrator-Documents-deepseek-harness-default-workspace--/session-3089dd44-be0b-4392-83bf-7a6f57b7697f） |
-| 宿主自报读数（tool-visibility runtime.json） | total 67 / visible 67 / hidden 0（2026-12-08T08:37:01.228Z） |
+| 宿主自报读数（tool-visibility runtime.json） | total 71 / visible 71 / hidden 0（2026-12-09T00:51:51.312Z） |
 
 > ⚠️ **包数口径**：设置页显示 247 个包；本脚本在 `node_modules` 里实际枚举到 **322** 个目录（顶层包 + `@scope/*`）。差值来自「传递依赖也在 node_modules 里」——设置页那一栏多半只算**直接安装的插件包**。两个数字都对，但**不是同一个集合**，别拿 247 对 322。
 
@@ -38,11 +38,11 @@
 3. **这个插件当前是启用的** —— 按 patch 层判定（见 1.5 节）。**被关掉的包一律不进归属。**
 4. **三条都满足才算数**，只满足一两条的不算。
 
-宿主工具表怎么取到的：`request/header` 事件是宿主每次组装的请求头，里面的 `header.tools` 就是宿主**当前真正注册**的工具清单。本轮扫描读到 903 份请求头（来自 287 个会话存档文件、253 个会话），48 小时内去重后共 278 个工具名。
+宿主工具表怎么取到的：`request/header` 事件是宿主每次组装的请求头，里面的 `header.tools` 就是宿主**当前真正注册**的工具清单。本轮扫描读到 923 份请求头（来自 227 个会话存档文件、179 个会话），48 小时内去重后共 279 个工具名。
 
 ⚠️ **为什么不用单一会话的工具表**：
 
-- `dsh-tool-visibility` 会把低频工具对主代理**收起**，主代理那一份请求头比宿主注册表小（runtime.json 自报 total 67 / visible 67 / hidden 0）。只看它会把「被收起的工具」误判成「没注册」。
+- `dsh-tool-visibility` 会把低频工具对主代理**收起**，主代理那一份请求头比宿主注册表小（runtime.json 自报 total 71 / visible 71 / hidden 0）。只看它会把「被收起的工具」误判成「没注册」。
 - 但 48 小时**并集**又会把**已经关掉的插件**历史上跑过的工具算进来 —— 所以第 3 条「插件是否启用」是必须加的闸，��不是可选项。
 
 ## 1.5 插件启用 / 关闭判定（这一节决定谁能进映射）
@@ -94,7 +94,7 @@
 | `@deepseek-ai/dsh-computer-use` | 0.2.2-rc.5 | 条目 computer-use-registry 在 profile 启用 | 0 |
 | `@deepseek-ai/dsh-experimental-computer-use-cua-driver-native` | 0.2.2-rc.5 | 条目 computer-use-cua-driver-native 在 profile 启用 | 0 |
 | `@michengai/dsh-archive-manager` | 1.3.0 | 插件 ui-workspace-archive-manager 在 profile 启用 | 1 |
-| `@nanmicoder/dsh-agent-teams` | 0.1.32 | 插件 agent-teams 在 profile 启用 | 14 |
+| `@nanmicoder/dsh-agent-teams` | 0.1.32 | 插件 agent-teams 在 profile 启用 | 15 |
 | `dsh-autorestart` | 1.2.1 | 插件 dsh-autorestart 在 profile 启用 | 8 |
 | `dsh-before-code` | 0.1.3 | 插件 dsh-before-code 在 profile 启用 | 5 |
 | `dsh-better-sidebar` | 0.32.1 | 插件 better-sidebar 在 profile 启用 | 1 |
@@ -156,11 +156,11 @@
 
 ## 1. 能确认的归属（扫到 + 宿主在跑 + **插件启用**）
 
-共 12 个包、90 个工具名三关全过。
+共 12 个包、91 个工具名三关全过。
 
 | 包名 | 版本 | 工具 | 归属依据 | 插件状态 |
 | --- | --- | --- | --- | --- |
-| `@nanmicoder/dsh-agent-teams` | 0.1.32 | `agent_teams_add_member` `agent_teams_amend_task` `agent_teams_approve` `agent_teams_claim_task` `agent_teams_create` `agent_teams_create_task` `agent_teams_delete` `agent_teams_edit_plan` `agent_teams_reassign_task` `agent_teams_remove_member` `agent_teams_resume` `agent_teams_send_message` `agent_teams_status` | register-call/schema-shape | **启用** |
+| `@nanmicoder/dsh-agent-teams` | 0.1.32 | `agent_teams_add_member` `agent_teams_amend_task` `agent_teams_approve` `agent_teams_claim_task` `agent_teams_create` `agent_teams_create_task` `agent_teams_delete` `agent_teams_edit_plan` `agent_teams_reassign_task` `agent_teams_remove_member` `agent_teams_resume` `agent_teams_send_message` `agent_teams_status` `agent_teams_update_task` | exported-tool-list/register-call/schema-shape | **启用** |
 | `dsh-autorestart` | 1.2.1 | `continuum_abort_agent` `continuum_apply` `continuum_cancel_restart` `continuum_handoff` `continuum_park_goal` `continuum_recover_now` `continuum_status` `continuum_supervisor` | schema-shape | **启用** |
 | `dsh-before-code` | 0.1.3 | `debug_history` `debug_hypothesis` `debug_result` `debug_start` | schema-shape | **启用** |
 | `dsh-codekg` | 1.10.3 | `codekg_build` `codekg_cochange` `codekg_diff` `codekg_diffcov` `codekg_doc` `codekg_explain` `codekg_impact` `codekg_query` `codekg_rebuild` `codekg_related_tests` `codekg_snapshot` `codekg_status` `codekg_testmap` `codekg_workflow` | register-call/schema-shape | **启用** |
@@ -537,19 +537,20 @@
 
 | 包名 | 工具 | 当前 `packageOf()` 返回 | 那个包名本机装了吗 | 插件状态 | 提取依据 |
 | --- | --- | --- | --- | --- | --- |
-| `@nanmicoder/dsh-agent-teams` | `agent_teams_add_member` | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `@nanmicoder/dsh-agent-teams` | `agent_teams_amend_task` | `null`（未归属） | — | **启用** | register-call |
-| `@nanmicoder/dsh-agent-teams` | `agent_teams_approve` | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `@nanmicoder/dsh-agent-teams` | `agent_teams_claim_task` | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `@nanmicoder/dsh-agent-teams` | `agent_teams_create` | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `@nanmicoder/dsh-agent-teams` | `agent_teams_create_task` | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `@nanmicoder/dsh-agent-teams` | `agent_teams_delete` | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `@nanmicoder/dsh-agent-teams` | `agent_teams_edit_plan` | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `@nanmicoder/dsh-agent-teams` | `agent_teams_reassign_task` | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `@nanmicoder/dsh-agent-teams` | `agent_teams_remove_member` | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `@nanmicoder/dsh-agent-teams` | `agent_teams_resume` | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `@nanmicoder/dsh-agent-teams` | `agent_teams_send_message` | `null`（未归属） | — | **启用** | register-call/schema-shape |
-| `@nanmicoder/dsh-agent-teams` | `agent_teams_status` | `null`（未归属） | — | **启用** | register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_add_member` | `null`（未归属） | — | **启用** | exported-tool-list/register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_amend_task` | `null`（未归属） | — | **启用** | exported-tool-list/register-call |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_approve` | `null`（未归属） | — | **启用** | exported-tool-list/register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_claim_task` | `null`（未归属） | — | **启用** | exported-tool-list/register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_create` | `null`（未归属） | — | **启用** | exported-tool-list/register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_create_task` | `null`（未归属） | — | **启用** | exported-tool-list/register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_delete` | `null`（未归属） | — | **启用** | exported-tool-list/register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_edit_plan` | `null`（未归属） | — | **启用** | exported-tool-list/register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_reassign_task` | `null`（未归属） | — | **启用** | exported-tool-list/register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_remove_member` | `null`（未归属） | — | **启用** | exported-tool-list/register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_resume` | `null`（未归属） | — | **启用** | exported-tool-list/register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_send_message` | `null`（未归属） | — | **启用** | exported-tool-list/register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_status` | `null`（未归属） | — | **启用** | exported-tool-list/register-call/schema-shape |
+| `@nanmicoder/dsh-agent-teams` | `agent_teams_update_task` | `null`（未归属） | — | **启用** | exported-tool-list |
 | `dsh-autorestart` | `continuum_abort_agent` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-autorestart` | `continuum_apply` | `null`（未归属） | — | **启用** | schema-shape |
 | `dsh-autorestart` | `continuum_cancel_restart` | `null`（未归属） | — | **启用** | schema-shape |

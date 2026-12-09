@@ -26,7 +26,7 @@
 | `lib/index.js` | **宿主接线层**：导出 `name`/`inject`/`Config`/`apply`；装事件钩子（assemble / pre-execute / pre-step / agent created）；注册 2 个元工具；算 deny 名单并调 `tools.restrict`；落 runtime/boot 读数 | `name`, `inject`, `META_TOOLS`, `DEFAULTS`, `Config`, `mainAgentHiddenToolNames`, `delegationDepthOf`, `isMainAgent`, `collectRestrictableNames`, `signatureOfNames`, `plainConfig`, `apply` | ——（入口） |
 | `lib/policy.js` | **判定层**：谁常驻 / 谁按需（`decide`）；保护名单（`PROTECT_TOOLS` 等；**自 2026-12-04 起只用于诊断，不参与「收不收」**）；本地配置读写（`config.json`） | `PROTECT_*`, `protectedToolsFrom`, `isProtectedToolName`, `decide`, `describeLearned`, `estimateTokens`, `compilePattern`, `toMatcher`, `normalizeConfig`, `normalizeLearned`, `readLocalConfig`, `writeLocalConfig`, `applyLocalConfig`, `LOCAL_CONFIG_FILE` | `index.js`, `settings-page.js`, `settings-route.js` |
 | `lib/packages.js` | **包映射 + 归属内存态**：静态包表、`resolveOwner`/`packageOf`/`isResident`、运行时归属与缓存的内存镜像 | `PACKAGE_INFO`, `canonicalPackage`, `DEFAULT_RESIDENT_*`, `HOST_BUILTIN_TOOLS`, `MAIN_AGENT_HIDDEN`, `resolveOwner`, `packageOf`, `isResident`, `describePackage`, `setRuntimeOwnership`, `setOwnerCache`, `installOwnerAccounting`, … | `index.js`, `policy.js`, `tool-ownership.js`, `settings-page.js` |
-| `lib/official-bundles.js` | 官方「组合包」名单与分类 | `OFFICIAL_BUNDLE_SOURCE`, `OPTIONAL_BUNDLES`, `ON_DEMAND_BUNDLES`, `OFFICIAL_BUNDLES`, `isOfficialBundle`, `officialBundleKind`, `officialBundleSourceNote` | `packages.js` |
+| `lib/official-bundles.js` | **官方包判定**：按**作者标识**（包名以 `@deepseek-ai/` 开头；npm scope 受账号级控制 ⇒ 第三方发不出这个前缀）。**不维护名单** | `OFFICIAL_AUTHOR_SCOPE`, `OFFICIAL_BUNDLE_SOURCE`, `isOfficialPackage`, `officialBundleSourceNote` | `packages.js` |
 | `lib/tool-ownership.js` | **运行时工具归属**：扫插件源码算「工具→包」；宿主 app.asar 定位；归属缓存读写；写 JSON 原子写 | `loadOwnership`, `saveOwnerCache`, `loadOwnerCache`, `writeJsonAtomic`, `readAutorestartWatch`, `writeOwnToolWatch`, `currentOwnerEnv`, `resolveInstalledPackages`, `hostBundledPackageNames`, `packageOrigin`, … | `index.js` |
 | `lib/tool-scan.js` | **源码扫描器**：从插件源码里抠出注册的工具名 / patch 条目 | `toHostToolSet`, `readHostToolRegistry`, `extractFromSource`, `scanPackageToolNames` + 24 个 `export {}` | `tool-ownership.js` |
 | ~~登记表模块~~（原 479 行） | **工具名单登记表**（2026-12 新增，task-90/92）：现场采一份「现在有哪些工具」并落一份登记表产物 JSON | `collectFromContext`, `collectRegistry`, `scheduleRegistryCapture`, `writeRegistryFile`, `readRegistryFile`, `readAutorestartRegistry`, `readPersistedHostToolNames`, `resolveDataDir`, … | `index.js`（**只 import 了 1 个符号**，见 §4）——**该模块已于 2026-12-04 整体删除**；留下的 `readPersistedHostToolNames` 已挪进 `lib/tool-ownership.js:435` |
@@ -176,7 +176,7 @@ lastProvider.total/visible/hidden = 94 / 89 / 5
 | 登记表模块 `:157` | `readAutorestartRegistry` | 0 引用（`readAutorestartWatch` 才是主链路）——**2026-12-04 随模块删除** |
 | 登记表模块 `:410` | `scheduleRegistryCapture` | 只在该模块 `:330` 的注释里被提到——**2026-12-04 随模块删除** |
 | 登记表模块 `:471` | `readRegistryFile` | 只在该模块 `:46` 的注释里被提到——**2026-12-04 随模块删除** |
-| `lib/official-bundles.js:130` | `officialBundleKind` | 0 引用 |
+| `lib/official-bundles.js:130` | `officialBundleKind` | 0 引用 —— **2026-12-09 随「官方名单机制」一起删掉**（官方判定改成按作者标识，「组合包分类」已无意义） |
 | `lib/packages.js:431` | `clearRuntimeOwners` | 0 引用 |
 | `lib/packages.js:704` | `getPackageDescriptions` | 0 引用（`setPackageDescriptions` 在用） |
 
@@ -256,9 +256,9 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 
 ## 6. 自检覆盖空洞
 
-`scripts/` 下 48 个 `verify-*.mjs`（+ 1 个 `verify-client-load.cjs`，共 **49 条**）由 `scripts/run-all-checks.mjs` 统一跑（`run-all-checks.mjs:31-34` 按 `/^verify-.*\.mjs$/` 收集 + `verify-client-load.cjs`）。
+`scripts/` 下 49 个 `verify-*.mjs`（+ 1 个 `verify-client-load.cjs`，共 **50 条**）由 `scripts/run-all-checks.mjs` 统一跑（`run-all-checks.mjs:31-34` 按 `/^verify-.*\.mjs$/` 收集 + `verify-client-load.cjs`）。
 
-### 6.1 49 条自检各自覆盖什么
+### 6.1 50 条自检各自覆盖什么
 
 | 自检 | 覆盖的路径 |
 |---|---|
@@ -273,12 +273,12 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-protect.mjs` | 保护名单在**收窄流程后还在**（走 assemble，见 §2.4） |
 | `verify-protect-list.mjs` | 保护名单里没有死名字（改名后静默过期） |
 | `verify-protect-breakdown.mjs` | `diagnose.protectBreakdown.protected` == 真正喂给 `decide()` 的那份 |
-| `verify-packages.mjs` | 按包常驻 + 主代理隐藏名单的纯逻辑（`packageOf` / `describePackage` / `isResident`） |
-| `verify-package-names.mjs` | 每个包都有中文名（表 → description 推导 → 包名本身 三档降级） |
+| `verify-packages.mjs` | 按包常驻 + 主代理隐藏名单的纯逻辑（`packageOf` / `describePackage` / `isResident`）+ **官方包判定按作者标识**（不依赖名单：改前/改后逐包对比、假包怎么判也钉住）+ **文档与提示文案里不许出现旧说法** |
+| `verify-package-names.mjs` | 插件名统一显示**完整包名**（与插件市场列表一致；**不再有手写中文名表**） |
 | `verify-package-existence.mjs` | verdict 三档 → 落包 / 落独立工具；`buildRows` + `classifyOwnership` |
 | `verify-inventory.mjs` | 包列表可用宿主实时清单，取不到时安全降级 |
 | `verify-ownership-live.mjs` | 映射死链（指向不存在的包） |
-| `verify-known-runtime-publishers.mjs` | 已知运行时发布者名单过期时红灯 |
+| `verify-known-runtime-publishers.mjs` | 运行时从那个包**自己的源码**读到的工具名，仍与它导出的常量对得上（**不维护工具名清单**，读不到就跳过那个包） |
 | `verify-host-table-epoch.mjs` | 宿主工具表「纪元口径」（不拿子代理的窄表当权威） |
 | `verify-artifact-freshness.mjs` | `lib/client.js` 里烘的判定表是否过期 |
 | `verify-live-narrow.mjs` | **读** runtime.json + 会话归档，证明收窄在跑（读读数，不是测逻辑） |
@@ -292,7 +292,7 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-removed-tools.mjs` | 已删工具（`tool_search` / `tool_visibility_search` / `tool_visibility_inspect`）真的不在注册 |
 | `verify-client-load.cjs` | 浏览器半侧产物能加载 |
 
-**2026-12 新增的 19 条**（补进这张表，让「49 条」与磁盘上真实存在的文件一一对应）：
+**2026-12 新增的 20 条**（补进这张表，让「50 条」与磁盘上真实存在的文件一一对应）：
 
 | 自检 | 覆盖的路径 |
 |---|---|
@@ -318,6 +318,13 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-stats-daily.mjs` | 「按天明细」统计（2026-12-08 task-36）：首次扫描产出**按天结构**且每天的 `tools` 合计等于该天 `calls`；**只保留 10 天**（塞 11 天第 11 天被裁掉）；**书签生效**（同一个会话连扫两次第二次新增 0，不重复计数）；**增量正确**（追加新事件只增记增量：昨天 100 次 + 今天 50 次 ⇒ 昨天仍 100、今天 50）；**按本地时区分桶**（跨 0 点落两个不同日期，不是 UTC）；`getRecentDays(5)` 只返回最近 5 天且合计正确；坏 JSON / 文件不存在 ⇒ 从空开始不抛错；**并发保护**（同时调两次扫描第二次被拒，不两次同时写盘）；坏帧跳过；定时器（过 0 点 +60 秒、启动补跑 60 秒）；会话存档**全程只读** |
 
 | `verify-stats-daily-ui.mjs` | 设置页的**按天统计**（2026-12-08 task-37；口径按 task-39 改成「**不含当天**」，共 **47 条断言**：①3 ②4 ③3 ④6 ⑤4 ⑥5 ⑦8 ⑧3 ⑨2 ⑩5 ⑪4，跑一遍全过）：有按天明细时天数下拉框**不带 `disabled`**（恢复可用）；**按天窗口右端是昨天**（`yesterdayKey` 与窗口末位都是昨天），**窗口里一天都没有今天**（`todayKey` 仍按本机本地日期算，但**当天不参与统计**）；窗口最新那天（昨天）没数据时 ⇒ 总量就是那几天的真实账，**不拿别的天冒充**（也不按老口径从今天数），并标出「最新那天没数据」；选的天数超过已有天数 ⇒ 标出「实际有几天数据」；统计页**只有一条** `.stats-note` 口径说明（「不含当天 / 从昨天往前数」），别的提示一律 `.stats-hint`；**没有**展开/收起按钮（`stats-toggle` / `stats-collapse` 不在 DOM 里）、**没有**「工具调用次数统计」那个标题（`statsTitle` 词条已删）；统计结果**正文永远展开**（`.stats-body` 不带 `hidden`）；tab 条渲染在两个面板之前；**没有**按天明细 ⇒ 退回旧行为（下拉框停用 + 原有说明文字还在）；路由 `?days=N` **夹在 1~10**、缺省 5、返回的 daily **不含当天**（最后一天是昨天）、读不到文件时不抛错且 `snapshot`/`stats` 不变；页面一次要 10 天 ⇒ 改天数**就地重算**（不必再请求）；「昨天」按**本机本地日期**算，不是「数据里最新那天」 |
+
+| `verify-package-origin.mjs` | **归属识别**（2026-12-09 t47）：识别器认得插件**导出的字符串数组**
+（`export const X_TOOL_NAMES = ['a_x','a_y']`）那种「工具名清单」写法 —— 三条筛选缺一不认
+（**export 出来** / **≥2 项且全部同前缀** / **不含状态词错误词**）；**前后对比**：拿
+`.archify/baseline/ownership-before.json` 比 ⇒ 只新增那一条漏认的归属，其余一个不变、
+没凭空多出工具名；**反向验证**（临时副本上）：混进状态词的不认、同前缀的认；识别改回只看
+注册属性时新路径断言变红 |
 
 ### 6.2 核心路径上**没有**自检的洞
 
@@ -346,7 +353,7 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | 8 | **设置页计数没有任何自检**。`summarize` 在 `scripts/` 里 0 命中；最近三个 commit 全在修这一块的计数 bug | **严重** | **修** | 给 `buildRows`（`lib/settings-page.js:490`）、`summarize`（`lib/settings-page.js:868`）、`filterEmptyPackages`（`lib/settings-page.js:734`）补一条自检，断言「包行显示的工具数 == 该包实际声明的工具数」 |
 | 9 | **`computeDenyList`（`lib/index.js:1597`）没有可测出口**，既没 export、也没有自检直接断言它 | **严重** | **修** | 把 `computeDenyList` 导出（现在 `lib/index.js:1597` 是模块内私有函数），补一条自检断言：保护集 ∩ deny = ∅、非 restrictable 的名字不进 deny、统计不足时 deny 为空 |
 | 10 | **`lib/client.js` 是宿主实际加载的文件，却不在 git 里**（`.gitignore` 第 3 行）。按 README 从 git 装 → 没有这个文件 → 设置页坏，且 `verify-artifact-freshness.mjs` 只比指纹不查存在 | 次要 | **修** | 要么把 `lib/client.js` 纳入 git（去掉 `.gitignore` 那行），要么在 `apply()` 里检查文件缺失并**降级成「设置页不可用」而不是白屏**（检查点：`lib/index.js:2961 apply` 与 `checkArtifactFreshness`（`lib/artifact-freshness.js:207`）） |
-| 11 | **9 个导出彻底没人用**（`lib/index.js:156` `META_TOOLS`、`lib/settings-route.js:29` `SETTINGS_ROUTE_NAME`、`lib/tool-ownership.js:1575` `packageOrigin`、登记表模块的 `:157` `:410` `:471`、`lib/official-bundles.js:130` `officialBundleKind`、`lib/packages.js:431` `clearRuntimeOwners`、`lib/packages.js:704` `getPackageDescriptions`）；另 3 个（`collectFromContext` `collectRegistry` `writeRegistryFile`）只被死代码引用 | 次要 | **部分已修**（2026-12-04） | 登记表模块那 3 个随模块删除一起没了；剩下的按 §4.1 表逐个删；`META_TOOLS`（`lib/index.js:156`）与 `OWN_TOOL_NAMES`（`lib/index.js:1486`）两份名单要合并成一份 |
+| 11 | **9 个导出彻底没人用**（`lib/index.js:156` `META_TOOLS`、`lib/settings-route.js:29` `SETTINGS_ROUTE_NAME`、`lib/tool-ownership.js:1575` `packageOrigin`、登记表模块的 `:157` `:410` `:471`、`lib/official-bundles.js:130` `officialBundleKind`（**已删**，见右）、`lib/packages.js:431` `clearRuntimeOwners`、`lib/packages.js:704` `getPackageDescriptions`）；另 3 个（`collectFromContext` `collectRegistry` `writeRegistryFile`）只被死代码引用 | 次要 | **部分已修**（2026-12-04 / 2026-12-09） | 登记表模块那 3 个随模块删除一起没了；`officialBundleKind` 随「官方名单机制」一起删掉（官方判定改成按作者标识，2026-12-09）；剩下的按 §4.1 表逐个删；`META_TOOLS`（`lib/index.js:156`）与 `OWN_TOOL_NAMES`（`lib/index.js:1486`）两份名单要合并成一份 |
 | 12 | **登记表模块 `:211` 的 `readPersistedHostToolNames` 注释说「内部不再调用，保留给诊断脚本用」，但 `lib/index.js:2842` 就在主链路上调它** —— 注释与调用点直接打架 | 次要 | **已修**（2026-12-04） | 随问题 3 整个模块删掉；这个符号现在在 `lib/tool-ownership.js:435`，注释与调用点的矛盾一并消失 |
 | 13 | **`lib/index.js:124-129` 的「已接进采集链」与 `lib/index.js:2837` 的「已撤掉」互相矛盾** | 次要 | **修** | 随问题 3 一起改，二选一 |
 | 14 | **`boot.json` / `runtime.json` 之外还有 `config.json`、`tool-watch.json`（从不写）、那份登记表产物 JSON（从不产生）** —— 状态目录里有 3 个文件在真机上没有有效写入方 | 次要 | **部分已修**（2026-12-04） | 登记表产物 JSON 随问题 3 一起没了；`writeOwnToolWatch`（`lib/tool-ownership.js:403`）还在，仍待处理 |
