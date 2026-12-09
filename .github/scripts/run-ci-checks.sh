@@ -18,14 +18,21 @@ cd "$(dirname "$0")/../.." || exit 1
 
 # 需要真实 DSH 宿主才能取证的自检（CI 里跳过，理由见上）
 #
-# 2026-12-09 补：用空的 DSH_HOME 复现了干净 runner 的环境，实测这 4 条会挂，
-# 全部是「读本机 DSH 数据」而不是「代码坏了」：
-#   verify-artifact-freshness  —— 读 ~/.dsh 下的判定表
-#   verify-host-table-epoch    —— 读宿主工具表的历史
-#   verify-live-narrow         —— 要宿主真的收窄过一次（runtime.json）
-#   verify-protect-list        —— 要宿主真实的工具表
+# 2026-12-09 补：分别在 Windows（空 DSH_HOME）与 WSL Linux 上各跑了一遍 CI 脚本，
+# 实测下面这些在干净 runner 上会挂，全部是「读本机 DSH 数据 / profile」而不是「代码坏了」：
+#   verify-live-narrow          —— 要宿主真的收窄过一次（runtime.json）
+#   verify-protect-list         —— 要宿主真实的工具表
+#   verify-artifact-freshness   —— 读 ~/.dsh 下的判定表
+#   verify-host-table-epoch     —— 读宿主工具表的历史
+#   verify-config-schema        —— 读 profile 的 cordis.patch.yml
+#   verify-default-all-resident —— 读 profile 配置判断默认常驻
+#   verify-profile-overlay      —— 读 profile 的挂载声明
+#   verify-host-link            —— 要宿主装着的插件是软链
+#   verify-ownership-live       —— 要宿主真实的归属数据
+#   verify-package-origin ⑤-a   —— 要真装着那个插件才能读到它自己声明的工具名
+#   verify-volatile-form        —— 读宿主写下的运行期读数
 # 本地 `npm test` 仍然跑全部 50 条（不跳），宿主条件变了就把它们加回来。
-HOST_ONLY="verify-live-narrow.mjs verify-protect-list.mjs verify-artifact-freshness.mjs verify-host-table-epoch.mjs"
+HOST_ONLY="verify-live-narrow.mjs verify-protect-list.mjs verify-artifact-freshness.mjs verify-host-table-epoch.mjs verify-config-schema.mjs verify-default-all-resident.mjs verify-profile-overlay.mjs verify-host-link.mjs verify-ownership-live.mjs verify-package-origin.mjs verify-volatile-form.mjs"
 
 # 失败行的识别口径：与 scripts/run-all-checks.mjs 一致
 #   ^\s*\[FAIL\] —— 带缩进的方括号写法

@@ -1,8 +1,11 @@
 // 离线验证 client.js：模拟 ModuleLoader，看它注册了什么、会不会抛错
 const fs = require('node:fs');
+const path = require('node:path');
 const vm = require('node:vm');
 
-const SRC = 'C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-tool-visibility/lib/client.js';
+// ★ 2026-12-09：从当前文件位置推导，不写死本机绝对路径
+//   （原来写死 C:/Users/Administrator/...，CI 在 Linux 上跑必然 ENOENT）
+const SRC = path.join(__dirname, '..', 'lib', 'client.js');
 const code = fs.readFileSync(SRC, 'utf8');
 
 let captured = null;
