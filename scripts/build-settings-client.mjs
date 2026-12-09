@@ -411,7 +411,35 @@ async function main() {
     'let __quickPickNote = \'\';',
     'let __expandedGroupIds = [];',
     'let __statsAllOpen = false;',
+    // ★ 2026-12-08（t41）：**口径说明的 ⓘ 弹层**（与真实设置页同一套行为）。
+    //   ★ 真实页（React 版）点 ⓘ 能弹卡片，预览页以前不行 ⇒ 两处行为不一致
+    //     （这正是本插件一直在反对的事）⇒ 这里补齐：同一份视图模型 + 同样的三种关闭。
+    'let __summaryScopeOpen = false;',
+    'let __summaryScopePos = { left: 0, top: 0 };',
     'const __app = document.getElementById(\'app\');',
+    // ★ 卡片挂上之后**量一次真实尺寸**：下面放不下就向上翻、右边放不下就向内挪，
+    //   最后夹进窗口里（与真实设置页那段 effect 同一套口径）。
+    'function __scopeFixPosition() {',
+    '  if (!__summaryScopeOpen) return;',
+    "  const card = document.getElementById('dt-summary-scope-pop');",
+    "  const trigger = document.getElementById('dt-summary-scope-info');",
+    '  if (!card || !trigger) return;',
+    '  const box = card.getBoundingClientRect();',
+    '  const anchor = trigger.getBoundingClientRect();',
+    '  const gap = 8;',
+    '  const vw = window.innerWidth || 0;',
+    '  const vh = window.innerHeight || 0;',
+    '  let top = box.top;',
+    '  if (vh && box.bottom > vh - gap) top = anchor.top - box.height - gap;',
+    '  let left = box.left;',
+    '  if (vw && box.right > vw - gap) left = vw - box.width - gap;',
+    '  if (left < gap) left = gap;',
+    '  if (top < gap) top = gap;',
+    '  if (Math.round(left) === Math.round(box.left) && Math.round(top) === Math.round(box.top)) return;',
+    '  __summaryScopePos = { left, top };',
+    "  card.style.left = left + 'px';",
+    "  card.style.top = top + 'px';",
+    '}',
     'function __render() {',
     '  const vm = buildViewModel({',
     '    rows: __rows, selection: __selection, query: __query, status: __status,',
@@ -419,6 +447,8 @@ async function main() {
     '    statsResult: __statsResult, statsAttempted: __statsAttempted,',
     '    activeTab: __activeTab, quickPick: __quickPick, quickPickNote: __quickPickNote,',
     '    expandedGroupIds: __expandedGroupIds, statsAllOpen: __statsAllOpen,',
+    // ★ t41：口径说明弹层的状态（开没开 + fixed 坐标）—— 与真实设置页**同一份视图模型**。
+    '    summaryScopeOpen: __summaryScopeOpen, summaryScopePos: __summaryScopePos,',
     "    snapshotGeneratedAt: __DT_SNAPSHOT__ ? __DT_SNAPSHOT__.generatedAt : '',",
     '  });',
     '  const active = document.activeElement;',
@@ -435,6 +465,8 @@ async function main() {
     "    if (box) openGroupIds.push(box.getAttribute('data-id'));",
     '  });',
     '  __app.innerHTML = renderToHtml(vm);',
+    // ★ t41：卡片画上之后量一次尺寸（向上翻 / 向内挪 / 夹进视口）。
+    '  __scopeFixPosition();',
     // ★★ 半选态（2026-12-05 task-43）：indeterminate **不是 HTML 属性** ——
     //   renderToHtml 只能把它记成 data-indeterminate="true"，
     //   真正的 DOM 属性必须在这里（元素已经挂到页面上）设上去。
@@ -517,6 +549,20 @@ async function main() {
     '    return;',
     '  }',
     "  if (action === 'stats-expand-all') { __statsAllOpen = !__statsAllOpen; __render(); return; }",
+    // ★ 2026-12-08（t41）：口径说明的 ⓘ —— 点一下弹卡片，再点一下收起（与真实设置页同一个动作名）。
+    "  if (action === 'summary-scope-toggle') {",
+    '    const trigger = event.target && event.target.closest ? event.target.closest(\'[data-action="summary-scope-toggle"]\') : null;',
+    '    const rect = trigger && trigger.getBoundingClientRect ? trigger.getBoundingClientRect() : null;',
+    '    if (!__summaryScopeOpen) {',
+    '      const width = 320;',
+    '      const left = rect ? rect.right - width : 16;',
+    '      const top = rect ? rect.bottom + 8 : 16;',
+    '      __summaryScopePos = { left: Math.max(8, left), top: Math.max(8, top) };',
+    '    }',
+    '    __summaryScopeOpen = !__summaryScopeOpen;',
+    '    __render();',
+    '    return;',
+    '  }',
     "  if (action === 'stats-run') {",
     '    __statsResult = computeStats(__DT_SNAPSHOT__, __statsDays);',
     '    __statsAttempted = true;',
@@ -530,6 +576,22 @@ async function main() {
     //   在两个地方说不一样的话（产品页是「已全选（未保存）」）⇒ 最容易被当成 bug 报回来。
     //   ⇒ 统一用 PAGE_COPY.selectAllDone（与产品页**同一份文案**）。
     "  if (action === 'reset') { __selection = selectionFromConfig({}); __status = PAGE_COPY.selectAllDone; __render(); }",
+    '});',
+    // ★ 2026-12-08（t41）：口径说明弹层的另外两种关闭方式（与真实设置页一样）：
+    //   ① **Esc** 收起；② **点卡片外面**收起（点图标不算 —— 那个由 toggle 动作处理）。
+    //   ★ 监听挂在 document 上 ⇒ 点页面任何地方（包括卡片外面）都能收起。
+    'document.addEventListener(\'keydown\', (event) => {',
+    '  if (!__summaryScopeOpen) return;',
+    "  if (event.key === 'Escape') { __summaryScopeOpen = false; __render(); }",
+    '});',
+    'document.addEventListener(\'click\', (event) => {',
+    '  if (!__summaryScopeOpen) return;',
+    '  const node = event.target;',
+    '  if (!node || typeof node.closest !== \'function\') return;',
+    '  if (node.closest(\'[data-action="summary-scope-toggle"]\')) return;',
+    '  if (node.closest(\'[data-summary-scope-pop]\')) return;',
+    '  __summaryScopeOpen = false;',
+    '  __render();',
     '});',
     '__render();',
     '})();',

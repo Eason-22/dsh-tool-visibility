@@ -48,6 +48,7 @@ import {
 import { setRuntimeOwnership } from '../lib/packages.js';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 let total = 0;
@@ -537,6 +538,212 @@ if (missingArtifacts.length > 0) {
       absent.join(' | ') || '（都在）',
     );
   }
+}
+
+/* ───────────────────────── ⑫ 预览页的 ⓘ 弹层：真跑一遍（t41） ───────────────────────── */
+
+/*
+ * ★ 2026-12-08（t41）：真实设置页（React 版）点 ⓘ 能弹卡片，预览页以前不行
+ *   ⇒ 两处行为不一致。本段**把生成出来的预览页真跑一遍**（最小 DOM 替身 + node:vm），
+ *   驱动：点 ⓘ ⇒ 弹卡片；点外面 / Esc / 再点图标 ⇒ 三种都收起。
+ *
+ * ★ 为什么用「最小 DOM 替身」而不是只做源码核对：
+ *   预览壳是**生成**出来的（scripts/build-settings-client.mjs 的 previewScript 数组），
+ *   源码里那几行不保证在产物里还连着 ⇒ 跑一遍产物才是**用户真看到的那份**。
+ *
+ * ★ 安全约束：只在内存里跑（不写文件、不联网 —— fetch 一律抛错）。
+ */
+
+const PREVIEW_FILE = path.join(ARTIFACT_DIR, 'docs', 'settings-preview.html');
+
+/** 最小 DOM 替身：够预览壳跑起来（它只用 innerHTML / querySelectorAll / getElementById / 事件）。 */
+function makePreviewDom() {
+  const docListeners = {};
+  const appListeners = {};
+  const app = {
+    _html: '',
+    get innerHTML() { return this._html; },
+    set innerHTML(v) { this._html = String(v); },
+    querySelectorAll: () => [],
+    addEventListener(type, fn) { (appListeners[type] ||= []).push(fn); },
+    focus() {}, setSelectionRange() {}, getAttribute: () => null,
+  };
+  const byId = (id) => {
+    if (id === 'app') return app;
+    const m = app._html.match(new RegExp(`id="${id}"[^>]*`));
+    if (!m) return null;
+    const readStyle = (key) => {
+      const sm = (m[0].match(/style="([^"]*)"/) || [])[1] || '';
+      for (const part of sm.split(';')) {
+        const [k, v] = part.split(':');
+        if (k && k.trim() === key) return v.trim();
+      }
+      return '0px';
+    };
+    // ★ style 的写入要**回写进 html 字符串** —— 预览壳就是靠改元素的 style 来挪卡片的，
+    //   替身不写回去的话「向上翻」这件事就看不见了。
+    const patchStyle = (key, value) => {
+      const re = new RegExp(`(id="${id}"[^>]*style=")([^"]*)(")`);
+      app._html = app._html.replace(re, (whole, a, css, c) => {
+        const parts = css.split(';').filter(Boolean).filter((p) => !p.trim().startsWith(`${key}:`));
+        parts.push(`${key}:${value}`);
+        return `${a}${parts.join(';')}${c}`;
+      });
+    };
+    const style = {
+      get left() { return readStyle('left'); },
+      set left(v) { patchStyle('left', v); },
+      get top() { return readStyle('top'); },
+      set top(v) { patchStyle('top', v); },
+    };
+    const left = Number(String(readStyle('left')).replace('px', '')) || 0;
+    const top = Number(String(readStyle('top')).replace('px', '')) || 0;
+    return {
+      style,
+      getAttribute: (name) => (name === 'id' ? id : null),
+      getBoundingClientRect: () => ({ left, top, right: left + 300, bottom: top + 80, width: 300, height: 80 }),
+    };
+  };
+  const document = {
+    activeElement: undefined,
+    getElementById: byId,
+    addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
+    querySelectorAll: () => [],
+  };
+  const window = { innerWidth: 1200, innerHeight: 800 };
+  return { document, window, app, docListeners, appListeners };
+}
+
+if (!fs.existsSync(PREVIEW_FILE)) {
+  console.log('  [过] ⑫ 预览产物不在（没构建过）⇒ 预览页行为检查跳过');
+} else {
+  const previewText = fs.readFileSync(PREVIEW_FILE, 'utf8');
+  const previewScript = (previewText.match(/<script>([\s\S]*)<\/script>/) || [])[1] || '';
+  const dom = makePreviewDom();
+  const sandbox = {
+    document: dom.document,
+    window: dom.window,
+    console,
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    fetch: async () => { throw new Error('预览页不该发请求'); },   // 预览页不许联网
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(previewScript, sandbox, { filename: 'settings-preview.html#script' });
+
+  const pageHtml = () => dom.app._html;
+  const cardShown = () => pageHtml().includes('summary-scope-pop');
+  const cardBodyText = () => (pageHtml().match(/class="summary-scope-pop-body">([^<]*)</) || [])[1] || '';
+  const fireApp = (type, target) => {
+    for (const fn of dom.appListeners[type] || []) fn({ target });
+  };
+  const fireDoc = (type, target, extra = {}) => {
+    for (const fn of dom.docListeners[type] || []) fn({ target, ...extra });
+  };
+  // 假的 ⓘ 按钮（点击目标）：坐标固定在 (480,380)。
+  //   ★ closest('[data-action]') 也要认它 —— 预览壳就是靠它取 data-action 的。
+  const iconTarget = {
+    getAttribute: (n) => (n === 'data-action' ? 'summary-scope-toggle' : null),
+    closest: (sel) => (sel.includes('summary-scope-toggle') || sel.includes('[data-action]') ? iconTarget : null),
+    getBoundingClientRect: () => ({ left: 480, top: 380, right: 500, bottom: 400, width: 20, height: 20 }),
+  };
+  const outsideTarget = { closest: () => null };
+  const insideCardTarget = { closest: (sel) => (sel.includes('data-summary-scope-pop') ? {} : null) };
+
+  check(
+    '⑫-a 预览页里有那个 ⓘ 图标（点它能弹卡片），且默认**不**显示卡片',
+    pageHtml().includes('data-action="summary-scope-toggle"')
+      && pageHtml().includes('class="summary-scope-info"')
+      && !cardShown(),
+    'ⓘ 在、卡片不在',
+    `图标:${pageHtml().includes('data-action="summary-scope-toggle"') ? '在' : '不在'}`
+    + ` / 卡片:${cardShown() ? '在（不该）' : '不在'}`,
+  );
+
+  fireApp('click', iconTarget);
+  const openedBody = cardBodyText();
+  // ★ 期望值**写死成同一份 PAGE_COPY + 产物里那份快照时间戳**（不写死文案本身）。
+  let artifactStamp = '未知';
+  try {
+    const usage = JSON.parse(fs.readFileSync(path.join(ARTIFACT_DIR, 'scripts', 'usage-raw.json'), 'utf8'));
+    if (usage && typeof usage.generatedAt === 'string' && usage.generatedAt) artifactStamp = usage.generatedAt;
+  } catch { /* 读不到就按「未知」算（那句文案里本来就是这个词） */ }
+  const expectedBody = PAGE_COPY.summarySourceNoteNoRun.replace('{at}', artifactStamp);
+  check(
+    '⑫-b 点 ⓘ ⇒ 预览页浮出小卡片，正文**逐字**是同一份 PAGE_COPY（不写死文案）',
+    cardShown()
+      && pageHtml().includes('这个百分比怎么算的')
+      && openedBody === expectedBody,
+    `正文 = ${expectedBody}`,
+    openedBody || '（卡片没出来）',
+  );
+
+  fireDoc('click', outsideTarget);
+  check(
+    '⑫-c 三种关闭方式之一：**点卡片外面** ⇒ 收起',
+    !cardShown(),
+    '卡片收起',
+    cardShown() ? '还在（不对）' : '收起了',
+  );
+
+  fireApp('click', iconTarget);
+  fireDoc('keydown', outsideTarget, { key: 'Escape' });
+  check(
+    '⑫-d 三种关闭方式之二：**按 Esc** ⇒ 收起',
+    !cardShown(),
+    '卡片收起',
+    cardShown() ? '还在（不对）' : '收起了',
+  );
+
+  fireApp('click', iconTarget);
+  fireApp('click', iconTarget);
+  check(
+    '⑫-e 三种关闭方式之三：**再点一次图标** ⇒ 收起',
+    !cardShown(),
+    '卡片收起',
+    cardShown() ? '还在（不对）' : '收起了',
+  );
+
+  fireApp('click', iconTarget);
+  const insideKept = cardShown();
+  fireDoc('click', insideCardTarget);
+  check(
+    '⑫-f 点卡片**里面**不收起（点外面才收）',
+    insideKept && !cardShown() ? false : insideKept,
+    '点卡片里面 ⇒ 卡片还在',
+    insideKept ? '还在（对）' : '不在（不对）',
+  );
+
+  // 边界避让：先把卡片**收起来**，再把窗口压矮 ⇒ 卡片应当向上翻并夹在视口内（不许超出窗口）。
+  if (cardShown()) fireApp('click', iconTarget);
+  dom.window.innerHeight = 300;
+  fireApp('click', iconTarget);
+  const popStyle = (pageHtml().match(/class="summary-scope-pop"[^>]*style="([^"]*)"/) || [])[1] || '';
+  const popTop = Number((popStyle.match(/top:([0-9.]+)px/) || [])[1]);
+  check(
+    '⑫-g 卡片**不会超出窗口**：窗口很矮时向上翻并夹在视口内（top ≤ 视口高）',
+    cardShown() && Number.isFinite(popTop) && popTop >= 0 && popTop <= dom.window.innerHeight,
+    `top ≤ ${dom.window.innerHeight}`,
+    `style=${popStyle || '（没有卡片）'}`,
+  );
+
+  check(
+    '⑫-h 预览页的卡片是 **position: fixed**（不被面板的 overflow: clip 裁掉）+ 白底细边圆角',
+    /\.dt-resident \.summary-scope-pop \{[^}]*position: fixed/.test(previewText)
+      && /\.dt-resident \.summary-scope-pop \{[^}]*border: 1px solid var\(--border\)/.test(previewText)
+      && /\.dt-resident \.summary-scope-pop \{[^}]*border-radius/.test(previewText),
+    'fixed + 细边 + 圆角',
+    `fixed:${/\.dt-resident \.summary-scope-pop \{[^}]*position: fixed/.test(previewText) ? '是' : '否'}`,
+  );
+
+  check(
+    '⑫-i 预览页**不写死**口径文案：弹层内容走的是同一份视图模型（状态接线在）',
+    previewText.includes('summaryScopeOpen: __summaryScopeOpen')
+      && previewText.includes('summaryScopePos: __summaryScopePos'),
+    'summaryScopeOpen / summaryScopePos 传给 buildViewModel',
+    `open:${previewText.includes('summaryScopeOpen: __summaryScopeOpen') ? '接了' : '没接'}`
+    + ` / pos:${previewText.includes('summaryScopePos: __summaryScopePos') ? '接了' : '没接'}`,
+  );
 }
 
 /* 还原：不给后面的人留残留。 */

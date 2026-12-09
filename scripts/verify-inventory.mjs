@@ -29,6 +29,9 @@ import {
   registerSettingsSection,
 } from '../lib/settings-page.js';
 import { PACKAGE_INFO } from '../lib/packages.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 /** 兜底包行的条数 = PACKAGE_INFO 的条数（现算，不写死）。 */
 const FALLBACK_COUNT = Object.keys(PACKAGE_INFO).length;
@@ -132,6 +135,35 @@ check(liveNull === null,
   `实际 = ${JSON.stringify(liveNull)}`);
 
 /* ── ⑤ 端到端：真的渲染设置页组件，两条路都验 ────────────────────── */
+
+/**
+ * 扫源码，把组件里 **useState 的声明顺序与名字** 抓出来。
+ *
+ * ★ 为什么要扫源码：组件里每个状态都是 `const [名字, set名字] = React.useState(…)`，
+ *   而假 React 只知道「第几个 useState 被调用了」⇒ 以前只能靠「最后一个就是 rows」这种
+ *   **顺序假设**（加个新状态就得往前塞，否则自检红 —— 纯技术债）。
+ *   ⇒ 现在按**名字**找：扫出声明顺序 ⇒ 第 i 个 useState 对应第 i 个名字 ⇒ 按名字取。
+ *
+ * @param {string} source lib/settings-page.js 的源码
+ * @returns {string[]} 状态名（声明顺序）
+ */
+function scanStateNames(source) {
+  const names = [];
+  const re = /const\s*\[\s*(\w+)\s*,\s*set\w+\s*\]\s*=\s*React\.useState\s*\(/g;
+  let m = re.exec(source);
+  while (m) {
+    names.push(m[1]);
+    m = re.exec(source);
+  }
+  return names;
+}
+
+const SETTINGS_PAGE_SOURCE = fs.readFileSync(
+  path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'lib', 'settings-page.js'),
+  'utf8',
+);
+const STATE_NAMES = scanStateNames(SETTINGS_PAGE_SOURCE);
+
 function makeFakeReact() {
   const inits = [];
   const effects = [];
@@ -155,7 +187,19 @@ function makeFakeReact() {
   };
 }
 
-async function renderSettingsPage(remote) {
+/**
+ * 真渲染一次设置页组件，按**名字**取 rows。
+ *
+ * ★ 参数化是为了让「反向验证」能走**同一条代码路径**：
+ *   主断言用真的 registerSettingsSection + 真的源码扫描结果；
+ *   ⑥-c 用副本里挪过顺序的组件 + 副本的扫描结果 ⇒ 两条路走的是同一段取状态的代码。
+ *
+ * @param {Function} registerFn registerSettingsSection 的实现
+ * @param {string[]} stateNames 组件里 useState 的声明顺序（名字）
+ * @param {object|undefined} remote 宿主实时清单（undefined = 缺失 ⇒ 走兜底）
+ * @returns {Promise<{initial:any, after:any, rowsIndex:number, stateCount:number}>}
+ */
+async function renderWith(registerFn, stateNames, remote) {
   const { R, inits, effects, sets } = makeFakeReact();
   let Component = null;
   const ctx = {
@@ -169,14 +213,20 @@ async function renderSettingsPage(remote) {
     configForms: { get: () => undefined },
     get: () => undefined,
   };
-  registerSettingsSection(ctx, { React: R, snapshot: usage });
-  if (!Component) return { initial: null, after: null };
+  registerFn(ctx, { React: R, snapshot: usage });
+  if (!Component) return { initial: null, after: null, rowsIndex: -1, stateCount: 0 };
   Component({ config: null, ctx });
   for (const fn of effects) fn();
   await new Promise((resolve) => setTimeout(resolve, 30));
-  const initial = inits[inits.length - 1];   // 最后一个 useState 就是 rows
+  // ★ **按名字**取 rows（不再依赖「最后一个 useState 是什么」这种顺序假设）。
+  const rowsIndex = stateNames.indexOf('rows');
+  const initial = rowsIndex >= 0 ? inits[rowsIndex] : null;
   const after = sets.length ? sets[sets.length - 1] : initial;
-  return { initial, after };
+  return { initial, after, rowsIndex, stateCount: inits.length };
+}
+
+async function renderSettingsPage(remote) {
+  return renderWith(registerSettingsSection, STATE_NAMES, remote);
 }
 
 const degraded = await renderSettingsPage(undefined);
@@ -186,6 +236,72 @@ check(degraded.initial?.packages?.length === FALLBACK_COUNT,
 check(degraded.after === degraded.initial,
   '端到端：remote 缺失 → 不会被换成空列表',
   '兜底行被覆盖了');
+
+/* ── ⑥ 「按名字找 rows」这条判定本身也得被钉住 ─────────────────── */
+
+/*
+ * ★ 2026-12-08（t42）：以前这里靠「组件里**最后一个** useState 一定是 rows」这种
+ *   **顺序假设** —— 加一个新状态就得把它塞到 rows 前面，否则这里会红（纯技术债）。
+ *   ⇒ 现在改成**按名字**找（扫源码拿声明顺序 ⇒ 按名字取）。
+ *   下面三条把「按名字」这件事本身钉住：找得到、条数对得上、**顺序无关**。
+ */
+check(degraded.rowsIndex >= 0,
+  '⑥-a 按名字能找到 rows 那个 useState（不再依赖声明顺序）',
+  `扫到 rows（位置 ${STATE_NAMES.indexOf('rows')}）`,
+  degraded.rowsIndex >= 0 ? `位置 ${degraded.rowsIndex}` : '扫不到（STATE_NAMES 里没有 rows）');
+check(degraded.stateCount === STATE_NAMES.length,
+  '⑥-b 组件实际跑的 useState 条数 == 源码里扫出来的条数（两边不许错位）',
+  `${STATE_NAMES.length} 条`,
+  `实际跑了 ${degraded.stateCount} 条｜扫到 ${STATE_NAMES.length} 条`);
+// ★ 关于「不许悄悄加状态」这条守卫**为什么用「两边对账」而不是「写死一份名单」**：
+//   写死名单 = 每加一个状态就得改这个脚本 ⇒ 而设置页组件（lib/settings-page.js）是**多人并行改**的
+//   ⇒ 别人加个状态就会把这条自检弄红，他还得去动一个可能不在他写区里的文件 ⇒ 白白增加摩擦。
+//   真正会出错的场景是「**扫出来的顺序与实际调用顺序错位**」（例如把某个 useState 放进条件里），
+//   ⑥-b 那条对账正好抓这个 ⇒ 检查能力没放松，摩擦也没有。
+
+/*
+ * ★ 反向验证：把 rows 的 useState **挪到别的 useState 之前** ⇒ 仍然全绿（顺序无关）。
+ *   ★ 在**临时副本**上做（仓库里的实现一个字节都不动）。
+ */
+let orderIndependent = false;
+let orderDetail = '';
+{
+  const os = await import('node:os');
+  const fsp = await import('node:fs/promises');
+  const { pathToFileURL } = await import('node:url');
+  const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-inv-order-'));
+  try {
+    const libDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'lib');
+    await fsp.cp(libDir, path.join(tmpRoot, 'lib'), { recursive: true });
+    const copyPath = path.join(tmpRoot, 'lib', 'settings-page.js');
+    const src = await fsp.readFile(copyPath, 'utf8');
+    const rowsDecl = '      const [rows, setRows] = React.useState(() => fallbackRows);\n';
+    const queryDecl = '      const [query, setQuery] = React.useState(\'\');\n';
+    if (!src.includes(rowsDecl) || !src.includes(queryDecl)) {
+      orderDetail = '没找到要挪的那两行（实现的形状变了 ⇒ 请同步更新这条反向验证）';
+    } else {
+      // ★ 把 rows 的声明**挪到 query 之前**（顺序变了，名字没变）。
+      const mutated = src.replace(rowsDecl, '').replace(queryDecl, rowsDecl + queryDecl);
+      await fsp.writeFile(copyPath, mutated, 'utf8');
+      const copyModule = await import(pathToFileURL(copyPath).href);
+      const copyNames = scanStateNames(mutated);
+      // ★ 用**同一条代码路径**（renderWith）在副本上跑 ⇒ 走的是主断言那段取状态的代码。
+      const copied = await renderWith(copyModule.registerSettingsSection, copyNames, undefined);
+      orderIndependent = copied.rowsIndex >= 0
+        && copied.rowsIndex === 0
+        && copied.initial?.packages?.length === FALLBACK_COUNT;
+      orderDetail = `rows 挪到了第 ${copied.rowsIndex} 个｜按名字取到的兜底行 = ${copied.initial?.packages?.length}`;
+    }
+  } catch (error) {
+    orderDetail = `跑副本失败：${String(error?.message || error)}`;
+  } finally {
+    await fsp.rm(tmpRoot, { recursive: true, force: true });
+  }
+}
+check(orderIndependent,
+  '⑥-c **顺序无关**：把 rows 的 useState 挪到别的 useState 之前，按名字照样找得到（反向验证）',
+  '挪了顺序仍能找到 rows 的兜底行',
+  orderDetail);
 
 const live = await renderSettingsPage(goodRemote.remote);
 check(live.after?.packages?.length === 4,

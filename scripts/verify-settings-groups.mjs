@@ -40,6 +40,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  PAGE_COPY,
   buildGroups,
   buildRows,
   buildViewModel,
@@ -1381,12 +1382,26 @@ check(
 );
 
 // ── 页面：拿这份名单渲染（**不**在 state 里直接传 ⇒ 走的是槽位那条真路）──
+// ★ 2026-12-08（t45）：判「收不掉」现在**要求宿主本轮工具表已知**
+//   （拿不到 ⇒ 一个都不判，与 isRemovedTool 同一条原则）⇒ 这一段的夹具必须把
+//   **宿主此刻有哪些工具**也装上（真实页面里「可被收名单」与「工具表」是一起来的）⇒ known=true。
+setRuntimeOwnership({
+  tools: {
+    alpha_one: 'fa-pkg-alpha', alpha_two: 'fa-pkg-alpha',
+    alpha_three: 'fa-pkg-alpha', alpha_four: 'fa-pkg-alpha',
+    beta_one: 'fa-pkg-beta', beta_two: 'fa-pkg-beta',
+  },
+  hostToolNames: [
+    'alpha_one', 'alpha_two', 'alpha_three', 'alpha_four', 'beta_one', 'beta_two',
+  ],
+});
 const groupsF = buildGroups(ROWS_F);
 const vmF = buildViewModel({
   rows: { ...ROWS_F, groups: groupsF, balance: null, hasStats: true },
   selection: SELECTION_F,
 });
 const htmlF = renderToHtml(vmF);
+setRuntimeOwnership(null);   // 还原：不留残留给后面的断言
 
 const yellowRowF = inputTag(htmlF, 'group-tool', 'beta_one');
 // ★ 2026-12-07（task-28）：整组都是🟡「收不掉」的那一组 —— 现在它们被收进
@@ -1411,10 +1426,10 @@ check(
   String(yellowRowF),
 );
 check(
-  '⑨.5 🟡 那一行底下写清了「为什么灰着」',
-  htmlF.includes('这个工具没法收起来'),
-  '页面里有那句话',
-  htmlF.includes('这个工具没法收起来') ? '有' : '没有',
+  '⑨.5 🟡 那一行底下写清了「为什么灰着」（2026-12-09 t46：按**原因**写 —— 这一档是「DSH 不让藏」）',
+  htmlF.includes(PAGE_COPY.unrestrictableReasonHostHint),
+  PAGE_COPY.unrestrictableReasonHostHint,
+  htmlF.includes(PAGE_COPY.unrestrictableReasonHostHint) ? '有' : '没有',
 );
 check(
   '⑨.6 常驻工具数必须把🟡「收不掉」的那两个也算进去（3 个常驻 + 2 个🟡 = 5）',
@@ -1473,6 +1488,142 @@ check(
     afterCheck: toggleSelection(SELECTION_F, { kind: 'group-tool', id: 'alpha_four' }, true, ROWS_F).tools,
     afterUncheck: toggleSelection(SELECTION_F, { kind: 'group-tool', id: 'alpha_one' }, false, ROWS_F).tools,
   }),
+);
+
+/* ═══════════════ ⑩ 「不可取消」那一组：组头写构成 + 行内按原因标注（t46） ═══════════════ */
+
+console.log('');
+console.log('⑩ 「不可取消」组：组头写清构成，展开后每一行按**原因**分别标注');
+
+/*
+ * ★ 2026-12-09（t46，用户拍板）：「不拆组，只把构成写在组头上；……展开的细节里面区分清楚就好了，
+ *   比如 ask 那个工具，是因为别的工具的依赖问题，我们自己插件的工具就是原工具，
+ *   然后剩下的其他的就标记为 dsh 不让藏之类的」。
+ * ⇒ 这一段用三类各一个工具做夹具：
+ *   · tool_visibility_list / tool_visibility_invoke = 本插件元工具（插件自己的常量）⇒「本插件必需」
+ *   · ask_user_question                             = 锁名单里的依赖类       ⇒「其他功能依赖」
+ *   · host_only_tool                                = 宿主不让收（兜底）      ⇒「DSH 不让藏」
+ */
+
+const REASON_SELF = 'tool_visibility_list';
+const REASON_SELF2 = 'tool_visibility_invoke';
+const REASON_DEP = 'ask_user_question';
+const REASON_HOST = 'host_only_tool';
+const REASON_PLAIN = 'plain_tool';
+
+const ROWS_G = {
+  packages: [
+    pkgRow('fa-pkg-g', [REASON_SELF, REASON_SELF2, REASON_DEP, REASON_HOST, REASON_PLAIN], 30),
+  ],
+  tools: [],
+  anomalies: [],
+  toolCalls: {
+    [REASON_SELF]: 3, [REASON_SELF2]: 2, [REASON_DEP]: 1, [REASON_HOST]: 5, [REASON_PLAIN]: 4,
+  },
+};
+const groupsG = buildGroups(ROWS_G);
+
+// 宿主本轮的工具表（known=true）：五个都在。
+setRuntimeOwnership({
+  tools: {},
+  hostToolNames: [REASON_SELF, REASON_SELF2, REASON_DEP, REASON_HOST, REASON_PLAIN],
+});
+const htmlG = renderToHtml(buildViewModel({
+  rows: { ...ROWS_G, groups: groupsG, balance: null, hasStats: true },
+  selection: { hiddenTools: [] },
+  // ★ 宿主说「可被收」的只有 plain_tool ⇒ 其余四个都收不掉。
+  restrictableNames: [REASON_PLAIN],
+}));
+// ★ 拿不到宿主工具表（known=false）⇒ 组里只剩静态锁名单那 3 个。
+setRuntimeOwnership({ tools: {}, hostToolNames: [] });
+const htmlGNoTable = renderToHtml(buildViewModel({
+  rows: { ...ROWS_G, groups: groupsG, balance: null, hasStats: true },
+  selection: { hiddenTools: [] },
+  restrictableNames: [REASON_PLAIN],
+}));
+setRuntimeOwnership(null);   // 还原：不留残留给后面的断言
+
+/** 从渲染结果里取某个工具**那一行**（徽标 + 说明）。 */
+function reasonRowOf(html, name) {
+  const at = String(html).indexOf(`data-id="${name}"`);
+  if (at < 0) return { badge: null, note: null, found: false };
+  const chunk = html.slice(at, at + 900);
+  return {
+    badge: (chunk.match(/class="badge badge-solid">([^<]*)</) || [])[1] || null,
+    note: (chunk.match(/class="row-note">([^<]*)</) || [])[1] || null,
+    found: true,
+  };
+}
+
+const compositionG = (htmlG.match(/class="group-composition">([^<]*)</) || [])[1] || '';
+const compositionGNoTable = (htmlGNoTable.match(/class="group-composition">([^<]*)</) || [])[1] || '';
+const selfRow = reasonRowOf(htmlG, REASON_SELF);
+const self2Row = reasonRowOf(htmlG, REASON_SELF2);
+const depRow = reasonRowOf(htmlG, REASON_DEP);
+const hostRow = reasonRowOf(htmlG, REASON_HOST);
+
+check(
+  '⑩.1 组头写清构成（三个数量，按实际动态算）',
+  compositionG.includes('共 4 个')
+    && compositionG.includes('2 个本插件必需')
+    && compositionG.includes('1 个其他功能依赖')
+    && compositionG.includes('1 个 DSH 不让藏'),
+  '共 4 个：2 个本插件必需 · 1 个其他功能依赖 · 1 个 DSH 不让藏',
+  compositionG || '（组头没有这句）',
+);
+check(
+  '⑩.2 组头那三个数量**相加等于总数**（不许少算也不许多算）',
+  (() => {
+    const nums = [...compositionG.matchAll(/(\d+) 个/g)].map((m) => Number(m[1]));
+    const total = (compositionG.match(/共 (\d+) 个/) || [])[1];
+    if (!total || nums.length < 4) return false;
+    const parts = nums.slice(1, 4);
+    return parts.reduce((a, b) => a + b, 0) === Number(total);
+  })(),
+  '2 + 1 + 1 = 4',
+  compositionG || '（组头没有这句）',
+);
+check(
+  '⑩.3 本插件元工具那两行标「本插件必需」',
+  selfRow.badge === PAGE_COPY.unrestrictableReasonSelfBadge
+    && self2Row.badge === PAGE_COPY.unrestrictableReasonSelfBadge,
+  PAGE_COPY.unrestrictableReasonSelfBadge,
+  `${selfRow.badge || '（没有）'} / ${self2Row.badge || '（没有）'}`,
+);
+check(
+  '⑩.4 ask_user_question 那行标「其他功能依赖」',
+  depRow.badge === PAGE_COPY.unrestrictableReasonDependencyBadge,
+  PAGE_COPY.unrestrictableReasonDependencyBadge,
+  depRow.badge || '（没有）',
+);
+check(
+  '⑩.5 宿主不让收的那行标「DSH 不让藏」（不按前缀猜、不写死名字）',
+  hostRow.badge === PAGE_COPY.unrestrictableReasonHostBadge,
+  PAGE_COPY.unrestrictableReasonHostBadge,
+  hostRow.badge || '（没有）',
+);
+check(
+  '⑩.6 三类各自的说明各写一句人话（写在对应那一行底下）',
+  selfRow.note === PAGE_COPY.unrestrictableReasonSelfHint
+    && depRow.note === PAGE_COPY.unrestrictableReasonDependencyHint
+    && hostRow.note === PAGE_COPY.unrestrictableReasonHostHint,
+  '三句说明各归各行',
+  `本插件必需：${selfRow.note || '（没有）'}｜其他功能依赖：${depRow.note || '（没有）'}｜DSH：${hostRow.note || '（没有）'}`,
+);
+check(
+  '⑩.7 拿不到宿主工具表时，组头仍**只有锁名单那 3 个**（构成照算）',
+  compositionGNoTable.includes('共 3 个')
+    && compositionGNoTable.includes('2 个本插件必需')
+    && compositionGNoTable.includes('1 个其他功能依赖')
+    && compositionGNoTable.includes('0 个 DSH 不让藏'),
+  '共 3 个：2 个本插件必需 · 1 个其他功能依赖 · 0 个 DSH 不让藏',
+  compositionGNoTable || '（组头没有这句）',
+);
+check(
+  '⑩.8 「不可取消」**仍然是一组**（没被拆成三组）',
+  (htmlG.match(/class="pkg-name group-prefix">不可取消</g) || []).length === 1,
+  '组头只有 1 个「不可取消」',
+  `${(htmlG.match(/class="pkg-name group-prefix">不可取消</g) || []).length} 个`,
 );
 
 // 还原：不给后面的人留残留。

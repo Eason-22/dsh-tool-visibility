@@ -66,6 +66,7 @@ import {
   buildRows,
   buildViewModel,
   computeStats,
+  currentToolTable,
   localTodayKey,
   materializeSelection,
   renderToHtml,
@@ -189,16 +190,14 @@ const MUTATIONS = [
   },
   {
     name: 'M10 写「调用数来自哪次统计」的那一段（buildViewModel）',
-    needle: "    el('p', { className: 'summary-note' }, statsResult\n"
-      + "      ? copy.summarySourceNote\n"
-      + "        .replace('{days}', String(statsResult.windowDays))\n"
-      + "        .replace('{at}', String(statsResult.generatedAt || '未知'))\n"
-      + "        .replace('{removed}', String(removedCount))\n"
-      + "      : copy.summarySourceNoteNoRun.replace('{at}', String(snapshotAt || '未知'))),",
-    comment: '    /* 变异：这一行已删 */',
+    needle: "      .replace('{days}', String(statsResult.windowDays))\n",
+    comment: '      /* 变异：这一行已删（{days} 不再被替换） */',
     // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
-    //   needle 改的是「哪次统计 / 什么时间窗 / 已排除多少个已下线工具」那一段（summarySourceNote）
-    //   ⇒ 「近 5 天」这句话**只**在这一段里 ⇒ 删了它 ④.1 先红。
+    //   needle 改的是「哪次统计 / 什么时间窗 / 已排除多少个已下线工具」那句话里的**替换**
+    //   （口径说明现在住在 ⓘ 弹层里 —— 见下面 htmlAllScope 的说明）。
+    //   ★★ 2026-12-08（t40）：口径说明从正文搬进了「常驻覆盖」行右侧的 ⓘ 弹层 ⇒
+    //     那段 `el('p', { className: 'summary-note' }, …)` 整个没了 ⇒ needle 重锚到
+    //     **弹层正文里那句替换**（把 {days} 换成写死的 99 ⇒ 页面变成「近 99 天」⇒ ④.1 先红）。
     //   ★★ 2026-12-08（task-40）：「勾选状态是实时的」现在**有两处**（summarySourceNoteNoRun
     //     与 summaryLiveNote）⇒ 删掉这一段**不再**让 ④.5 变红 ⇒ 这条变异改钉 ④.1
     //     （④.1 才是这一段独有的那句话；钉 ④.5 就是白测）。
@@ -257,6 +256,20 @@ const MUTATIONS = [
     //     （⑤.1 是第一个用到「取消」的断言 ⇒ 它最先变红）。
     expect: '⑤.1 全选态取消一个无前缀的工具 ⇒ 它的勾选框必须真的变成未勾选（真机：点了没反应，框还是勾着的）'
       + ' —— 期望 未勾选，实际 还是勾着的',
+  },
+  {
+    name: 'M15 把「收不掉」的被减数改回**历史全量**（本次 t44 回归的形状）',
+    needle: '      listedNames.filter((name) => toolTable.names.has(name)),',
+    comment: '      listedNames,',
+    // ★ expect 用**失败行独有的整句**（带「期望…实际…」）——
+    //   只写标签的话，标签在 [过] 那行里也出现 ⇒ 就算没变红也会被当成抓住了（假绿）。
+    // ★★ 2026-12-08（t44）：这一行就是**本次 bug 的根**（t43 修的就是它）——
+    //   以前「不可取消」的被减数是**归属表里的全部工具**（含历史/已下线的老工具），
+    //   减数是宿主本轮的可收名单 ⇒ 两边口径错配 ⇒ 差额被撑大（真机：3 个 → 24 个）。
+    //   把它改回「不减」⇒ ⑦.1（历史工具不许算收不掉）先红，
+    //   ⑦.6（收不掉的名字必须在宿主本轮工具表里）与 ⑧.2（真实快照回归）跟着红。
+    expect: '⑦.1 归属表里有、但**宿主本轮工具表里没有**的历史工具 ⇒ 不许算「收不掉」（不进「不可取消」组）'
+      + ' —— 期望 「不可取消」组里没有 hist_tool，实际',
   },
 ];
 
@@ -704,6 +717,12 @@ function runAssertions() {
   const htmlAlpha = renderPage(rowsA, SEL_ALPHA, statsA);
   const htmlPartial = renderPage(rowsA, SEL_PARTIAL, statsA);
   const htmlNoRun = renderPage(rowsA, SEL_ALL, null);
+  // ★★ 2026-12-08（t40）：口径说明（「用你上次…的榜…」）从**正文**搬进了
+  //   「常驻覆盖」行右侧的 ⓘ 弹层（用户拍板，省一行空间）⇒ 默认渲染里**没有**那句话了。
+  //   ⇒ ④.1/④.2/④.3/④.6 这几条「口径必须写给人看」要**开着弹层**才看得见 ⇒ 用下面这两份。
+  const SCOPE_OPEN = { summaryScopeOpen: true, summaryScopePos: { left: 0, top: 0 } };
+  const htmlAllScope = renderPage(rowsA, SEL_ALL, statsA, SCOPE_OPEN);
+  const htmlNoRunScope = renderPage(rowsA, SEL_ALL, null, SCOPE_OPEN);
 
   const barAll = summaryBarNumbers(htmlAll);
   const barNone = summaryBarNumbers(htmlNone);
@@ -907,23 +926,23 @@ function runAssertions() {
 
   check(
     '④.1 页面必须写清统计范围（哪次统计 / 什么时间窗）',
-    /近\s*5\s*天/.test(htmlAll),
+    /近\s*5\s*天/.test(htmlAllScope),
     '「近 5 天」',
-    /近\s*5\s*天/.test(htmlAll) ? '在' : '不在',
+    /近\s*5\s*天/.test(htmlAllScope) ? '在' : '不在',
   );
 
   check(
     '④.2 页面必须写清快照时间',
-    snapshotAtRe.test(htmlAll),
+    snapshotAtRe.test(htmlAllScope),
     `「用你上次 ${SNAPSHOT_AT}」`,
-    snapshotAtRe.test(htmlAll) ? '在' : '不在',
+    snapshotAtRe.test(htmlAllScope) ? '在' : '不在',
   );
 
   check(
     '④.3 页面必须写清「已排除多少个已下线工具」',
-    /已排除/.test(htmlAll) && /个已下线工具/.test(htmlAll),
+    /已排除/.test(htmlAllScope) && /个已下线工具/.test(htmlAllScope),
     '有一句说明「已排除 N 个已下线工具」',
-    /已排除/.test(htmlAll) && /个已下线工具/.test(htmlAll) ? '有' : '没有',
+    /已排除/.test(htmlAllScope) && /个已下线工具/.test(htmlAllScope) ? '有' : '没有',
   );
 
   check(
@@ -942,9 +961,9 @@ function runAssertions() {
 
   check(
     '④.6 还没点过统计时，页面必须说清现在显示的是采集快照的账',
-    /还没统计过/.test(htmlNoRun) && /采集快照/.test(htmlNoRun),
+    /还没统计过/.test(htmlNoRunScope) && /采集快照/.test(htmlNoRunScope),
     '有一句说明「还没统计过……采集快照」',
-    /还没统计过/.test(htmlNoRun) && /采集快照/.test(htmlNoRun) ? '有' : '没有',
+    /还没统计过/.test(htmlNoRunScope) && /采集快照/.test(htmlNoRunScope) ? '有' : '没有',
   );
 
   check(
@@ -1265,6 +1284,261 @@ function runAssertions() {
     `常驻集合不变（${residentBeforeE.length} 个：${residentBeforeE.join('、')}）`,
     `保存前=${JSON.stringify(residentBeforeE)} 保存后=${JSON.stringify(residentAfterE)}`,
   );
+
+  /* ═══════════════ ⑦ 「不可取消」那一组：只算宿主本轮真注册的工具（t43） ═══════════════ */
+
+  console.log('');
+  console.log('⑦ 「不可取消」组只算**宿主本轮真注册了**的工具（历史工具不算收不掉）');
+
+  /*
+   * ★ 2026-12-08（t43，真机 bug）：「不可取消」组从设计上的 3 个涨到 24 个，而且会随时间变。
+   *   根因：判「收不掉」时用的是「归属表里的全部工具」（含历史/已下线）−「宿主说可收的」，
+   *   口径一变宽，差集就被撑大。
+   *   正确语义：**收不掉 = (宿主本轮真的注册了的) − (宿主说可被收的)**。
+   */
+
+  /** 「不可取消」组里的工具（按**组头那一句**找，不是按工具名）。 */
+  function lockedGroupToolIds(html) {
+    for (const section of groupSections(html)) {
+      if (section.section.includes(`<span class="pkg-name group-prefix">${PAGE_COPY.lockedGroupLabel}</span>`)) {
+        return toolCheckboxesIn(section.section).map((t) => t.id);
+      }
+    }
+    return [];
+  }
+
+  const HIST_TOOL = 'hist_tool';                 // 归属表里有，**宿主本轮没注册**（历史/已下线）
+  const HOST_KEEP_TOOL = 'host_keep_tool';       // 宿主本轮注册了，但宿主说**收不掉**
+  const PLAIN_TOOL = 'plain_tool';               // 宿主本轮注册了，且宿主说**可收**
+  const LOCKED_THREE = ['tool_visibility_list', 'tool_visibility_invoke', 'ask_user_question'];
+
+  /**
+   * ★ 夹具用**手写的 rows**（不走 buildRows）：buildRows 的名单口径 = 宿主本轮工具表
+   *   ⇒ 用它造不出「归属表里有、宿主本轮工具表里没有」的工具（那正是本单要验的那一种）。
+   */
+  const ROWS_LOCKED = {
+    packages: [
+      {
+        kind: 'package', id: 'fa-pkg-alpha', title: 'fa-pkg-alpha', sub: 'fa-pkg-alpha',
+        tools: [HIST_TOOL, HOST_KEEP_TOOL, PLAIN_TOOL, ...LOCKED_THREE], calls: 20, locked: false,
+      },
+    ],
+    tools: [],
+    anomalies: [],
+    toolCalls: {
+      [HIST_TOOL]: 5, [HOST_KEEP_TOOL]: 7, [PLAIN_TOOL]: 3,
+      tool_visibility_list: 2, tool_visibility_invoke: 2, ask_user_question: 1,
+    },
+    toolOwners: {
+      [HIST_TOOL]: 'fa-pkg-alpha', [HOST_KEEP_TOOL]: 'fa-pkg-alpha', [PLAIN_TOOL]: 'fa-pkg-alpha',
+      tool_visibility_list: 'fa-pkg-alpha', tool_visibility_invoke: 'fa-pkg-alpha',
+      ask_user_question: 'fa-pkg-alpha',
+    },
+    balance: null,
+    hasStats: true,
+  };
+  const rowsLocked = { ...ROWS_LOCKED, groups: buildGroups(ROWS_LOCKED) };
+
+  // ① 宿主本轮真的注册了的工具表（**历史那个不在里面**）。
+  const hostNow = [HOST_KEEP_TOOL, PLAIN_TOOL, ...LOCKED_THREE];
+  setRuntimeOwnership({
+    tools: { ...ROWS_LOCKED.toolOwners },
+    hostToolNames: [...hostNow],
+  });
+  const htmlLocked = renderPage(rowsLocked, SEL_ALL, statsA, { restrictableNames: [PLAIN_TOOL] });
+  const lockedIds = lockedGroupToolIds(htmlLocked);
+
+  check(
+    '⑦.1 归属表里有、但**宿主本轮工具表里没有**的历史工具 ⇒ 不许算「收不掉」（不进「不可取消」组）',
+    !lockedIds.includes(HIST_TOOL),
+    `「不可取消」组里没有 ${HIST_TOOL}`,
+    `组里：${lockedIds.join('、') || '（空）'}`,
+  );
+  check(
+    '⑦.2 锁名单那 3 个（tool_visibility_list / tool_visibility_invoke / ask_user_question）仍在「不可取消」组里',
+    LOCKED_THREE.every((name) => lockedIds.includes(name)),
+    `组里有 ${LOCKED_THREE.join('、')}`,
+    `组里：${lockedIds.join('、') || '（空）'}`,
+  );
+  check(
+    '⑦.3 宿主本轮**真的注册**、且宿主说收不掉的工具 ⇒ 仍算「不可取消」（正常行为没被放宽）',
+    lockedIds.includes(HOST_KEEP_TOOL),
+    `组里有 ${HOST_KEEP_TOOL}`,
+    `组里：${lockedIds.join('、') || '（空）'}`,
+  );
+  check(
+    '⑦.4 宿主说**可收**的工具不进「不可取消」组（别把它算进去）',
+    !lockedIds.includes(PLAIN_TOOL),
+    `组里没有 ${PLAIN_TOOL}`,
+    `组里：${lockedIds.join('、') || '（空）'}`,
+  );
+
+  /* ── ⑦-附 ① 输入合法性守卫：被判「收不掉」的名字必须**在宿主本轮工具表里** ── */
+
+  /*
+   * ★ 2026-12-08（t44）：这是本次回归的**形状**守卫 ——
+   *   「不可取消」= (页面上列出的工具) − (宿主说可收的工具)，
+   *   两边的口径必须**都是「宿主本轮」**；被减数一旦混进历史工具，差额就虚高（3 → 24）。
+   *   ⇒ 守在这里：**被判收不掉的每一个名字都必须出现在 currentToolTable().names 里**。
+   *   ★ 必须在**宿主工具表已知**的时候查（known=false 时那条路径按 ⑦.5 退回老口径，
+   *     判不出「此刻存在」⇒ 本条在那种情况下不适用）。
+   */
+  const tableKnown = currentToolTable();
+  const illegalIds = tableKnown.known
+    ? lockedIds.filter((id) => !tableKnown.names.has(id))
+    : [];
+  check(
+    '⑦.6 输入合法性：被判「收不掉」的每个工具都必须**在宿主本轮工具表里**（历史工具不该被算成收不掉）',
+    !tableKnown.known || illegalIds.length === 0,
+    '一个历史工具都不许混进来',
+    illegalIds.length
+      ? `这些是历史工具，不该被算成收不掉：${illegalIds.join('、')}`
+      : `宿主工具表${tableKnown.known ? '已知' : '未知（按 ⑦.5 退回老口径，本条跳过）'}，组里 ${lockedIds.length} 个都在表里`,
+  );
+
+  // ⑤ 拿不到宿主本轮工具表（known=false）⇒ **不判「收不掉」**（t45，队长拍板做 a）。
+  //   ★ 与 isRemovedTool 同一条原则：「判不出来就不指控」——
+  //     判不出「此刻有哪些工具」时，任何「收不掉」都是瞎猜 ⇒ 那条路径上只留**静态锁名单**。
+  setRuntimeOwnership({ tools: { ...ROWS_LOCKED.toolOwners }, hostToolNames: [] });
+  const htmlNoTable = renderPage(rowsLocked, SEL_ALL, statsA, { restrictableNames: [PLAIN_TOOL] });
+  const lockedIdsNoTable = lockedGroupToolIds(htmlNoTable);
+  setRuntimeOwnership(null);   // 归属表是全局槽位 ⇒ 用完立刻还原，不给后面的断言留残留
+  check(
+    '⑦.5 拿不到宿主本轮工具表（known=false）⇒ **不判「收不掉」**：组里恰好只有锁名单那 3 个（一个猜出来的名字都不许有）',
+    lockedIdsNoTable.length === LOCKED_THREE.length
+      && LOCKED_THREE.every((name) => lockedIdsNoTable.includes(name)),
+    `组里恰好是 ${LOCKED_THREE.join('、')}`,
+    `组里：${lockedIdsNoTable.join('、') || '（空）'}`,
+  );
+
+  /* ═══════════════ ⑧ 真实快照回归（读磁盘上真实的工具表，t44） ═══════════════ */
+
+  /*
+   * ★ 2026-12-08（t44）：上面那些断言的夹具都是**自己造**的 ⇒ 天生自洽
+   *   （列出的工具与可收名单配套造 ⇒ 口径错配看不出来）。
+   *   这一段用**磁盘上真实的那份**：真实的宿主工具表（hostToolNames）+ 真实的历史全集
+   *   （knownToolNames）⇒ 把「本次 bug 的形状」原样造一遍，看守卫会不会抓。
+   *
+   * ★ 快照不存在（别人的机器 / 没跑过插件）⇒ **优雅跳过**，不算失败。
+   */
+
+  const dshHome = process.env.DSH_HOME?.trim() || path.join(os.homedir(), '.dsh');
+  const realDir = path.join(dshHome, 'storages', 'dsh-tool-visibility');
+  const ownershipFile = path.join(realDir, 'tool-ownership.json');
+  const runtimeFile = path.join(realDir, 'runtime.json');
+
+  if (!fs.existsSync(ownershipFile)) {
+    console.log(`  [过] ⑧ 真实快照不存在（${ownershipFile}）⇒ 真实快照回归跳过`);
+  } else {
+    let realOwnership = null;
+    let realRuntime = null;
+    try {
+      realOwnership = JSON.parse(fs.readFileSync(ownershipFile, 'utf8'));
+    } catch { realOwnership = null; }
+    try {
+      realRuntime = fs.existsSync(runtimeFile) ? JSON.parse(fs.readFileSync(runtimeFile, 'utf8')) : null;
+    } catch { realRuntime = null; }
+
+    const realHostNames = Array.isArray(realOwnership?.hostToolNames)
+      ? realOwnership.hostToolNames.filter((n) => typeof n === 'string' && n.trim())
+      : [];
+    const realKnownNames = Array.isArray(realOwnership?.knownToolNames)
+      ? realOwnership.knownToolNames.filter((n) => typeof n === 'string' && n.trim())
+      : [];
+    const realLocked = Array.isArray(realRuntime?.diagnose?.protectBreakdown?.locked)
+      ? realRuntime.diagnose.protectBreakdown.locked.filter((n) => typeof n === 'string' && n.trim())
+      : [];
+
+    if (!realHostNames.length) {
+      console.log('  [过] ⑧ 真实快照里没有宿主工具表（hostToolNames 为空）⇒ 真实快照回归跳过');
+    } else {
+      // ★ 页面这一轮**列出来**的工具 = 真实的历史全集（knownToolNames，含已消失的老工具）
+      //   —— 这正是本次 bug 的被减数口径。
+      const listedReal = [...new Set([...realKnownNames, ...realHostNames])];
+      const rowsReal = {
+        packages: [
+          {
+            kind: 'package', id: 'fa-pkg-real', title: 'fa-pkg-real', sub: 'fa-pkg-real',
+            tools: listedReal, calls: 0, locked: false,
+          },
+        ],
+        tools: [],
+        anomalies: [],
+        toolCalls: {},
+        toolOwners: {},
+        balance: null,
+        hasStats: true,
+      };
+      const groupsReal = buildGroups(rowsReal);
+      // ★ 宿主「可被收」名单这一档取**宿主本轮工具表里除锁名单之外的全部**
+      //   （真实世界就是这个样子：宿主允许收起绝大多数工具，只有自己那层不让收）。
+      //   ★ 不写死任何工具名（锁名单那 3 个是本来就有的常量）。
+      const lockedReal = new Set(realLocked.length ? realLocked : LOCKED_THREE);
+      const restrictableReal = realHostNames.filter((n) => !lockedReal.has(n));
+      setRuntimeOwnership({
+        tools: { ...(realOwnership?.tools || {}) },
+        hostToolNames: [...realHostNames],
+      });
+      const htmlReal = renderPage(
+        { ...rowsReal, groups: groupsReal },
+        SEL_ALL,
+        statsA,
+        { restrictableNames: restrictableReal },
+      );
+      const realGroupIds = lockedGroupToolIds(htmlReal);
+      setRuntimeOwnership(null);   // 归属表是全局槽位 ⇒ 用完立刻还原
+      const vmReal = buildViewModel({
+        rows: { ...rowsReal, groups: groupsReal },
+        selection: { hiddenTools: [] },
+        restrictableNames: restrictableReal,
+      });
+
+      console.log(`      · 真实宿主工具表：${realHostNames.length} 个｜历史全集：${realKnownNames.length} 个｜页面上列出：${listedReal.length} 个`);
+      console.log(`      · 真实回归里「不可取消」组：${realGroupIds.length} 个 → ${realGroupIds.join('、') || '（空）'}`);
+
+      check(
+        '⑧.1 真实快照回归：「不可取消」组数量 ≤ 12（锁名单 3 个 + 正常收不掉的一小撮；超出即失败）',
+        realGroupIds.length <= 12,
+        '≤ 12 个',
+        `${realGroupIds.length} 个：${realGroupIds.join('、') || '（空）'}`,
+      );
+      const realTable = new Set(realHostNames);
+      const realIllegal = realGroupIds.filter((id) => !realTable.has(id));
+      check(
+        '⑧.2 真实快照回归：被判「收不掉」的每个名字都在**宿主本轮工具表**里（历史工具一个都不许混进来）',
+        realIllegal.length === 0,
+        '一个都不在',
+        realIllegal.length ? `这些是历史工具，不该被算成收不掉：${realIllegal.join('、')}` : '都在表里',
+      );
+      check(
+        '⑧.3 真实快照回归：锁名单那 3 个一定在「不可取消」组里',
+        [...lockedReal].every((name) => realGroupIds.includes(name)),
+        `组里有 ${[...lockedReal].join('、')}`,
+        `组里：${realGroupIds.join('、') || '（空）'}`,
+      );
+
+      // ② 三类（常驻 / 收起 / 收不掉）互斥，且并集 = 当前工具表里的工具数。
+      //   ★ 三类都**在当前工具表这个框架里**算（表外的历史工具不算任何一类）。
+      const hiddenReal = new Set((vmReal.selection?.hiddenTools || []).map((n) => String(n)));
+      const unrestrictableReal = new Set(realGroupIds);
+      const residentReal = new Set(realHostNames.filter(
+        (n) => !hiddenReal.has(n) && !unrestrictableReal.has(n),
+      ));
+      const overlapResident = [...residentReal].filter((n) => unrestrictableReal.has(n));
+      const overlapHidden = [...hiddenReal].filter((n) => unrestrictableReal.has(n) || residentReal.has(n));
+      const unionSize = new Set([...residentReal, ...hiddenReal, ...unrestrictableReal]).size;
+      check(
+        '⑧.4 真实快照回归：三类（常驻 / 收起 / 收不掉）**互斥**，且并集 = 当前工具表里的工具数',
+        overlapResident.length === 0
+          && overlapHidden.length === 0
+          && unionSize === realHostNames.length,
+        `互斥且并集 = ${realHostNames.length}`,
+        `常驻∩收不掉：${overlapResident.join('、') || '（无）'}`
+        + `｜收起与其余两类重叠：${overlapHidden.join('、') || '（无）'}`
+        + `｜并集 = ${unionSize}｜当前工具表 = ${realHostNames.length}`,
+      );
+    }
+  }
 
   finish('verify-ui-consistency');
 }

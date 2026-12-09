@@ -276,18 +276,21 @@ check(
   tagOrdinary ? (/\sdisabled/.test(tagOrdinary) ? '带 disabled' : '没带 disabled') : '这一行压根没渲染',
 );
 
+// ★ 2026-12-09（t46，用户拍板）：「不可取消」组里每一行改挂**按原因**的徽标 ⇒
+//   ask_user_question 属于「其他功能依赖」那一类（别的功能靠它的调用记录确认用户点过同意）。
+//   ★ 断言的**意图**没变（这一行要标出为什么收不掉），只是标签换成了原因徽章。
 check(
-  '中文页面里 ask_user_question 那一行带徽章「基础能力 · 不可收起」',
-  htmlZh.includes('基础能力 · 不可收起'),
-  '页面里有「基础能力 · 不可收起」',
-  htmlZh.includes('基础能力 · 不可收起') ? '有' : '没有',
+  '中文页面里 ask_user_question 那一行带徽章「其他功能依赖」（2026-12-09 t46：按原因标）',
+  htmlZh.includes(PAGE_COPY.unrestrictableReasonDependencyBadge),
+  PAGE_COPY.unrestrictableReasonDependencyBadge,
+  htmlZh.includes(PAGE_COPY.unrestrictableReasonDependencyBadge) ? '有' : '没有',
 );
 
 check(
-  '英文页面里 ask_user_question 那一行带徽章 "Core capability · cannot be hidden"',
-  htmlEn.includes('Core capability · cannot be hidden'),
-  '页面里有 "Core capability · cannot be hidden"',
-  htmlEn.includes('Core capability · cannot be hidden') ? '有' : '没有',
+  '英文页面里 ask_user_question 那一行带徽章 "Another feature depends on it"',
+  htmlEn.includes(PAGE_COPY_EN.unrestrictableReasonDependencyBadge),
+  PAGE_COPY_EN.unrestrictableReasonDependencyBadge,
+  htmlEn.includes(PAGE_COPY_EN.unrestrictableReasonDependencyBadge) ? '有' : '没有',
 );
 
 // ★ 说明文字：ask_user_question 用**用户拍板的 A 版文案**；

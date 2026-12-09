@@ -473,11 +473,9 @@ check(
 const panelChildren = (toolsPanelVm()?.children || []).map((c) => c.props?.className || '');
 const footAt = panelChildren.indexOf('panel-foot');
 check(
-  '⑥-g 面板里固定条（panel-foot）之后紧跟着那两行口径说明（它们在固定条**外面**，sticky 盖不住）',
-  footAt >= 0
-    && panelChildren[footAt + 1] === 'summary-note'
-    && panelChildren[footAt + 2] === 'summary-note summary-note-live',
-  '固定条 → summary-note → summary-note-live',
+  '⑥-g 面板里固定条（panel-foot）之后紧跟着「勾选状态是实时的」那行（它在固定条**外面**，sticky 盖不住）',
+  footAt >= 0 && panelChildren[footAt + 1] === 'summary-note summary-note-live',
+  '固定条 → summary-note summary-note-live',
   panelChildren.join(' | '),
 );
 check(
@@ -996,6 +994,170 @@ check(
   effectEntrySnippet.trim().replace(/\s+/g, ' '),
 );
 
+/* ─── ⑭ 面板底部收尾（2026-12-08 t39：删滚动提示 + 「勾选状态是实时的」贴底） ─── */
+
+const htmlToolsTab = renderPage({ activeTab: 'tools' });
+const notesInTools = htmlToolsTab.match(/<p class="summary-note[^"]*">[^<]*<\/p>/g) || [];
+const lastNote = notesInTools[notesInTools.length - 1] || '';
+check(
+  '⑭-a 面板最底下那行滚动提示**删干净了**（中文、英文、.dt-foot 节点、footHint 词条全都不在）',
+  !htmlToolsTab.includes('滚轮 / 拖动右侧滚动条可看更多')
+    && !htmlToolsTab.includes('Scroll or drag the right-hand scrollbar')
+    && !htmlToolsTab.includes('dt-foot')
+    && !('footHint' in PAGE_COPY)
+    && !('footHint' in PAGE_COPY_EN)
+    && !pageSource.includes('.dt-resident .dt-foot'),
+  '页面里没有这行提示，词条与 CSS 也删了',
+  `中文:${htmlToolsTab.includes('滚轮 / 拖动右侧滚动条可看更多') ? '还在' : '不在'}`
+  + ` / 英文:${htmlToolsTab.includes('Scroll or drag the right-hand scrollbar') ? '还在' : '不在'}`
+  + ` / dt-foot:${htmlToolsTab.includes('dt-foot') ? '还在' : '不在'}`
+  + ` / 词条:${('footHint' in PAGE_COPY) || ('footHint' in PAGE_COPY_EN) ? '还在' : '不在'}`,
+);
+check(
+  '⑭-b 面板里**最后一条** .summary-note 就是「勾选状态是实时的…」那条',
+  lastNote.includes('summary-note-live') && lastNote.includes(PAGE_COPY.summaryLiveNote),
+  `最后一条 = ${PAGE_COPY.summaryLiveNote}`,
+  lastNote || '（一条 .summary-note 都没有）',
+);
+check(
+  '⑭-c 那行是面板的**最后一个元素**（它下面没有任何文字/提示，紧贴面板下边缘）',
+  /<\/p><\/div><\/div><\/div>$/.test(htmlToolsTab),
+  '页面以「</p></div></div></div>」结尾（说明行 → 面板 → 面板容器 → 页面）',
+  htmlToolsTab.slice(-60),
+);
+const footAt2 = htmlToolsTab.indexOf('class="foot-actions"');
+const lastNoteAt = htmlToolsTab.lastIndexOf('class="summary-note summary-note-live"');
+check(
+  '⑭-d 底部按钮行（全选 / 保存）**仍在**那行说明的上方，点击与禁用逻辑没动',
+  footAt2 > 0 && lastNoteAt > footAt2
+    && htmlToolsTab.includes('data-action="reset"')
+    && htmlToolsTab.includes('data-action="save"'),
+  'foot-actions 在前、summary-note-live 在后，两个按钮都还在',
+  `foot-actions@${footAt2} / summary-note-live@${lastNoteAt}`,
+);
+const summaryNoteRule = (pageSource.match(/\.dt-resident \.summary-note \{([^}]*)\}/) || [])[1] || '';
+const lastNoteRule = (pageSource.match(/\.dt-resident \.panel > \.summary-note:last-child \{([^}]*)\}/) || [])[1] || '';
+check(
+  '⑭-e 说明行之间的留白**收紧**了，且最后一行的下外边距是 0（不许靠加高容器假装贴底）',
+  /margin:\s*0\.15rem/.test(summaryNoteRule) && /margin-bottom:\s*0/.test(lastNoteRule),
+  '行间距 0.15rem + 最后一行 margin-bottom: 0',
+  `${summaryNoteRule.trim()} ｜ ${lastNoteRule.trim()}`,
+);
+
+/* ─── ⑮ 口径说明收进「常驻覆盖」行右侧的 ⓘ 弹层（2026-12-08 t40） ─── */
+
+const htmlToolsClosed = renderPage({ activeTab: 'tools' });
+const htmlToolsOpen = renderPage({
+  activeTab: 'tools',
+  summaryScopeOpen: true,
+  summaryScopePos: { left: 120, top: 340 },
+});
+const statsResultA = computeStats(null, 5, DAILY10);
+const htmlToolsOpenWithStats = renderPage({
+  activeTab: 'tools',
+  summaryScopeOpen: true,
+  summaryScopePos: { left: 120, top: 340 },
+  statsResult: statsResultA,
+});
+const SCOPE_TEXT_WITH_STATS = PAGE_COPY.summarySourceNote
+  .replace('{days}', String(statsResultA.windowDays))
+  .replace('{at}', String(statsResultA.generatedAt || '未知'))
+  .replace('{removed}', '0');
+const SCOPE_TEXT_NO_RUN = PAGE_COPY.summarySourceNoteNoRun.replace('{at}', '未知');
+
+check(
+  '⑮-a 口径说明那整行**不在正文里**了（页面默认不显示它）',
+  !htmlToolsClosed.includes(SCOPE_TEXT_WITH_STATS)
+    && !htmlToolsClosed.includes('用你上次')
+    && !htmlToolsClosed.includes('class="summary-note"')
+    && !htmlToolsClosed.includes('summary-scope-pop'),
+  '正文里既没有那句话，也没有那行 .summary-note',
+  `用你上次:${htmlToolsClosed.includes('用你上次') ? '还在' : '不在'}`
+  + ` / summary-note:${htmlToolsClosed.includes('class="summary-note"') ? '还在' : '不在'}`
+  + ` / 卡片:${htmlToolsClosed.includes('summary-scope-pop') ? '开着（不该）' : '没开（对）'}`,
+);
+check(
+  '⑮-b 「常驻覆盖」那一行最右侧有**圆形信息图标**：真 button、aria-label「口径说明」、可聚焦（Tab 能到）',
+  /<button[^>]*class="summary-scope-info"[^>]*aria-label="口径说明"/.test(htmlToolsClosed)
+    && htmlToolsClosed.includes('id="dt-summary-scope-info"')
+    && /aria-expanded="false"/.test(htmlToolsClosed),
+  '<button class="summary-scope-info" … aria-label="口径说明" aria-expanded="false">',
+  (htmlToolsClosed.match(/<button[^>]*summary-scope-info[^>]*>/) || ['（没找到那个按钮）'])[0],
+);
+check(
+  '⑮-c 图标是**手型 + 轻微高亮**，不用原生 title 糊弄',
+  /\.dt-resident \.summary-scope-info \{[^}]*cursor: pointer/.test(pageSource)
+    && /\.dt-resident \.summary-scope-info:hover \{[^}]*background/.test(pageSource)
+    && !/summary-scope-info[^>]*title=/.test(htmlToolsClosed),
+  'CSS: cursor:pointer + :hover 高亮；标签上没有 title 属性',
+  `cursor:${/\.dt-resident \.summary-scope-info \{[^}]*cursor: pointer/.test(pageSource) ? '有' : '无'}`
+  + ` / hover:${/\.dt-resident \.summary-scope-info:hover \{[^}]*background/.test(pageSource) ? '有' : '无'}`
+  + ` / title 属性:${/summary-scope-info[^>]*title=/.test(htmlToolsClosed) ? '有（不该）' : '没有'}`,
+);
+check(
+  '⑮-d 点开图标 ⇒ 浮出小卡片：白底细边圆角、**position: fixed**（不是 absolute，会被 overflow: clip 裁掉）',
+  htmlToolsOpen.includes('class="summary-scope-pop"')
+    && htmlToolsOpen.includes('id="dt-summary-scope-pop"')
+    && /\.dt-resident \.summary-scope-pop \{[^}]*position: fixed/.test(pageSource)
+    && /\.dt-resident \.summary-scope-pop \{[^}]*border: 1px solid var\(--border\)/.test(pageSource)
+    && /\.dt-resident \.summary-scope-pop \{[^}]*border-radius/.test(pageSource),
+  '卡片是 fixed + 白底 + 细边 + 圆角',
+  `fixed:${/\.dt-resident \.summary-scope-pop \{[^}]*position: fixed/.test(pageSource) ? '是' : '否'}`
+  + ` / 白底:${/background: var\(--card\)/.test(pageSource) ? '是' : '否'}`,
+);
+check(
+  '⑮-e 卡片标题是「这个百分比怎么算的」，正文**逐字**是原来那整句（含动态数字）',
+  htmlToolsOpenWithStats.includes('这个百分比怎么算的')
+    && htmlToolsOpenWithStats.includes(SCOPE_TEXT_WITH_STATS)
+    && htmlToolsOpenWithStats.includes('summary-scope-pop-title')
+    && htmlToolsOpenWithStats.includes('summary-scope-pop-body'),
+  SCOPE_TEXT_WITH_STATS,
+  htmlToolsOpenWithStats.includes(SCOPE_TEXT_WITH_STATS) ? '逐字在' : '不在',
+);
+check(
+  '⑮-f 从没点过统计（没有快照）时，卡片也有内容（显示「还没点过统计」那一版，不空白不报错）',
+  htmlToolsOpen.includes(SCOPE_TEXT_NO_RUN) && htmlToolsOpen.includes('这个百分比怎么算的'),
+  SCOPE_TEXT_NO_RUN,
+  htmlToolsOpen.includes(SCOPE_TEXT_NO_RUN) ? '在' : '不在',
+);
+check(
+  '⑮-g 三种关闭方式齐全：**点外面**、**Esc**、**再点一次图标**（源码级核对）',
+  /summary-scope-toggle/.test(pageSource)                                        // 再点一次图标
+    && /addEventListener\('keydown'/.test(pageSource) && /Escape/.test(pageSource)  // Esc
+    && /addEventListener\('mousedown'/.test(pageSource)                            // 点外面
+    && /setSummaryScopeOpen\(false\)/.test(pageSource),
+  'toggle 动作 + keydown(Esc) + mousedown(点外面) 三条路都在',
+  `toggle:${/summary-scope-toggle/.test(pageSource) ? '有' : '无'}`
+  + ` / Esc:${/Escape/.test(pageSource) ? '有' : '无'}`
+  + ` / 点外面:${/addEventListener\('mousedown'/.test(pageSource) ? '有' : '无'}`,
+);
+check(
+  '⑮-h 卡片**不挡页面其它操作**（没有全屏遮罩层）',
+  !/class="[^"]*overlay[^"]*"/.test(htmlToolsOpen)
+    && !/position: fixed[^}]*inset: 0/.test(pageSource),
+  '没有遮罩层（卡片之外没有挡住页面的东西）',
+  `遮罩:${/class="[^"]*overlay[^"]*"/.test(htmlToolsOpen) ? '有（不该）' : '没有'}`,
+);
+check(
+  '⑮-i 卡片**不会被面板边缘裁掉**：溢出时向上/向内翻转，且夹在窗口里',
+  /anchor\.top - box\.height - gap/.test(pageSource)      // 下面放不下 ⇒ 向上翻
+    && /vw - box\.width - gap/.test(pageSource)            // 右边放不下 ⇒ 向内挪
+    && /if \(left < gap\) left = gap;/.test(pageSource)     // 夹进窗口
+    && /if \(top < gap\) top = gap;/.test(pageSource),
+  '向上翻 + 向内挪 + 夹进视口（三个都在）',
+  `向上翻:${/anchor\.top - box\.height - gap/.test(pageSource) ? '有' : '无'}`
+  + ` / 向内挪:${/vw - box\.width - gap/.test(pageSource) ? '有' : '无'}`,
+);
+check(
+  '⑮-j 键盘可用：图标是**真 button**（Tab 能聚焦、Enter/空格开合），Esc 收起',
+  /<button[^>]*type="button"[^>]*summary-scope-info/.test(htmlToolsClosed)
+    && !/summary-scope-info[^>]*tabindex="-1"/.test(htmlToolsClosed)
+    && /Escape/.test(pageSource),
+  '真 button + 没有 tabindex=-1 + Esc 有处理',
+  `button:${/<button[^>]*summary-scope-info/.test(htmlToolsClosed) ? '是' : '否'}`
+  + ` / tabindex:-1:${/summary-scope-info[^>]*tabindex="-1"/.test(htmlToolsClosed) ? '有（不该）' : '没有'}`,
+);
+
 /* ───────────────── ⑬ 变异自测：把实现改坏，N1 / N2 / N3 必须变红 ───────────────── */
 
 console.log('\n⑬ 变异自测（这几条要真的咬得住，不许是「怎么改都绿」）');
@@ -1077,6 +1239,18 @@ if (process.env.STATS_DAILY_UI_SKIP_MUTANTS === '1') {
     outC.includes('[过] ⑫-q'),
     '⑫-q 仍然 [过]（脚本没崩）',
     outC.includes('[过] ⑫-q') ? '⑫-q [过]' : '没跑到 ⑫-q（脚本崩了）',
+  );
+  runMutant(
+    '⑬-e 把小卡片改成 position: absolute（会被面板裁掉）⇒ ⑮-d 必须变红',
+    'position: fixed; z-index: 60;',
+    'position: absolute; z-index: 60;',
+    '⑮-d 点开图标 ⇒ 浮出小卡片',
+  );
+  runMutant(
+    '⑬-f 删掉 Esc 的处理 ⇒ ⑮-g 必须变红（三种关闭方式少了一种）',
+    "if (event && event.key === 'Escape') setSummaryScopeOpen(false);",
+    '// 变异：Esc 不再收起',
+    '⑮-g 三种关闭方式齐全',
   );
   fs.rmSync(mutantRoot, { recursive: true, force: true });
 }
