@@ -49,4 +49,12 @@ jobs:
           fi
 
       - name: Publish to npm
-        run: npm publish --access public --provenance
+        # 幂等：这个版本如果已经发过（首次发版走令牌那条路发过一次），就跳过，
+        # 不让一条「版本已存在」的错误把整条 Release 流水弄红。
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if npm view "dsh-tool-visibility@$VERSION" version >/dev/null 2>&1; then
+            echo "::notice::dsh-tool-visibility@$VERSION is already published — skipping npm publish."
+          else
+            npm publish --access public --provenance
+          fi

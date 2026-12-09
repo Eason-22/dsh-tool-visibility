@@ -17,7 +17,15 @@ set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 
 # 需要真实 DSH 宿主才能取证的自检（CI 里跳过，理由见上）
-HOST_ONLY="verify-live-narrow.mjs verify-protect-list.mjs"
+#
+# 2026-12-09 补：用空的 DSH_HOME 复现了干净 runner 的环境，实测这 4 条会挂，
+# 全部是「读本机 DSH 数据」而不是「代码坏了」：
+#   verify-artifact-freshness  —— 读 ~/.dsh 下的判定表
+#   verify-host-table-epoch    —— 读宿主工具表的历史
+#   verify-live-narrow         —— 要宿主真的收窄过一次（runtime.json）
+#   verify-protect-list        —— 要宿主真实的工具表
+# 本地 `npm test` 仍然跑全部 50 条（不跳），宿主条件变了就把它们加回来。
+HOST_ONLY="verify-live-narrow.mjs verify-protect-list.mjs verify-artifact-freshness.mjs verify-host-table-epoch.mjs"
 
 # 失败行的识别口径：与 scripts/run-all-checks.mjs 一致
 #   ^\s*\[FAIL\] —— 带缩进的方括号写法
