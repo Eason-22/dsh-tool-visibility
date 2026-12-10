@@ -68,7 +68,7 @@ import {
   statsScanPollOutcome,
   statsScanRemaining,
   statsScanInterrupted,
-  statsDailyStamp,
+  toolUsageStatsStamp,
 } from '../lib/settings-page.js';
 import { createStatsRouteHandler } from '../lib/index.js';
 
@@ -163,7 +163,7 @@ const VERDICTS = { 'pkg-alpha': 'owner' };
 
 /**
  * 渲染整页（假数据 + 指定的统计面板状态）。
- * @param {object} [state] 页面状态（statsDaily / statsDays / statsResult …）
+ * @param {object} [state] 页面状态（toolUsageStats / statsDays / statsResult …）
  */
 function renderPage(state = {}) {
   const rows = buildRows({ merged: {} }, INVENTORY, { ...VERDICTS });
@@ -221,7 +221,7 @@ function toolsPanelVm(state = {}) {
 /* ───────────────────────── ① 有 daily 时下拉框恢复可用 ───────────────────────── */
 
 const htmlWithDaily = renderPage({
-  statsDaily: DAILY10,
+  toolUsageStats: DAILY10,
   statsDays: 5,
   // ★ 2026-12-10（t14）：statsAggregate / statsAggregateDays 两个槽位**已删** ——
   //   汇总快照那条数据路径不存在了，带不带它们都该是一模一样的一屏（下面那条断言钉着）。
@@ -236,11 +236,11 @@ check(
 );
 check(
   '①-b 页面写出了那**一条**口径说明（含「不含当天」+「从昨天往前数」）',
-  htmlWithDaily.includes(PAGE_COPY.statsDailyNote)
-    && PAGE_COPY.statsDailyNote.includes('不含当天')
-    && PAGE_COPY.statsDailyNote.includes('昨天'),
-  PAGE_COPY.statsDailyNote,
-  htmlWithDaily.includes(PAGE_COPY.statsDailyNote) ? '在' : '不在',
+  htmlWithDaily.includes(PAGE_COPY.toolUsageStatsNote)
+    && PAGE_COPY.toolUsageStatsNote.includes('不含当天')
+    && PAGE_COPY.toolUsageStatsNote.includes('昨天'),
+  PAGE_COPY.toolUsageStatsNote,
+  htmlWithDaily.includes(PAGE_COPY.toolUsageStatsNote) ? '在' : '不在',
 );
 check(
   '①-c 统计页**只有一条** .stats-note（别的提示一律是 .stats-hint）',
@@ -329,7 +329,7 @@ check(
   statNoToday.dailyLatestMissing,
 );
 const htmlNoToday = renderPage({
-  statsDaily: DAILY_NO_TODAY,
+  toolUsageStats: DAILY_NO_TODAY,
   statsDays: 3,
   statsResult: statNoToday,
 });
@@ -341,9 +341,9 @@ check(
 );
 check(
   '④-e 页面上写的是那**一条**新口径说明（不含当天 / 从昨天往前数）',
-  htmlNoToday.includes(PAGE_COPY.statsDailyNote),
-  PAGE_COPY.statsDailyNote,
-  htmlNoToday.includes(PAGE_COPY.statsDailyNote) ? '在' : '不在',
+  htmlNoToday.includes(PAGE_COPY.toolUsageStatsNote),
+  PAGE_COPY.toolUsageStatsNote,
+  htmlNoToday.includes(PAGE_COPY.toolUsageStatsNote) ? '在' : '不在',
 );
 check(
   '④-f 统计页**仍然只有一条** .stats-note（没有多出来的按天说明）',
@@ -363,7 +363,7 @@ check(
   `${statPartial.dailyAvailableDays} / ${statPartial.coverageDays}`,
 );
 const htmlPartial = renderPage({
-  statsDaily: DAILY3,
+  toolUsageStats: DAILY3,
   statsDays: 10,
   statsResult: statPartial,
 });
@@ -377,12 +377,12 @@ const htmlPartial = renderPage({
 const PARTIAL_DAILY = makeDaily(2);            // 只有 2 天有账（最新那天 = 昨天）
 const statPartial2 = computeStats(PARTIAL_DAILY, 10);
 const htmlPartial2 = renderPage({
-  statsDaily: PARTIAL_DAILY,
+  toolUsageStats: PARTIAL_DAILY,
   statsDays: 10,
   statsResult: statPartial2,
 });
 const htmlPartial2En = renderPage({
-  statsDaily: PARTIAL_DAILY,
+  toolUsageStats: PARTIAL_DAILY,
   statsDays: 10,
   statsResult: statPartial2,
   copy: { ...PAGE_COPY, ...PAGE_COPY_EN },     // ★ 英文版那一遍
@@ -416,7 +416,7 @@ check(
 );
 check(
   '⑤-c 有 10 天数据时**不**写「实际只有 N 天」（数据够 ⇒ 那句不出现）',
-  !renderPage({ statsDaily: DAILY10, statsDays: 10, statsResult: stat10 }).includes('实际只有'),
+  !renderPage({ toolUsageStats: DAILY10, statsDays: 10, statsResult: stat10 }).includes('实际只有'),
   '不出现「实际只有」',
   '没出现',
 );
@@ -460,7 +460,7 @@ check(
 );
 
 const htmlNoDaily = renderPage({
-  statsDaily: EMPTY_DAILY,
+  toolUsageStats: EMPTY_DAILY,
   statsDays: 5,
   statsAttempted: true,
   // ★ 就算调用方还传着旧槽位，也不许改变这一屏（它们已经没有读者了）。
@@ -497,7 +497,7 @@ check(
 );
 // ★ 判据看**表**，不看用户点没点过「统计」：表空就是不正常，一次没点过也一样。
 const htmlNoDailyNotAttempted = renderPage({
-  statsDaily: EMPTY_DAILY,
+  toolUsageStats: EMPTY_DAILY,
   statsDays: 5,
 });
 check(
@@ -509,10 +509,10 @@ check(
 );
 check(
   '⑥-b-4 **还没拿到表**（宿主还没回 / 页面刚挂载）时不算异常：不许把「还不知道」喊成「插件漏洞」',
-  !renderPage({ statsDaily: null, statsDays: 5 }).includes(PAGE_COPY.statsEmptyAnomaly)
-    && renderPage({ statsDaily: null, statsDays: 5 }).includes(PAGE_COPY.statsNeverRun),
+  !renderPage({ toolUsageStats: null, statsDays: 5 }).includes(PAGE_COPY.statsEmptyAnomaly)
+    && renderPage({ toolUsageStats: null, statsDays: 5 }).includes(PAGE_COPY.statsNeverRun),
   '没表 ⇒ 说「还没有统计过」（中性），不说异常',
-  renderPage({ statsDaily: null, statsDays: 5 }).includes(PAGE_COPY.statsEmptyAnomaly) ? '喊了异常（不对）' : '没喊异常',
+  renderPage({ toolUsageStats: null, statsDays: 5 }).includes(PAGE_COPY.statsEmptyAnomaly) ? '喊了异常（不对）' : '没喊异常',
 );
 check(
   '⑥-c 按天表空时**绝不显示一排误导性的 0**：指标区（次调用合计 / 工具数）整个不画',
@@ -546,9 +546,9 @@ check(
 
 check(
   '⑥-e 按天表空时，那条口径备注**照旧在**（按天表是唯一数据源 ⇒ 「选几天就显示几天」永远成立）',
-  countStatsNotes(htmlNoDaily) === 1 && htmlNoDaily.includes(PAGE_COPY.statsDailyNote),
+  countStatsNotes(htmlNoDaily) === 1 && htmlNoDaily.includes(PAGE_COPY.toolUsageStatsNote),
   '1 条 .stats-note + 那句承诺在',
-  `${countStatsNotes(htmlNoDaily)} 条 + ${htmlNoDaily.includes(PAGE_COPY.statsDailyNote) ? '那句在' : '那句不在（不对）'}`,
+  `${countStatsNotes(htmlNoDaily)} 条 + ${htmlNoDaily.includes(PAGE_COPY.toolUsageStatsNote) ? '那句在' : '那句不在（不对）'}`,
 );
 check(
   '⑥-f 按天表空时**不**出现「这个范围内没有记录到调用」（那是「窗口里真是 0 次」，不是「还没扫到」）',
@@ -627,7 +627,7 @@ for (let k = 0; k < 10; k += 1) {
   };
 }
 fs.writeFileSync(
-  path.join(tmpDir, 'stats-daily.json'),
+  path.join(tmpDir, 'tool-usage-stats.json'),
   JSON.stringify({ version: 1, windowDays: 10, days: storeDays, bookmarks: {}, sessionDays: {} }, null, 2),
   'utf8',
 );
@@ -710,33 +710,33 @@ fs.rmSync(emptyDir, { recursive: true, force: true });
 
 check(
   '⑧-a 中文那一条口径说明逐字一致（含「不含当天」+「从昨天往前数」）',
-  PAGE_COPY.statsDailyNote === '每天 0 点后才会统计前一天的数据，不含当天数据。你选几天，就显示从昨天往前数几天的数据。',
+  PAGE_COPY.toolUsageStatsNote === '每天 0 点后才会统计前一天的数据，不含当天数据。你选几天，就显示从昨天往前数几天的数据。',
   '逐字一致',
-  PAGE_COPY.statsDailyNote,
+  PAGE_COPY.toolUsageStatsNote,
 );
 check(
   '⑧-b 「今天没统计」那个词条**已经删掉**；「实际只有 N 天」**留着**（它不是重复信息，但要当 .stats-hint 用）',
-  !('statsDailyTodayMissing' in PAGE_COPY)
-    && !('statsDailyTodayMissing' in PAGE_COPY_EN)
-    && typeof PAGE_COPY.statsDailyPartialNote === 'string'
-    && PAGE_COPY.statsDailyPartialNote.includes('{n}')
-    && typeof PAGE_COPY_EN.statsDailyPartialNote === 'string'
-    && PAGE_COPY_EN.statsDailyPartialNote.includes('{n}'),
+  !('toolUsageStatsTodayMissing' in PAGE_COPY)
+    && !('toolUsageStatsTodayMissing' in PAGE_COPY_EN)
+    && typeof PAGE_COPY.toolUsageStatsPartialNote === 'string'
+    && PAGE_COPY.toolUsageStatsPartialNote.includes('{n}')
+    && typeof PAGE_COPY_EN.toolUsageStatsPartialNote === 'string'
+    && PAGE_COPY_EN.toolUsageStatsPartialNote.includes('{n}'),
   '今天没统计 已删 + 实际只有 N 天 留着',
   JSON.stringify({
-    zhTodayMissing: 'statsDailyTodayMissing' in PAGE_COPY,
-    enTodayMissing: 'statsDailyTodayMissing' in PAGE_COPY_EN,
-    zhPartial: PAGE_COPY.statsDailyPartialNote,
-    enPartial: PAGE_COPY_EN.statsDailyPartialNote,
+    zhTodayMissing: 'toolUsageStatsTodayMissing' in PAGE_COPY,
+    enTodayMissing: 'toolUsageStatsTodayMissing' in PAGE_COPY_EN,
+    zhPartial: PAGE_COPY.toolUsageStatsPartialNote,
+    enPartial: PAGE_COPY_EN.toolUsageStatsPartialNote,
   }),
 );
 check(
   '⑧-c 英文那一条非空，且也说清「不含当天 / 从昨天往前数」',
-  typeof PAGE_COPY_EN.statsDailyNote === 'string' && PAGE_COPY_EN.statsDailyNote.length > 0
-    && PAGE_COPY_EN.statsDailyNote.includes('current day is not included')
-    && PAGE_COPY_EN.statsDailyNote.includes('yesterday'),
+  typeof PAGE_COPY_EN.toolUsageStatsNote === 'string' && PAGE_COPY_EN.toolUsageStatsNote.length > 0
+    && PAGE_COPY_EN.toolUsageStatsNote.includes('current day is not included')
+    && PAGE_COPY_EN.toolUsageStatsNote.includes('yesterday'),
   '非空 + 含 current day is not included + 含 yesterday',
-  PAGE_COPY_EN.statsDailyNote,
+  PAGE_COPY_EN.toolUsageStatsNote,
 );
 
 /* ───────────────────────── ⑨ 一次要 10 天 ⇒ 改天数就地重算 ───────────────────────── */
@@ -848,7 +848,7 @@ const SCAN_DONE = { inProgress: false, processed: 10, total: 10, startedAt: SCAN
 /** 渲染一张指定扫描进度的统计页。 */
 function renderScanning(scan, now = SCAN_NOW) {
   return renderPage({
-    statsDaily: DAILY10,
+    toolUsageStats: DAILY10,
     statsDays: 5,
     statsResult: computeStats(DAILY10, 5),
     statsScan: scan,
@@ -903,7 +903,7 @@ check(
 );
 const paneDone = statsPaneHtml(renderScanning(SCAN_DONE));
 const paneNoScan = statsPaneHtml(renderPage({
-  statsDaily: DAILY10,
+  toolUsageStats: DAILY10,
   statsDays: 5,
   statsResult: computeStats(DAILY10, 5),
 }));
@@ -983,14 +983,14 @@ check(
   '⑫-o 「数据有没有更新」看**落盘时间戳**（lastRunAt/updatedAt），不是看 processed',
   statsScanPollOutcome(SCAN_DONE, { lastStamp: 'A', stamp: 'B' })?.refresh === true
     && statsScanPollOutcome(SCAN_DONE, { lastStamp: 'A', stamp: 'A' })?.refresh === false
-    && statsDailyStamp({ lastRunAt: '2026-12-08T00:00:00.000Z' }) === '2026-12-08T00:00:00.000Z'
-    && statsDailyStamp({ updatedAt: 'U' }) === 'U'
-    && statsDailyStamp(null) === '',
+    && toolUsageStatsStamp({ lastRunAt: '2026-12-08T00:00:00.000Z' }) === '2026-12-08T00:00:00.000Z'
+    && toolUsageStatsStamp({ updatedAt: 'U' }) === 'U'
+    && toolUsageStatsStamp(null) === '',
   '戳变了 ⇒ refresh；没变 ⇒ 不 refresh；stamp 取 lastRunAt / updatedAt',
   JSON.stringify([
     statsScanPollOutcome(SCAN_DONE, { lastStamp: 'A', stamp: 'B' })?.refresh,
     statsScanPollOutcome(SCAN_DONE, { lastStamp: 'A', stamp: 'A' })?.refresh,
-    statsDailyStamp({ lastRunAt: '2026-12-08T00:00:00.000Z' }),
+    toolUsageStatsStamp({ lastRunAt: '2026-12-08T00:00:00.000Z' }),
   ]),
 );
 // ★ 2026-12-08（t29，N3）：降级这条**包 try/catch** ——

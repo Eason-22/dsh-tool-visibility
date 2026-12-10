@@ -1368,11 +1368,11 @@ async function runAssertions() {
   );
 
   check(
-    '④.6 还没点过统计时，页面必须说清调用数的来源是**按天表**（不是采集快照）',
-    /还没统计过/.test(htmlNoRunScope) && /按天表/.test(htmlNoRunScope)
+    '④.6 还没点过统计时，页面必须说清调用数的来源是**工具调用统计表**（不是采集快照）',
+    /还没统计过/.test(htmlNoRunScope) && /工具调用统计表/.test(htmlNoRunScope)
       && !/采集快照/.test(htmlNoRunScope),
-    '有一句说明「还没统计过……按天表」，且不再提采集快照',
-    `还没统计过:${/还没统计过/.test(htmlNoRunScope)} / 按天表:${/按天表/.test(htmlNoRunScope)}`
+    '有一句说明「还没统计过……工具调用统计表」，且不再提采集快照',
+    `还没统计过:${/还没统计过/.test(htmlNoRunScope)} / 工具调用统计表:${/工具调用统计表/.test(htmlNoRunScope)}`
       + ` / 采集快照:${/采集快照/.test(htmlNoRunScope) ? '还在（不对）' : '不在'}`,
   );
 

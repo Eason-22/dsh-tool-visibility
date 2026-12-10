@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 /**
- * scripts/verify-stats-daily.mjs —— 「按天统计」（task-36）的自检。
+ * scripts/verify-stats-daily.mjs —— 「工具调用统计」（task-36，2026-12-10 t24 改名）的自检。
+ *
+ * ★ 名字说清楚：**扫描是全量的**（每次读窗口内全部会话文件），**结果按天存放**（每天每个工具多少次）。
  *
  * 这条验证证明什么（任务单逐条列的，一条不少）：
  *   ① 首次扫描产出**按天结构**，`days` 里每条的 `tools` 合计等于该条 `calls`；
@@ -40,7 +42,7 @@
  *
  * ★ 最新的（t19：多帧 zstd 的根因 + 并发上限）：
  *   ⑳ 会话日志是**上万帧拼起来**的，旧运行时的 zstd 解压**只解第一帧还不报错**
- *      ⇒ 宿主里统计永远 callsCounted=0 而自检永远绿。两处（stats-daily 异步版 /
+ *      ⇒ 宿主里统计永远 callsCounted=0 而自检永远绿。两处（tool-usage-stats 异步版 /
  *      tool-scan 同步版）都改成「**按帧结构切分 → 逐帧解压 → 逐帧解析**」：
  *      解出一帧就计数、马上丢弃（不拼整份内容，内存峰值几帧 × 117KB），
  *      并且**同时在飞的解压任务硬上限 4**（一次性全帧并发会把 libuv 线程池压垮、
@@ -76,10 +78,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   DEFAULT_WINDOW_DAYS,
   MAX_WINDOW_DAYS,
-  STATS_DAILY_FILE,
+  LEGACY_STATS_FILE,
+  TOOL_USAGE_STATS_FILE,
   STORE_VERSION,
   clampWindow,
-  createStatsDailyScheduler,
+  createToolUsageStatsScheduler,
   defaultDshHome,
   getRecentDays,
   getScanProgress,
@@ -95,10 +98,10 @@ import {
   ranRetryToday,
   readSessionCalls,
   recentDateKeys,
-  scanDailyStats,
+  scanToolUsage,
   shiftDateKey,
   summarizeStore,
-} from '../lib/stats-daily.js';
+} from '../lib/tool-usage-stats.js';
 
 let total = 0;
 const failures = [];
@@ -129,12 +132,15 @@ function finish(title) {
  * 本脚本自己的源码 —— 用来断言「不许靠改会话文件的 mtime 让测试通过」
  * （那句话本身不能直接写出那个函数名，否则会自命中 ⇒ 拼起来查）。
  */
-const SELF_SOURCE = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+const SELF_PATH = fileURLToPath(import.meta.url);
+const SELF_SOURCE = fs.readFileSync(SELF_PATH, 'utf8');
+// ★ 仓库根按**脚本自身位置**算（import.meta.url），不按 cwd —— 否则从别的目录跑就会解析错。
+const REPO_ROOT = path.resolve(path.dirname(SELF_PATH), '..');
 
 /* ───────────────────────── 小工具 ───────────────────────── */
 
 function makeTempDir(tag) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), `dsh-stats-daily-${tag}-`));
+  return fs.mkdtempSync(path.join(os.tmpdir(), `dsh-tool-usage-${tag}-`));
 }
 
 function makeLogger() {
@@ -234,7 +240,7 @@ console.log('\n① 首次扫描产出按天结构');
   for (let i = 0; i < 3; i += 1) lines.push(toolCall(TODAY_BASE + i * 1000, 'ops_bash'));
   writeSession(home, 'proj', 'sess-a', lines);
 
-  const result = await scanDailyStats({ dataDir, dshHome: home, log });
+  const result = await scanToolUsage({ dataDir, dshHome: home, log });
   const store = loadStore(dataDir, log);
 
   check(
@@ -290,10 +296,10 @@ console.log('\n① 首次扫描产出按天结构');
     Object.keys(store).join(','),
   );
   check(
-    '①-g 统计文件落在 <dataDir>/stats-daily.json',
-    fs.existsSync(path.join(dataDir, STATS_DAILY_FILE)),
+    '①-g 统计文件落在 <dataDir>/tool-usage-stats.json',
+    fs.existsSync(path.join(dataDir, TOOL_USAGE_STATS_FILE)),
     '文件存在',
-    fs.existsSync(path.join(dataDir, STATS_DAILY_FILE)) ? '存在' : '不存在',
+    fs.existsSync(path.join(dataDir, TOOL_USAGE_STATS_FILE)) ? '存在' : '不存在',
   );
   fs.rmSync(home, { recursive: true, force: true });
   fs.rmSync(dataDir, { recursive: true, force: true });
@@ -356,14 +362,14 @@ console.log('\n③ 全量扫描：同一个会话连扫两次，第二次**仍�
   for (let i = 0; i < 5; i += 1) lines.push(toolCall(YESTERDAY_BASE + i * 1000, 'ops_bash'));
   const file = writeSession(home, 'proj', 'sess-b', lines);
 
-  const first = await scanDailyStats({ dataDir, dshHome: home, log });
+  const first = await scanToolUsage({ dataDir, dshHome: home, log });
   const afterFirst = loadStore(dataDir, log);
 
   // ★ 让文件「变新」——追加一条**不是**工具调用的事件（真实世界里的常见情形：
   //   宿主继续写这个会话，但没有新的工具调用）。以前这种文件会被书签 / 水位线跳过。
   appendSession(file, [otherEvent(YESTERDAY_BASE + 30_000)]);
 
-  const second = await scanDailyStats({ dataDir, dshHome: home, log });
+  const second = await scanToolUsage({ dataDir, dshHome: home, log });
   const afterSecond = loadStore(dataDir, log);
 
   check(
@@ -405,7 +411,7 @@ console.log('\n④ 追加事件后重扫（全量重算：昨天的 100 + 更晚
   for (let i = 0; i < 100; i += 1) lines.push(toolCall(YESTERDAY_BASE + i * 1000, 'ops_bash'));
   const file = writeSession(home, 'proj', 'sess-c', lines);
 
-  await scanDailyStats({ dataDir, dshHome: home, log });
+  await scanToolUsage({ dataDir, dshHome: home, log });
   const afterFirst = loadStore(dataDir, log);
 
   // 追加两批：
@@ -416,7 +422,7 @@ console.log('\n④ 追加事件后重扫（全量重算：昨天的 100 + 更晚
   for (let i = 0; i < 50; i += 1) more.push(toolCall(TODAY_BASE + i * 1000, 'ops_bash'));
   appendSession(file, more);
 
-  const second = await scanDailyStats({ dataDir, dshHome: home, log });
+  const second = await scanToolUsage({ dataDir, dshHome: home, log });
   const afterSecond = loadStore(dataDir, log);
 
   check(
@@ -456,7 +462,7 @@ console.log('\n④ 追加事件后重扫（全量重算：昨天的 100 + 更晚
   //     就是它最后一次被写的时间，所以这里必须原样交给扫描器。
   const tomorrowMs = localDayStartMs(NOW, -1) + 3600_000;    // 明天 01:00
   const mtimeBefore = fs.statSync(file).mtimeMs;
-  const third = await scanDailyStats({ dataDir, dshHome: home, log, nowMs: tomorrowMs });
+  const third = await scanToolUsage({ dataDir, dshHome: home, log, nowMs: tomorrowMs });
   const afterThird = loadStore(dataDir, log);
   check(
     '④-f 到了第二天，今天的 50 次**补记进**那一天（没被任何残留状态跳过）',
@@ -494,7 +500,7 @@ console.log('\n⑤ 按本地时区分桶（跨 0 点落在两个不同日期）'
     toolCall(afterMidnight, 'ops_bash'),
   ]);
 
-  await scanDailyStats({ dataDir, dshHome: home, log });
+  await scanToolUsage({ dataDir, dshHome: home, log });
   const store = loadStore(dataDir, log);
 
   check(
@@ -527,7 +533,7 @@ console.log('\n⑥ getRecentDays(5) 只返回最近 5 天且合计正确');
     for (let i = 0; i < 10; i += 1) lines.push(toolCall(base + 3600_000 + i * 1000, 'ops_bash'));
   }
   writeSession(home, 'proj', 'sess-e', lines);
-  await scanDailyStats({ dataDir, dshHome: home, log });
+  await scanToolUsage({ dataDir, dshHome: home, log });
 
   const recent = getRecentDays(dataDir, 5, { log });
   const sum = recent.days.reduce((a, d) => a + d.calls, 0);
@@ -582,7 +588,7 @@ console.log('\n⑦ 坏 JSON / 文件不存在 ⇒ 从空开始，不抛错');
   let threw = null;
   let store = null;
   try {
-    fs.writeFileSync(path.join(dataDir, STATS_DAILY_FILE), '{ 这不是 JSON', 'utf8');
+    fs.writeFileSync(path.join(dataDir, TOOL_USAGE_STATS_FILE), '{ 这不是 JSON', 'utf8');
     store = loadStore(dataDir, log);
   } catch (error) {
     threw = error;
@@ -632,8 +638,8 @@ console.log('\n⑧ 并发保护（同一时刻只允许一个扫描在跑）');
   writeSession(home, 'proj', 'sess-f', lines);
 
   // ★ 同时调两次（不 await 第一个）—— 第二个必须被拒。
-  const first = scanDailyStats({ dataDir, dshHome: home, log });
-  const second = scanDailyStats({ dataDir, dshHome: home, log });
+  const first = scanToolUsage({ dataDir, dshHome: home, log });
+  const second = scanToolUsage({ dataDir, dshHome: home, log });
   const [a, b] = await Promise.all([first, second]);
   const skipped = [a, b].filter((r) => r && r.skipped);
   check(
@@ -671,7 +677,7 @@ console.log('\n⑨ 分桶用本地日期，不是 UTC');
   const localKey = localDateKey(t);
   const utcKey = new Date(t).toISOString().slice(0, 10);
   writeSession(home, 'proj', 'sess-g', [toolCall(t, 'ops_bash')]);
-  await scanDailyStats({ dataDir, dshHome: home, log });
+  await scanToolUsage({ dataDir, dshHome: home, log });
   const store = loadStore(dataDir, log);
   check(
     '⑨-a 那个时刻落在**本地日期**那天',
@@ -710,7 +716,7 @@ console.log('\n⑩ 坏帧跳过，不影响其它事件');
     '',
     toolCall(YESTERDAY_START + 3600_001, 'ops_grep'),
   ]);
-  const result = await scanDailyStats({ dataDir, dshHome: home, log });
+  const result = await scanToolUsage({ dataDir, dshHome: home, log });
   const store = loadStore(dataDir, log);
   check(
     '⑩-a 坏帧被跳过，好的两条都记上了',
@@ -743,7 +749,7 @@ console.log('\n⑪ 定时器（过 0 点 +10 秒 / 启动补扫 10 秒 —— �
   const dataDirA = makeTempDir('timer');
   const timersA = makeFakeTimers();
   const timerHomeA = makeTempDir('timer-home');
-  const schedA = createStatsDailyScheduler({ dataDir: dataDirA, dshHome: timerHomeA, log, timers: timersA, now: () => NOW });
+  const schedA = createToolUsageStatsScheduler({ dataDir: dataDirA, dshHome: timerHomeA, log, timers: timersA, now: () => NOW });
   schedA.start();
   const catchupA = timersA.scheduled.find((s) => s.delay === 10_000);
   const midnightA = timersA.scheduled.find((s) => s.delay === msUntilNextLocalMidnight(NOW) + 10_000);
@@ -766,7 +772,7 @@ console.log('\n⑪ 定时器（过 0 点 +10 秒 / 启动补扫 10 秒 —— �
   const timersB = makeFakeTimers();
   const timerHomeB = makeTempDir('timer-home2');
   fs.writeFileSync(
-    path.join(dataDirB, STATS_DAILY_FILE),
+    path.join(dataDirB, TOOL_USAGE_STATS_FILE),
     JSON.stringify({
       version: 2,
       days: { [YESTERDAY]: { calls: 500, sessions: 1, tools: { ops_bash: 500 } } },
@@ -786,7 +792,7 @@ console.log('\n⑪ 定时器（过 0 点 +10 秒 / 启动补扫 10 秒 —— �
     }),
     'utf8',
   );
-  const schedB = createStatsDailyScheduler({ dataDir: dataDirB, dshHome: timerHomeB, log, timers: timersB, now: () => NOW });
+  const schedB = createToolUsageStatsScheduler({ dataDir: dataDirB, dshHome: timerHomeB, log, timers: timersB, now: () => NOW });
   schedB.start();
   check(
     '⑪-c 当天已经刷过**且上次健康** ⇒ **不排**启动补扫（只剩 0 点那个 10 秒定时器）',
@@ -821,8 +827,8 @@ console.log('\n⑫ 会话存档全程只读');
   for (let i = 0; i < 4; i += 1) lines.push(toolCall(YESTERDAY_BASE + i * 1000, 'ops_bash'));
   writeSession(home, 'proj', 'sess-i', lines);
   const before = snapshotTree(path.join(home, 'sessions'));
-  await scanDailyStats({ dataDir, dshHome: home, log });
-  await scanDailyStats({ dataDir, dshHome: home, log });
+  await scanToolUsage({ dataDir, dshHome: home, log });
+  await scanToolUsage({ dataDir, dshHome: home, log });
   const after = snapshotTree(path.join(home, 'sessions'));
   check(
     '⑫-a 扫两遍之后，会话目录的**大小与 mtime 一个字节都没变**',
@@ -832,10 +838,10 @@ console.log('\n⑫ 会话存档全程只读');
   );
   check(
     '⑫-b 统计文件写在 <dataDir>，不在会话目录里',
-    fs.existsSync(path.join(dataDir, STATS_DAILY_FILE))
-      && !fs.existsSync(path.join(home, 'sessions', STATS_DAILY_FILE)),
+    fs.existsSync(path.join(dataDir, TOOL_USAGE_STATS_FILE))
+      && !fs.existsSync(path.join(home, 'sessions', TOOL_USAGE_STATS_FILE)),
     '写在 dataDir',
-    fs.existsSync(path.join(dataDir, STATS_DAILY_FILE)) ? '写在 dataDir' : '没写',
+    fs.existsSync(path.join(dataDir, TOOL_USAGE_STATS_FILE)) ? '写在 dataDir' : '没写',
   );
   fs.rmSync(home, { recursive: true, force: true });
   fs.rmSync(dataDir, { recursive: true, force: true });
@@ -851,8 +857,8 @@ console.log('\n⑬ 统计文件体积可报，且库里只有结果数据（没�
   for (let s = 0; s < 5; s += 1) {
     writeSession(home, 'proj', `sess-${s}`, [toolCall(YESTERDAY_BASE + s * 1000, 'ops_bash')]);
   }
-  await scanDailyStats({ dataDir, dshHome: home, log });
-  const raw = fs.readFileSync(path.join(dataDir, STATS_DAILY_FILE), 'utf8');
+  await scanToolUsage({ dataDir, dshHome: home, log });
+  const raw = fs.readFileSync(path.join(dataDir, TOOL_USAGE_STATS_FILE), 'utf8');
   const onDisk = JSON.parse(raw);
   const store = loadStore(dataDir, log);
   console.log(`     会话条数 = ${Object.keys(store.sessionDays).length}，统计文件字节数 = ${raw.length}`);
@@ -908,7 +914,7 @@ console.log('\n⑭ 旧格式存储（t17：残留字段丢掉、不报错、写�
 
   // ★ 一份「升级前」的库：版本 2、带增量书签 / 全局水位线、还有一堆认不出的脏东西。
   const TODAY_ISO = new Date(TODAY_START + 1000).toISOString();
-  fs.writeFileSync(path.join(dataDir, STATS_DAILY_FILE), JSON.stringify({
+  fs.writeFileSync(path.join(dataDir, TOOL_USAGE_STATS_FILE), JSON.stringify({
     version: 2,
     windowDays: DEFAULT_WINDOW_DAYS,
     days: {
@@ -948,8 +954,8 @@ console.log('\n⑭ 旧格式存储（t17：残留字段丢掉、不报错、写�
   );
 
   // 扫一次 ⇒ 磁盘上那份被整份重写成新形状。
-  await scanDailyStats({ dataDir, dshHome: home, log });
-  const onDisk = JSON.parse(fs.readFileSync(path.join(dataDir, STATS_DAILY_FILE), 'utf8'));
+  await scanToolUsage({ dataDir, dshHome: home, log });
+  const onDisk = JSON.parse(fs.readFileSync(path.join(dataDir, TOOL_USAGE_STATS_FILE), 'utf8'));
   const st = loadStore(dataDir, log);
   check(
     '⑭-c 扫完写回磁盘的是**新形状**：没有残留字段、版本抬到 3',
@@ -995,7 +1001,7 @@ console.log('\n⑮ 全量是唯一路径（同一天连扫不翻倍、删会话�
   //   - 一笔**错的** 999 次（真值只有 15）；
   //   - 复位残留的增量字段：水位线在「明天 0 点」（比所有文件都新）、陈旧书签；
   //   - 一个幽灵会话。
-  fs.writeFileSync(path.join(dataDir, STATS_DAILY_FILE), JSON.stringify({
+  fs.writeFileSync(path.join(dataDir, TOOL_USAGE_STATS_FILE), JSON.stringify({
     version: 2,
     windowDays: DEFAULT_WINDOW_DAYS,
     days: { [YESTERDAY]: { calls: 999, sessions: 9, tools: { ops_bash: 999 } } },
@@ -1009,7 +1015,7 @@ console.log('\n⑮ 全量是唯一路径（同一天连扫不翻倍、删会话�
     scannedFiles: 0, totalCalls: 999,
   }), 'utf8');
 
-  const first = await scanDailyStats({ dataDir, dshHome: home, log });
+  const first = await scanToolUsage({ dataDir, dshHome: home, log });
   const st1 = loadStore(dataDir, log);
   check(
     '⑮-a 扫描把库里那笔错的 999 冲掉，数字回到真实值（14+1=15）',
@@ -1040,7 +1046,7 @@ console.log('\n⑮ 全量是唯一路径（同一天连扫不翻倍、删会话�
   const more = [];
   for (let i = 0; i < 5; i += 1) more.push(toolCall(YESTERDAY_BASE + 10_000 + i * 1000, 'ops_bash'));
   appendSession(path.join(home, 'sessions', 'proj', 'sess-x', 'session.v4.jsonl.zstd'), more);
-  const second = await scanDailyStats({ dataDir, dshHome: home, log });
+  const second = await scanToolUsage({ dataDir, dshHome: home, log });
   const st2 = loadStore(dataDir, log);
   check(
     '⑮-d 同一天第二次扫描**仍是全量**（不清空重算就会翻倍；这里是 20 不是 40）',
@@ -1053,7 +1059,7 @@ console.log('\n⑮ 全量是唯一路径（同一天连扫不翻倍、删会话�
 
   // ③ 删掉一个会话文件 ⇒ 下一次扫描后，那部分调用数相应减少。
   fs.rmSync(path.join(home, 'sessions', 'proj', 'sess-y'), { recursive: true, force: true });
-  const third = await scanDailyStats({ dataDir, dshHome: home, log });
+  const third = await scanToolUsage({ dataDir, dshHome: home, log });
   const st3 = loadStore(dataDir, log);
   check(
     '⑮-e 删掉一个会话文件后再扫 ⇒ 那部分调用数**相应减少**（数字回到真实值）',
@@ -1067,7 +1073,7 @@ console.log('\n⑮ 全量是唯一路径（同一天连扫不翻倍、删会话�
   for (let i = 0; i < 15; i += 1) restored.push(toolCall(YESTERDAY_BASE + i * 1000, 'ops_bash'));
   fs.rmSync(path.join(home, 'sessions', 'proj', 'sess-x'), { recursive: true, force: true });
   writeSession(home, 'proj', 'sess-x2', restored);
-  const fourth = await scanDailyStats({ dataDir, dshHome: home, log });
+  const fourth = await scanToolUsage({ dataDir, dshHome: home, log });
   const st4 = loadStore(dataDir, log);
   check(
     '⑮-f 会话删掉再以**新会话 id** 恢复，扫描后同一批调用**只算一次**（不翻倍）',
@@ -1077,15 +1083,15 @@ console.log('\n⑮ 全量是唯一路径（同一天连扫不翻倍、删会话�
   );
 
   // ⑤ 扫描中途抛错 ⇒ **不落盘**，上一次的库原样还能用。
-  const beforeFail = fs.readFileSync(path.join(dataDir, STATS_DAILY_FILE), 'utf8');
+  const beforeFail = fs.readFileSync(path.join(dataDir, TOOL_USAGE_STATS_FILE), 'utf8');
   let threw = null;
   try {
     // 故意给一个非法 dshHome ⇒ 扫描在列文件那一步就抛错（库已经清空、但还没写盘）
-    await scanDailyStats({ dataDir, dshHome: 12345, log, nowMs: localDayStartMs(NOW, -3) + 3600_000 });
+    await scanToolUsage({ dataDir, dshHome: 12345, log, nowMs: localDayStartMs(NOW, -3) + 3600_000 });
   } catch (error) {
     threw = error;
   }
-  const afterFail = fs.readFileSync(path.join(dataDir, STATS_DAILY_FILE), 'utf8');
+  const afterFail = fs.readFileSync(path.join(dataDir, TOOL_USAGE_STATS_FILE), 'utf8');
   const st5 = loadStore(dataDir, log);
   check(
     '⑮-g 扫描中途抛错 ⇒ **不落盘**（上一次的库原样还在，下次启动还能用）',
@@ -1110,10 +1116,12 @@ if (process.env.STATS_DAILY_SKIP_MUTANTS === '1') {
   const mutantScripts = path.join(mutantRoot, 'scripts');
   fs.mkdirSync(mutantLib, { recursive: true });
   fs.mkdirSync(mutantScripts, { recursive: true });
-  const implPath = path.join(mutantLib, 'stats-daily.js');
+  const implPath = path.join(mutantLib, 'tool-usage-stats.js');
   const copyPath = path.join(mutantScripts, 'verify-stats-daily.mjs');
-  const realImpl = path.join(repoRoot, 'lib', 'stats-daily.js');
-  fs.copyFileSync(realImpl, implPath);
+  // ★ t28：把**整个 lib/** 拷过去（不是只拷 tool-usage-stats.js）——
+  //   副本里的自检还要 import ../lib/tool-scan.js（⑳ 段用它验同步版那条路），
+  //   只拷一个文件的话副本会在 ⑳ 段之前就崩掉 ⇒ 后面的断言根本跑不到。
+  fs.cpSync(path.join(repoRoot, 'lib'), mutantLib, { recursive: true });
   fs.copyFileSync(path.join(scriptsDir, 'verify-stats-daily.mjs'), copyPath);
 
   /**
@@ -1122,11 +1130,12 @@ if (process.env.STATS_DAILY_SKIP_MUTANTS === '1') {
    * @param {string} needle 要改掉的原文
    * @param {string} replacement 改成什么
    * @param {string} expectLabel 变异后必须变红的那条断言
+   * @param {string} [targetFile] 要改哪个文件（默认 = lib/tool-usage-stats.js）
    */
-  const runMutant = (label, needle, replacement, expectLabel) => {
-    const impl = fs.readFileSync(implPath, 'utf8');
-    const mutated = impl.replace(needle, replacement);
-    if (mutated === impl) {
+  const runMutant = (label, needle, replacement, expectLabel, targetFile = implPath) => {
+    const orig = fs.readFileSync(targetFile, 'utf8');
+    const mutated = orig.replace(needle, replacement);
+    if (mutated === orig) {
       check(
         label,
         false,
@@ -1135,7 +1144,7 @@ if (process.env.STATS_DAILY_SKIP_MUTANTS === '1') {
       );
       return;
     }
-    fs.writeFileSync(implPath, mutated);
+    fs.writeFileSync(targetFile, mutated);
     const res = spawnSync(process.execPath, [copyPath], {
       encoding: 'utf8',
       env: { ...process.env, STATS_DAILY_SKIP_MUTANTS: '1' },
@@ -1148,9 +1157,9 @@ if (process.env.STATS_DAILY_SKIP_MUTANTS === '1') {
       label,
       red,
       `变异后「${expectLabel}…」必须变红`,
-      red ? '该断言已变红（咬住了）' : `该断言仍是绿的（没咬住）：${hit || '（没找到该行）'}`,
+      red ? `该断言已变红（咬住了；副本退出码 ${res.status}）` : `该断言仍是绿的（没咬住）：${hit || '（没找到该行）'}`,
     );
-    fs.copyFileSync(realImpl, implPath);   // 还原副本，下一个变异重新改
+    fs.writeFileSync(targetFile, orig);   // 还原副本，下一个变异重新改
   };
 
   // ★ t17：把「每次扫描都从零重建」拿掉 ⇒ ⑮-d 必须变红（同一天第二次扫描会翻倍成 40）。
@@ -1196,6 +1205,25 @@ if (process.env.STATS_DAILY_SKIP_MUTANTS === '1') {
     '    if (false) markRetryAttempt(dataDir, log, now());',
     '⑲-p 「今天重试过」',
   );
+  // ★★ t28：**多帧那两条路**也必须真的咬得住 ——
+  //   把「按帧结构切分」改回「**整份一次性交给运行时解压**」（t19 修掉的老实现形状）。
+  //   ★★ 注意：在**命令行的 Node** 上这个变异只让 `frames` 变 1，**调用数还是 6**（Node 能解多帧）
+  //     ⇒ 老断言（⑳-c / ⑳-e）**咬不住**它 —— 这正是 t28 说的盲区。
+  //     ⇒ 真正抓住它的是 ⑳-p…⑳-s 那组「**坏运行时**」断言（模拟只解第一帧的老运行时）。
+  runMutant(
+    '⑯-g 异步版改回「整份一次性交给运行时解压」⇒ ⑳-q 必须变红（只解第一帧的老运行时下只读到 3 次）',
+    '  const { frames } = splitZstdFrames(buf);',
+    '  const { frames } = { frames: [[0, buf.length]] };   // 变异：整份当成一帧',
+    '⑳-q **坏运行时**（只解第一帧）下 readSessionCalls',
+  );
+  // ★ 同步版（lib/tool-scan.js）那条路同理 —— 它也必须不依赖运行时的多帧能力。
+  runMutant(
+    '⑯-h 同步版改回「整份一次性交给运行时解压」⇒ ⑳-s 必须变红（同步版也只解出第一帧）',
+    '  const { frames } = splitZstdFrames(buf)',
+    '  const { frames } = { frames: [[0, buf.length]] }   // 变异：整份当成一帧',
+    '⑳-s **坏运行时**下同步版（lib/tool-scan.js）',
+    path.join(mutantLib, 'tool-scan.js'),
+  );
   fs.rmSync(mutantRoot, { recursive: true, force: true });
 }
 
@@ -1225,7 +1253,7 @@ console.log('\n⑰ 扫描进度对外可见（设置页浮窗靠它算「还剩�
 
   // ② 扫描开始后：inProgress=true、total=本次要读的文件数、processed=0、startedAt=开始时刻。
   //   ★ 扫描的「列文件 + 起跑」这段是**同步**的 ⇒ 调用返回时进度已经是「在跑」的状态。
-  const scanPromise = scanDailyStats({ dataDir, dshHome: home, log, concurrency: 6 });
+  const scanPromise = scanToolUsage({ dataDir, dshHome: home, log, concurrency: 6 });
   const during0 = getScanProgress();
   check(
     '⑰-b 扫描进行中：inProgress=true、total=本次要读的文件数、processed=0、startedAt 是开始时刻',
@@ -1242,7 +1270,7 @@ console.log('\n⑰ 扫描进度对外可见（设置页浮窗靠它算「还剩�
   //     「状态被重置」这件事：startedAt / total 必须还是**同一个扫描**的，
   //     inProgress 必须还是 true，processed 只许前进不许倒退。
   const beforeReject = getScanProgress();
-  const rejected = await scanDailyStats({ dataDir, dshHome: home, log, concurrency: 6 });
+  const rejected = await scanToolUsage({ dataDir, dshHome: home, log, concurrency: 6 });
   const afterReject = getScanProgress();
   check(
     '⑰-c 并发闸拒绝第二次调用时，**正在跑的进度保持原样**（不被清掉、不被重置）',
@@ -1312,7 +1340,7 @@ console.log('\n⑱ 每次扫描收尾都写一条结构化日志（扫了多少 
   const emptyHome = makeTempDir('log-empty-home');
   const emptyData = makeTempDir('log-empty-data');
   const emptyLog = makeLogger();
-  await scanDailyStats({ dataDir: emptyData, dshHome: emptyHome, log: emptyLog });
+  await scanToolUsage({ dataDir: emptyData, dshHome: emptyHome, log: emptyLog });
   const emptyText = emptyLog.infos.join('\n');
   check(
     '⑱-a 空窗口扫描**也写了一条日志**（不许一声不响）',
@@ -1348,7 +1376,7 @@ console.log('\n⑱ 每次扫描收尾都写一条结构化日志（扫了多少 
   for (let i = 0; i < 10; i += 1) lines.push(toolCall(YESTERDAY_BASE + i * 1000, 'ops_bash'));
   lines.push(toolCall(DAY2_BASE, 'ops_grep'));
   writeSession(home, 'proj', 'sess-log', lines);
-  const result = await scanDailyStats({ dataDir, dshHome: home, log });
+  const result = await scanToolUsage({ dataDir, dshHome: home, log });
   const text = log.infos.join('\n');
   check(
     '⑱-e 正常窗口扫描的日志带**非零调用数**（数字与扫描结果一致）',
@@ -1375,7 +1403,7 @@ console.log('\n⑱ 每次扫描收尾都写一条结构化日志（扫了多少 
   const warnLog = makeWarnOnlyLogger();
   let threw = null;
   try {
-    await scanDailyStats({ dataDir: warnData, dshHome: warnHome, log: warnLog });
+    await scanToolUsage({ dataDir: warnData, dshHome: warnHome, log: warnLog });
   } catch (error) {
     threw = String(error);
   }
@@ -1386,17 +1414,17 @@ console.log('\n⑱ 每次扫描收尾都写一条结构化日志（扫了多少 
     threw === null ? warnLog.warnings.join(' | ') : `抛出：${threw}`,
   );
 
-  // ④ 不许自己写日志文件、不许引入新依赖（静态核对 stats-daily.js 本身）。
-  const statsSource = fs.readFileSync(new URL('../lib/stats-daily.js', import.meta.url), 'utf8');
+  // ④ 不许自己写日志文件、不许引入新依赖（静态核对 tool-usage-stats.js 本身）。
+  const statsSource = fs.readFileSync(new URL('../lib/tool-usage-stats.js', import.meta.url), 'utf8');
   const importLines = statsSource.split('\n').filter((line) => /^import\s/.test(line.trim()));
   check(
-    '⑱-i stats-daily.js 的 import **全部是 node: 内置模块**（没有引入任何新依赖）',
+    '⑱-i tool-usage-stats.js 的 import **全部是 node: 内置模块**（没有引入任何新依赖）',
     importLines.length > 0 && importLines.every((line) => /from\s+'node:/.test(line)),
     `全部 import 都是 node: 内置（共 ${importLines.length} 条）`,
     importLines.join(' | '),
   );
   check(
-    '⑱-j stats-daily.js **不自己写日志文件**（没有 .log 文件名、没有 appendFile）',
+    '⑱-j tool-usage-stats.js **不自己写日志文件**（没有 .log 文件名、没有 appendFile）',
     !/\.log['"`]/.test(statsSource) && !/appendFile/.test(statsSource),
     '没有 .log 文件、没有 appendFile',
     (statsSource.match(/\.log['"`]|appendFile/g) || []).join(','),
@@ -1571,7 +1599,7 @@ console.log('\n⑲ 自愈：上次扫出空表 ⇒ 启动补扫重试一次（�
   for (let i = 0; i < 10; i += 1) linesH.push(toolCall(YESTERDAY_BASE + i * 1000, 'ops_bash'));
   writeSession(homeH, 'proj', 'sess-heal', linesH);
   fs.writeFileSync(
-    path.join(dataDirH, STATS_DAILY_FILE),
+    path.join(dataDirH, TOOL_USAGE_STATS_FILE),
     JSON.stringify(makeStore({
       scannedFiles: 1,
       // ★ 旧格式残留（正常读进来会被丢掉）：水位线在将来 + 陈旧书签。
@@ -1581,7 +1609,7 @@ console.log('\n⑲ 自愈：上次扫出空表 ⇒ 启动补扫重试一次（�
     'utf8',
   );
 
-  const healScan = await scanDailyStats({ dataDir: dataDirH, dshHome: homeH, log: healLog });
+  const healScan = await scanToolUsage({ dataDir: dataDirH, dshHome: homeH, log: healLog });
   check(
     '⑲-k 旧字段**挡不住**这次扫描：窗口内的文件照样全读（扫 1 个、记 10 次）',
     healScan.filesScanned === 1 && healScan.callsCounted === 10,
@@ -1622,7 +1650,7 @@ console.log('\n⑲ 自愈：上次扫出空表 ⇒ 启动补扫重试一次（�
   const dataDirS = makeTempDir('heal-sched-data');
   const healHome = homeH;   // 复用上面那份会话文件
   fs.writeFileSync(
-    path.join(dataDirS, STATS_DAILY_FILE),
+    path.join(dataDirS, TOOL_USAGE_STATS_FILE),
     JSON.stringify(makeStore({ scannedFiles: 1, lastScanStartedAt: localDayStartMs(NOW, -1) })),
     'utf8',
   );
@@ -1631,7 +1659,7 @@ console.log('\n⑲ 自愈：上次扫出空表 ⇒ 启动补扫重试一次（�
     setTimeout(fn, delay) { this.scheduled.push({ fn, delay }); return { unref() {} }; },
     clearTimeout() {},
   };
-  const schedS = createStatsDailyScheduler({ dataDir: dataDirS, dshHome: healHome, log: healLog, timers: timersS, now: () => NOW });
+  const schedS = createToolUsageStatsScheduler({ dataDir: dataDirS, dshHome: healHome, log: healLog, timers: timersS, now: () => NOW });
   schedS.start();
   const catchupS = timersS.scheduled.filter((s) => s.delay === 10_000);
   check(
@@ -1670,7 +1698,7 @@ console.log('\n⑲ 自愈：上次扫出空表 ⇒ 启动补扫重试一次（�
     setTimeout(fn, delay) { this.scheduled.push({ fn, delay }); return { unref() {} }; },
     clearTimeout() {},
   };
-  const schedS2 = createStatsDailyScheduler({ dataDir: dataDirS, dshHome: healHome, log: healLog, timers: timersS2, now: () => NOW });
+  const schedS2 = createToolUsageStatsScheduler({ dataDir: dataDirS, dshHome: healHome, log: healLog, timers: timersS2, now: () => NOW });
   schedS2.start();
   check(
     '⑲-r 同一天第二次启动 ⇒ **不再排**自愈补扫（同一天最多重试一次）',
@@ -1689,7 +1717,7 @@ console.log('\n⑲ 自愈：上次扫出空表 ⇒ 启动补扫重试一次（�
 
 console.log('\n⑳ zstd 多帧解压（旧运行时只解第一帧且不报错 ⇒ 逐帧解压、逐帧解析、并发上限 4）');
 {
-  const { splitZstdFrames, canDecompressZstd, ZSTD_FRAME_CONCURRENCY } = await import('../lib/stats-daily.js');
+  const { splitZstdFrames, canDecompressZstd, ZSTD_FRAME_CONCURRENCY } = await import('../lib/tool-usage-stats.js');
   const toolScan = await import('../lib/tool-scan.js');
 
   /** 造一个标准 zstd 帧（每次 zstdCompressSync 就是一帧）。 */
@@ -1750,7 +1778,7 @@ console.log('\n⑳ zstd 多帧解压（旧运行时只解第一帧且不报错 �
     '昨天 {ops_bash:3, ops_grep:2} / 前天 {ops_read:1}',
     JSON.stringify(Object.fromEntries([...mfResult.counts].map(([d, m]) => [d, Object.fromEntries(m)]))),
   );
-  const mfScan = await scanDailyStats({ dataDir, dshHome: home, log });
+  const mfScan = await scanToolUsage({ dataDir, dshHome: home, log });
   const mfStore = loadStore(dataDir, log);
   check(
     '⑳-e 统计扫描端到端：按天表记下 6 次（3 帧全读到，旧实现只会记 3 次）',
@@ -1919,13 +1947,13 @@ console.log('\n⑳ zstd 多帧解压（旧运行时只解第一帧且不报错 �
     "for (const key of ['zstdDecompress', 'zstdDecompressSync']) {",
     "  try { Object.defineProperty(zlib, key, { value: undefined, configurable: true, writable: true }); } catch {}",
     '}',
-    `const mod = await import(${JSON.stringify(pathToFileURL(path.resolve('lib/stats-daily.js')).href)});`,
+    `const mod = await import(${JSON.stringify(pathToFileURL(path.join(REPO_ROOT, 'lib', 'tool-usage-stats.js')).href)});`,
     'const warns = [];',
     'const log = { info: () => {}, warn: (m) => warns.push(String(m)) };',
     'let threw = null;',
     'let result = null;',
     'try {',
-    `  result = await mod.scanDailyStats({ dataDir: ${JSON.stringify(degData)}, dshHome: ${JSON.stringify(degHome)}, log });`,
+    `  result = await mod.scanToolUsage({ dataDir: ${JSON.stringify(degData)}, dshHome: ${JSON.stringify(degHome)}, log });`,
     '} catch (error) { threw = String(error); }',
     'console.log(JSON.stringify({',
     '  canZstd: mod.canDecompressZstd(),',
@@ -1955,7 +1983,219 @@ console.log('\n⑳ zstd 多帧解压（旧运行时只解第一帧且不报错 �
       : JSON.stringify(degOut),
   );
 
+  /* ── ⑳-p…：模拟「旧运行时只解第一帧、而且不报错」（t28 补的盲区） ──
+   *
+   * ★★ 为什么必须有这一段（**这才是 ⑳ 段原来的盲区**）：
+   *   ⑳ 段其它断言都跑在**命令行的 Node** 上 —— 它的 zlib **能**解多帧（整份丢进去也能全解出来）。
+   *   ⇒ 有人把实现改回「整份一次性交给运行时解压」时，**自检照样全绿**，
+   *     可真机（宿主那个只解第一帧、还不报错的运行时）又会变回「0 次调用」。
+   *   ⇒ 这里把 zlib 的解压函数**包一层**：喂给它多帧 ⇒ 它只还回第一帧、且**不报错**
+   *     （这正是旧运行时的脾气）⇒ 插件仍必须读到**全部 6 次调用**。
+   *
+   * ★ 模拟只用**标准库**（node:zlib + 字节比较）：不碰真机、不依赖宿主环境，
+   *   任意机器 / 任意 Node 版本都能跑（与这条自检平常的跑法一致）。
+   * ★ 第 1 帧的**压缩后字节**由夹具自己算（**不借**被测实现的切帧器 ——
+   *   借它就变成「自己证明自己」）。
+   * ★ 这一段跑完必须把 zlib 的函数**还原**（后面还有别的段要用真的解压）。
+   */
+  const frame1Bytes = frameOf(part1);
+  /**
+   * 把 zlib 的解压函数包一层，模拟「旧运行时：只解第一帧、而且不报错」。
+   * @param {Function} real 原来的那个解压函数
+   * @returns {Function} 包过一层的那个
+   */
+  const firstFrameOnly = (real) => (buf, ...rest) => {
+    const input = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+    // 喂进来的是**多帧整份**（本夹具那 3 帧拼起来的）⇒ 只解第 1 帧，剩下的丢掉、**不报错**。
+    const isMultiFrame = input.length > frame1Bytes.length
+      && input.subarray(0, frame1Bytes.length).equals(frame1Bytes);
+    return real(isMultiFrame ? frame1Bytes : input, ...rest);
+  };
+
+  const badHome = makeTempDir('badrt-home');
+  const badDataDir = makeTempDir('badrt-data');
+  const realAsyncDecompress = zlib.zstdDecompress;
+  const realSyncDecompress = zlib.zstdDecompressSync;
+  zlib.zstdDecompress = firstFrameOnly(realAsyncDecompress);
+  zlib.zstdDecompressSync = firstFrameOnly(realSyncDecompress);
+  try {
+    // ① 先证明「这个模拟真的是坏的」：整份多帧丢进去，只解出第 1 帧、而且不报错。
+    const badWhole = zlib.zstdDecompressSync(threeFrames).toString('utf8');
+    check(
+      '⑳-p **模拟本身是「坏的」**：整份多帧丢给运行时，只解出第 1 帧、而且不报错',
+      badWhole === part1,
+      '只还回第 1 帧原文（不报错）',
+      `${badWhole.length} 字节 vs 第 1 帧 ${part1.length} 字节`,
+    );
+
+    // ② 异步生产路径（readSessionCalls）：仍必须读到**全部 6 次调用**。
+    const badResult = await readSessionCalls({ file: threePath, mtime: NOW, key: 'proj/sess-mf' }, null);
+    check(
+      '⑳-q **坏运行时**（只解第一帧）下 readSessionCalls 仍读到**全部 6 次调用**（3+2+1）',
+      badResult.failed === false && badResult.calls === 6 && badResult.frames === 3,
+      'calls=6 / frames=3 / failed=false',
+      `calls=${badResult.calls} / frames=${badResult.frames} / failed=${badResult.failed}`,
+    );
+
+    // ③ 端到端：统计扫描在坏运行时下仍把 6 次记进按天表。
+    const badPath = path.join(badHome, 'sessions', 'proj', 'sess-badrt', 'session.v4.jsonl.zstd');
+    fs.mkdirSync(path.dirname(badPath), { recursive: true });
+    fs.writeFileSync(badPath, threeFrames);
+    const badScan = await scanToolUsage({ dataDir: badDataDir, dshHome: badHome, log });
+    const badStore = loadStore(badDataDir, log);
+    check(
+      '⑳-r **坏运行时**下统计扫描仍记下 6 次（按天表：昨天 5 / 前天 1）',
+      badScan.callsCounted === 6
+        && badStore.days[YESTERDAY]?.calls === 5
+        && badStore.days[DAY2]?.calls === 1,
+      'callsCounted=6 / 昨天 5 / 前天 1',
+      `callsCounted=${badScan.callsCounted} / 昨天 ${badStore.days[YESTERDAY]?.calls} / 前天 ${badStore.days[DAY2]?.calls}`,
+    );
+
+    // ④ 同步版（lib/tool-scan.js 的逐帧路径）：同样只解第一帧的运行时下，仍解出全部 3 帧。
+    const badSyncParts = [];
+    toolScan.forEachZstdFrameTextSync(threeFrames, (text) => badSyncParts.push(text));
+    check(
+      '⑳-s **坏运行时**下同步版（lib/tool-scan.js）仍解出**全部 3 帧**',
+      badSyncParts.join('') === part1 + part2 + part3,
+      '三帧原文逐字拼接',
+      `${badSyncParts.join('').length} 字节 vs 期望 ${(part1 + part2 + part3).length} 字节`,
+    );
+  } finally {
+    zlib.zstdDecompress = realAsyncDecompress;
+    zlib.zstdDecompressSync = realSyncDecompress;
+    fs.rmSync(badHome, { recursive: true, force: true });
+    fs.rmSync(badDataDir, { recursive: true, force: true });
+  }
+
   for (const dir of [home, dataDir, degHome, degData]) fs.rmSync(dir, { recursive: true, force: true });
+}
+
+/* ───────────────── ㉑ 旧文件名迁移：stats-daily.json → tool-usage-stats.json ───────────────── */
+
+console.log('\n㉑ 旧文件名迁移（只有旧文件时照常读、下次扫描写成新名字，不删旧的、不报错）');
+{
+  const home = makeTempDir('mig-home');
+  const dataDir = makeTempDir('mig-data');
+  const log = makeLogger();
+  // 真实的一份统计（昨天 7 次 ops_bash、前天 3 次 ops_grep）
+  const lines = [];
+  for (let i = 0; i < 7; i += 1) lines.push(toolCall(YESTERDAY_BASE + i * 1000, 'ops_bash'));
+  for (let i = 0; i < 3; i += 1) lines.push(toolCall(DAY2_BASE + i * 1000, 'ops_grep'));
+  writeSession(home, 'proj', 'sess-mig', lines);
+
+  // ★ 先造一份「旧名字」的统计文件（模拟用户从旧版本升上来），内容与真实存档对得上。
+  const legacyStore = {
+    version: 3,
+    windowDays: 10,
+    days: {
+      [YESTERDAY]: { calls: 7, sessions: 1, tools: { ops_bash: 7 } },
+      [DAY2]: { calls: 3, sessions: 1, tools: { ops_grep: 3 } },
+    },
+    sessionDays: { 'proj/sess-mig': [DAY2, YESTERDAY] },
+    updatedAt: new Date(NOW).toISOString(),
+    lastRunAt: new Date(NOW).toISOString(),
+    scannedFiles: 1,
+    totalCalls: 10,
+    lastScan: {
+      at: new Date(NOW).toISOString(), filesTotal: 1, filesScanned: 1, filesSkipped: 0,
+      readErrors: 0, callsCounted: 10, fullRecompute: true, daysWithData: 2,
+    },
+    lastRetryDay: '',
+  };
+  fs.writeFileSync(path.join(dataDir, LEGACY_STATS_FILE), JSON.stringify(legacyStore, null, 2), 'utf8');
+  check(
+    '㉑-a 旧文件名常量确实是 stats-daily.json，新文件名常量是 tool-usage-stats.json',
+    LEGACY_STATS_FILE === 'stats-daily.json' && TOOL_USAGE_STATS_FILE === 'tool-usage-stats.json',
+    'stats-daily.json → tool-usage-stats.json',
+    `${LEGACY_STATS_FILE} → ${TOOL_USAGE_STATS_FILE}`,
+  );
+
+  let threw = null;
+  let loaded = null;
+  try {
+    loaded = loadStore(dataDir, log);
+  } catch (error) {
+    threw = String(error);
+  }
+  check(
+    '㉑-b **只有旧文件时读得进来、不抛错，数字一个不少**（昨天 7 / 前天 3 / 总计 10）',
+    threw === null
+      && loaded.days[YESTERDAY]?.calls === 7
+      && loaded.days[DAY2]?.calls === 3
+      && loaded.totalCalls === 10,
+    '不抛错；7 / 3 / 10',
+    threw ? `抛出：${threw}` : `${loaded.days[YESTERDAY]?.calls} / ${loaded.days[DAY2]?.calls} / ${loaded.totalCalls}`,
+  );
+  const recent = getRecentDays(dataDir, 5, { log });
+  check(
+    '㉑-c 对外读数（getRecentDays）也走旧文件，合计数一致（10 次）',
+    recent.calls === 10 && recent.days.length === 5,
+    10,
+    recent.calls,
+  );
+
+  // ★ 扫一次：应该写成**新名字**；旧文件原样留着（不删数据）。
+  const scan = await scanToolUsage({ dataDir, dshHome: home, log });
+  check(
+    '㉑-d 扫描仍然是全量（读全部会话文件），结果与旧库一致（10 次）',
+    scan.callsCounted === 10 && scan.filesScanned === 1,
+    'callsCounted=10 / filesScanned=1',
+    `callsCounted=${scan.callsCounted} / filesScanned=${scan.filesScanned}`,
+  );
+  check(
+    '㉑-e 扫完**写出新名字**（tool-usage-stats.json 出现），且数字一致（10 次）',
+    fs.existsSync(path.join(dataDir, TOOL_USAGE_STATS_FILE))
+      && loadStore(dataDir, log).totalCalls === 10,
+    '新文件存在、totalCalls=10',
+    `新文件=${fs.existsSync(path.join(dataDir, TOOL_USAGE_STATS_FILE))}`,
+  );
+  check(
+    '㉑-f 旧文件**原样留着**（不删用户的数据），内容没被动过',
+    fs.existsSync(path.join(dataDir, LEGACY_STATS_FILE))
+      && JSON.parse(fs.readFileSync(path.join(dataDir, LEGACY_STATS_FILE), 'utf8')).totalCalls === 10,
+    '旧文件还在、totalCalls 仍是 10',
+    `旧文件=${fs.existsSync(path.join(dataDir, LEGACY_STATS_FILE))}`,
+  );
+  // ★ 让两个文件**内容不同**：旧文件里「昨天」那格写成哨兵值 999999，totalCalls 也写 999999。
+  //   这样「读的是哪一份」才**看得出来**——两份内容一样时，断言等于没断言（t25 的意见）。
+  const sentinel = JSON.parse(JSON.stringify(legacyStore));
+  sentinel.days[YESTERDAY] = { calls: 999999, sessions: 999, tools: { ops_bash: 999999 } };
+  sentinel.totalCalls = 999999;
+  fs.writeFileSync(path.join(dataDir, LEGACY_STATS_FILE), JSON.stringify(sentinel, null, 2), 'utf8');
+  const bothLoaded = loadStore(dataDir, log);
+  check(
+    '㉑-g 两个文件都在、**内容不同** ⇒ 读的是**新文件**（旧文件「昨天」那格是 999999，没被读进来）',
+    bothLoaded.totalCalls === 10 && bothLoaded.days[YESTERDAY]?.calls === 7,
+    'totalCalls=10、昨天=7（旧文件里是 999999）',
+    `totalCalls=${bothLoaded.totalCalls}、昨天=${bothLoaded.days[YESTERDAY]?.calls}`,
+  );
+  const oneDay = getRecentDays(dataDir, 1, { log });
+  check(
+    '㉑-h 读数同样来自新文件：1 天窗口里「昨天」是 7 次（不是旧文件的 999999）',
+    oneDay.calls === 7 && oneDay.days[0]?.calls === 7,
+    '1 天 = 7 次',
+    `1 天 = ${oneDay.calls} 次`,
+  );
+  // ★ 再狠一点：把旧文件**改成坏 JSON**，读数必须一点不受影响。
+  fs.writeFileSync(path.join(dataDir, LEGACY_STATS_FILE), '{ 这不是 JSON', 'utf8');
+  let badThrew = null;
+  let badLoaded = null;
+  try {
+    badLoaded = loadStore(dataDir, log);
+  } catch (error) {
+    badThrew = String(error);
+  }
+  const badRecent = getRecentDays(dataDir, 5, { log });
+  check(
+    '㉑-i 旧文件**被改坏**时读数不受影响（新文件照常读：10 次 / 昨天 7 次，不抛错）',
+    badThrew === null && badLoaded.totalCalls === 10 && badLoaded.days[YESTERDAY]?.calls === 7
+      && badRecent.calls === 10,
+    '不抛错；10 / 7 / 10',
+    badThrew ? `抛出：${badThrew}` : `${badLoaded.totalCalls} / ${badLoaded.days[YESTERDAY]?.calls} / ${badRecent.calls}`,
+  );
+
+  for (const dir of [home, dataDir]) fs.rmSync(dir, { recursive: true, force: true });
 }
 
 /* ───────────────── 性能实测（--perf，只读真机目录） ───────────────── */
@@ -1965,7 +2205,7 @@ if (process.argv.includes('--perf')) {
   await runPerf();
 }
 
-finish('按天统计自检');
+finish('工具调用统计自检');
 
 /* ───────────────────────── 性能实测实现 ───────────────────────── */
 
@@ -2022,7 +2262,7 @@ async function runPerf() {
 
   // ① 首次建库
   const t1 = Date.now();
-  const r1 = await scanDailyStats({ dataDir, dshHome: mirror.home, log });
+  const r1 = await scanToolUsage({ dataDir, dshHome: mirror.home, log });
   const ms1 = Date.now() - t1;
   console.log('');
   console.log(`     [1] 首次建库：${ms1} ms`
@@ -2030,7 +2270,7 @@ async function runPerf() {
 
   // ② 增量：没有变化
   const t2 = Date.now();
-  const r2 = await scanDailyStats({ dataDir, dshHome: mirror.home, log });
+  const r2 = await scanToolUsage({ dataDir, dshHome: mirror.home, log });
   const ms2 = Date.now() - t2;
   console.log(`     [2] 第二次增量（无变化）：${ms2} ms`
     + `（枚举 ${r2.filesTotal} 个，扫描 ${r2.filesScanned} 个，新增 ${r2.callsCounted} 次）`);
@@ -2054,7 +2294,7 @@ async function runPerf() {
     } catch { /* 追加失败就跳过 */ }
   }
   const t3 = Date.now();
-  const r3 = await scanDailyStats({ dataDir, dshHome: mirror.home, log });
+  const r3 = await scanToolUsage({ dataDir, dshHome: mirror.home, log });
   const ms3 = Date.now() - t3;
   console.log(`     [3] 第二次增量（少量变化：${windowFiles.length} 个会话有新事件）：${ms3} ms`
     + `（枚举 ${r3.filesTotal} 个，扫描 ${r3.filesScanned} 个，新增 ${r3.callsCounted} 次）`);
@@ -2062,7 +2302,7 @@ async function runPerf() {
   const store = loadStore(dataDir, log);
   console.log('');
   console.log(`     书签条数 = ${Object.keys(store.bookmarks).length}`);
-  console.log(`     统计文件字节数 = ${fs.statSync(path.join(dataDir, STATS_DAILY_FILE)).size}`);
+  console.log(`     统计文件字节数 = ${fs.statSync(path.join(dataDir, TOOL_USAGE_STATS_FILE)).size}`);
   console.log(`     记了几天 = ${Object.keys(store.days).length}（窗口 ${DEFAULT_WINDOW_DAYS} 天）`);
 
   fs.rmSync(mirror.root, { recursive: true, force: true });

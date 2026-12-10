@@ -54,7 +54,7 @@ import {
 } from '../lib/index.js';
 // ★ 2026-12-08（task-23）：/stats 的返回里带「扫描进度」⇒ 自检要能对得上
 //   stats-daily 里那个**真进度**（同一个模块实例 ⇒ 读到的就是宿主此刻那份）。
-import { getScanProgress } from '../lib/stats-daily.js';
+import { getScanProgress } from '../lib/tool-usage-stats.js';
 import {
   STATS_ROUTE_PATH as PAGE_STATS_ROUTE_PATH,
   computeStats,
@@ -253,7 +253,7 @@ function dailyStoreFrom(tools) {
 
 const tmpDaily = makeTempDir('daily-source');
 fs.writeFileSync(
-  path.join(tmpDaily, 'stats-daily.json'),
+  path.join(tmpDaily, 'tool-usage-stats.json'),
   JSON.stringify({ version: 1, windowDays: 10, days: dailyStoreFrom(FIXTURE_TOOLS), bookmarks: {}, sessionDays: {} }, null, 2),
   'utf8',
 );
@@ -296,7 +296,7 @@ check(
 );
 
 // ★ 这条是本轮的真 bug：表空（宿主还没扫）时，**不许**退回采集快照 ——
-//   gotA 的临时目录里只有 policy.json、**没有** stats-daily.json
+//   gotA 的临时目录里只有 policy.json、**没有** tool-usage-stats.json
 //   ⇒ 路由给的按天表是「满窗口的 0」 ⇒ computeStats 必须返回 null。
 const statsWhenDailyEmpty = computeStats(gotA.body?.daily, 3);
 check(
