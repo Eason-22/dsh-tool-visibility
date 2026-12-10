@@ -211,8 +211,10 @@ const MUTATIONS = [
   },
   {
     name: 'M11 写「统计面板的那一条口径备注」的那一段（buildStatsPanel）',
-    needle: "    hasDaily ? el('p', { className: 'stats-note stats-scope-note' },\n"
-      + "      copy.statsDailyNote || PAGE_COPY.statsDailyNote) : null,",
+    // ★ 2026-12-10（t14）：那一段不再有 hasDaily 三元（按天表是唯一数据源 ⇒ 永远画）
+    //   ⇒ needle 重锚到现在的写法。
+    needle: "    el('p', { className: 'stats-note stats-scope-note' },\n"
+      + "      copy.statsDailyNote || PAGE_COPY.statsDailyNote),",
     comment: '    /* 变异：这一行已删 */',
     // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
     //   ★★ 2026-12-08（task-39，t1）：这一段原来写的是 statsSnapshotNote / statsNoRunNote
@@ -469,24 +471,43 @@ const ROWS_A = {
 };
 
 /**
- * 统计快照 A：**调用次数故意跟采集快照不一样**（alpha_ 这一族在快照里是 5 次，
+ * 按天表夹具：把「一天的各工具调用数」摊成**从昨天往前数 N 天**的按天表。
+ *
+ * ★★ 2026-12-10（t14，用户拍板）：**统计只有一个数据源 = 按天表** ——
+ *   以前这里造的是「采集快照（sessions[] + mtime）」，那条数据路径已经删掉
+ *   （computeStats 不再读它）⇒ 夹具跟着换成按天表，**数字一个都不改**
+ *   （断言里那些期望值仍然成立，改的只是「数从哪来」）。
+ * ★ 日期按**本机本地日期**算（与 dailyWindow 同一口径：窗口右端 = 昨天，往回数 N 天）：
+ *   把全部调用放在**昨天**那一天，其余几天记 0 次。
+ *
+ * @param {Record<string, number>} freq 昨天的「工具 → 调用次数」
+ */
+function dailyTableFrom(freq) {
+  const today = localTodayKey();
+  const calls = Object.values(freq).reduce((sum, n) => sum + (Number(n) || 0), 0);
+  const days = [];
+  for (let i = STATS_DAYS; i >= 1; i -= 1) {
+    const isYesterday = i === 1;
+    days.push({
+      date: shiftLocalDateKey(today, -i),
+      calls: isYesterday ? calls : 0,
+      sessions: isYesterday ? 1 : 0,
+      tools: isYesterday ? { ...freq } : {},
+    });
+  }
+  return { windowDays: STATS_DAYS, days, lastRunAt: SNAPSHOT_AT, updatedAt: SNAPSHOT_AT };
+}
+
+/**
+ * 统计表的夹具 A：**调用次数故意跟采集快照不一样**（alpha_ 这一族在按天表里是 5 次，
  * 在采集快照里是 45 次）⇒ 「统计条的调用次数来自哪一边」是可以判出来的，
  * 不是「两边数字碰巧一样、怎么算都对」。
  */
-const SNAPSHOT_A = {
-  generatedAt: SNAPSHOT_AT,
-  windowDays: STATS_DAYS,
-  sessions: [
-    {
-      mtime: Date.parse('2026-12-05T11:00:00.000Z'),
-      freq: {
-        alpha_one: 3, alpha_two: 1, alpha_three: 1,
-        beta_one: 30, beta_two: 10,
-        gamma_one: 5, noPrefixOne: 8, noPrefixTwo: 1,
-      },
-    },
-  ],
-};
+const SNAPSHOT_A = dailyTableFrom({
+  alpha_one: 3, alpha_two: 1, alpha_three: 1,
+  beta_one: 30, beta_two: 10,
+  gamma_one: 5, noPrefixOne: 8, noPrefixTwo: 1,
+});
 
 /** 快照 A 里全部调用的总数（= 59）。 */
 const SNAPSHOT_A_TOTAL = 59;
@@ -505,20 +526,11 @@ const SNAPSHOT_A_ALPHA = 5;
 const LIVE_TOOLS = ['alpha_one', 'alpha_two', 'beta_one', 'beta_two'];
 const GHOST_TOOL = 'ghost_tool';
 
-const SNAPSHOT_B = {
-  generatedAt: SNAPSHOT_AT,
-  windowDays: STATS_DAYS,
-  sessions: [
-    {
-      mtime: Date.parse('2026-12-05T11:00:00.000Z'),
-      freq: {
-        alpha_one: 3, alpha_two: 1,
-        beta_one: 30, beta_two: 10,
-        [GHOST_TOOL]: 100,
-      },
-    },
-  ],
-};
+const SNAPSHOT_B = dailyTableFrom({
+  alpha_one: 3, alpha_two: 1,
+  beta_one: 30, beta_two: 10,
+  [GHOST_TOOL]: 100,
+});
 
 /** 真管线的行清单（宿主实时工具表 ⇒ 列表里只有活着的工具）。 */
 function buildLiveRows() {
@@ -663,12 +675,13 @@ function renderPage(rows, selection, statsResult, extra = {}) {
     selection,
     query: '',
     statsResult: statsResult ?? null,
-    snapshotGeneratedAt: SNAPSHOT_AT,
+    // ★ 2026-12-10（t14）：snapshotGeneratedAt 这个槽位已删 —— 口径说明里的时间
+    //   只认 statsResult.generatedAt（采集快照那条数据路径没了）。
     statsDays: STATS_DAYS,
     // ★ 2026-12-08（task-39）：统计页**永远展开** ⇒ 「展开 / 收起」这个状态
     //   （statsExpanded）连同对应动作**整个删了** ⇒ 这里**不许**再传它
     //   （传了也是死参数 ⇒ 留着只会让人以为还有折叠这回事）。
-    // ★ extra = 页面状态里别的槽位（例如 statsDaily / statsAggregate）。
+    // ★ extra = 页面状态里别的槽位（例如 statsDaily；statsAggregate 已删）。
     ...extra,
   });
   return renderToHtml(vm);
@@ -969,10 +982,12 @@ function runAssertions() {
   );
 
   check(
-    '④.6 还没点过统计时，页面必须说清现在显示的是采集快照的账',
-    /还没统计过/.test(htmlNoRunScope) && /采集快照/.test(htmlNoRunScope),
-    '有一句说明「还没统计过……采集快照」',
-    /还没统计过/.test(htmlNoRunScope) && /采集快照/.test(htmlNoRunScope) ? '有' : '没有',
+    '④.6 还没点过统计时，页面必须说清调用数的来源是**按天表**（不是采集快照）',
+    /还没统计过/.test(htmlNoRunScope) && /按天表/.test(htmlNoRunScope)
+      && !/采集快照/.test(htmlNoRunScope),
+    '有一句说明「还没统计过……按天表」，且不再提采集快照',
+    `还没统计过:${/还没统计过/.test(htmlNoRunScope)} / 按天表:${/按天表/.test(htmlNoRunScope)}`
+      + ` / 采集快照:${/采集快照/.test(htmlNoRunScope) ? '还在（不对）' : '不在'}`,
   );
 
   check(
@@ -1020,10 +1035,12 @@ function runAssertions() {
   const noteCountAll = statsNoteCount(htmlAll);
   const noteCountAggregate = statsNoteCount(htmlAggregate);
 
+  // ★★ 2026-12-10（t14）：按天表成了**唯一**数据源 ⇒ 「你选几天就显示几天」这句
+  //   在**任何**页面状态下都成立 ⇒ 那一条备注**永远画**（不再分「有明细 / 汇总模式」）。
   check(
-    '④.9 **没有按天明细时**（汇总模式），统计面板**一条备注都不许有**（那句口径这时不成立）',
-    noteCountAll === 0 && noteCountAggregate === 0,
-    '0 条 .stats-note（普通模式与汇总模式都是 0 条）',
+    '④.9 没有点过统计时，统计面板**照旧**有那一条口径备注（按天表是唯一数据源 ⇒ 这句话永远成立）',
+    noteCountAll === 1 && noteCountAggregate === 1,
+    '1 条 .stats-note（没点过统计 / 传了旧的汇总状态，都是 1 条）',
     `普通模式 ${noteCountAll} 条 / 汇总模式 ${noteCountAggregate} 条`,
   );
 

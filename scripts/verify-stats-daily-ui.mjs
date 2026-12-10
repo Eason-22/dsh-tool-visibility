@@ -56,6 +56,7 @@ import {
   buildViewModel,
   computeDailyStats,
   computeStats,
+  dailyTableCalls,
   dailyWindow,
   fetchLiveStats,
   localTodayKey,
@@ -162,7 +163,7 @@ const VERDICTS = { 'pkg-alpha': 'owner' };
 
 /**
  * 渲染整页（假数据 + 指定的统计面板状态）。
- * @param {object} [state] 页面状态（statsDaily / statsDays / statsAggregate …）
+ * @param {object} [state] 页面状态（statsDaily / statsDays / statsResult …）
  */
 function renderPage(state = {}) {
   const rows = buildRows({ merged: {} }, INVENTORY, { ...VERDICTS });
@@ -222,9 +223,9 @@ function toolsPanelVm(state = {}) {
 const htmlWithDaily = renderPage({
   statsDaily: DAILY10,
   statsDays: 5,
-  statsAggregate: true,          // 磁盘上那份**仍然是**汇总（有 daily 时不该再停用）
-  statsAggregateDays: 7,
-  statsResult: computeStats(null, 5, DAILY10),
+  // ★ 2026-12-10（t14）：statsAggregate / statsAggregateDays 两个槽位**已删** ——
+  //   汇总快照那条数据路径不存在了，带不带它们都该是一模一样的一屏（下面那条断言钉着）。
+  statsResult: computeStats(DAILY10, 5),
 });
 const selectWithDaily = daysSelectTag(htmlWithDaily);
 check(
@@ -252,7 +253,7 @@ check(
 
 // 10 天那份里，最后 3 天是 k=7 / 8 / 9 ⇒ calls = 88 + 99 + 110 = 297
 //   （窗口右端 = **昨天**：k=9 那条就是昨天，**今天根本不在窗口里**）
-const stat3 = computeStats(null, 3, DAILY10);
+const stat3 = computeStats(DAILY10, 3);
 check(
   '②-a 选 3 天时，次调用合计 == 最近 3 天之和（88 + 99 + 110）',
   stat3.calls === 297,
@@ -281,7 +282,7 @@ check(
 /* ───────────────────────── ③ 选 10 天 = 全部 10 天之和 ───────────────────────── */
 
 // 11 * (1 + 2 + … + 10) = 11 * 55 = 605；tool_a = 10 * 55 = 550；tool_b = 55
-const stat10 = computeStats(null, 10, DAILY10);
+const stat10 = computeStats(DAILY10, 10);
 check(
   '③-a 选 10 天时，次调用合计 == 全部 10 天之和（605）',
   stat10.calls === 605,
@@ -308,7 +309,7 @@ check(
 // 正确口径（从昨天往前数 3 天 ⇒ today-3、today-2、today-1）⇒ 22 + 33 + 0 = 55
 // 「拿数据里最新那天（today-2）当窗口右端」⇒ 11 + 22 + 33 = 66 ⇒ 会被这条抓住
 // 「还按老口径从今天往前数」⇒ today-2 + 0 + 0 = 33 ⇒ 也会被抓住
-const statNoToday = computeStats(null, 3, DAILY_NO_TODAY);
+const statNoToday = computeStats(DAILY_NO_TODAY, 3);
 check(
   '④-a 窗口最新那天没数据时，次调用合计 == 从昨天往前 3 天的真实账（22 + 33 + 0 = 55）',
   statNoToday.calls === 55,
@@ -354,7 +355,7 @@ check(
 /* ───────────────────────── ⑤ 选的天数超过已有天数 ───────────────────────── */
 
 // DAILY3 只有 3 天数据（最新那天是昨天）⇒ 选 10 天 ⇒ 窗口里只有 3 天有账
-const statPartial = computeStats(null, 10, DAILY3);
+const statPartial = computeStats(DAILY3, 10);
 check(
   '⑤-a 选 10 天但只有 3 天数据时，结果标了「实际有 3 天的数据」',
   statPartial.dailyAvailableDays === 3 && statPartial.coverageDays === 3,
@@ -374,7 +375,7 @@ const htmlPartial = renderPage({
  *   那等于「断言和实现犯同一个错」⇒ 实现漏替换时断言照样绿（本轮的真 bug）。
  *   ⇒ 期望值写死成**两个占位符都替换后**的完整句子，另外单独钉「页面上没有残留的 {n}」。 */
 const PARTIAL_DAILY = makeDaily(2);            // 只有 2 天有账（最新那天 = 昨天）
-const statPartial2 = computeStats(null, 10, PARTIAL_DAILY);
+const statPartial2 = computeStats(PARTIAL_DAILY, 10);
 const htmlPartial2 = renderPage({
   statsDaily: PARTIAL_DAILY,
   statsDays: 10,
@@ -426,44 +427,100 @@ check(
   countStatsNotes(htmlPartial),
 );
 
-/* ───────────────────────── ⑥ 没有 daily ⇒ 退回旧行为 ───────────────────────── */
+/* ─────────────── ⑥ 按天表是唯一数据源：空表如实说，不退回旧数据 ─────────────── */
+
+// ★★★ 2026-12-10（t14，用户拍板）：以前这里是「没有 daily ⇒ 退回汇总快照那一套」
+//   （下拉框停用 + 「按天筛不了」说明）。**那套已经删掉** —— 汇总快照这条数据路径
+//   不存在了，那些分支走不到。现在测的是新口径：
+//   ① 天数下拉框**永远可用**（只有一条路，没什么可停用的）；
+//   ② 按天表空 ⇒ 页面如实说「还没扫到数据（每天过 0 点自动扫）」，**不显示一排 0**；
+//   ③ 旧模型的词条（汇总 / 采集快照 / 按天筛不了）**一个字都不许再出现**。
+const EMPTY_DAILY = {
+  windowDays: 5,
+  days: Array.from({ length: 5 }, (_, i) => ({
+    date: shiftLocalDateKey(YESTERDAY, -i),
+    calls: 0,
+    sessions: 0,
+    tools: {},
+  })),
+  lastRunAt: '2026-12-08T00:00:00.000Z',
+  updatedAt: '2026-12-08T00:00:00.000Z',
+};
+
+check(
+  '⑥-0 判据是「整张按天表的调用次数 > 0」，不是「days 数组非空」：空表（5 个日期、每天 0 次）⇒ computeStats 返回 null',
+  dailyTableCalls(EMPTY_DAILY) === 0
+    && computeStats(EMPTY_DAILY, 5) === null
+    && EMPTY_DAILY.days.length === 5
+    && computeStats(DAILY10, 5) !== null,
+  '空表 ⇒ null（虽然 days 长度是 5）；有账的表 ⇒ 有结果',
+  `dailyTableCalls=${dailyTableCalls(EMPTY_DAILY)} / computeStats(空表)=${String(computeStats(EMPTY_DAILY, 5))}`,
+);
 
 const htmlNoDaily = renderPage({
+  statsDaily: EMPTY_DAILY,
+  statsDays: 5,
+  statsAttempted: true,
+  // ★ 就算调用方还传着旧槽位，也不许改变这一屏（它们已经没有读者了）。
   statsAggregate: true,
   statsAggregateDays: 7,
 });
 const selectNoDaily = daysSelectTag(htmlNoDaily);
 check(
-  '⑥-a 没有按天明细时，天数下拉框**停用**（带 disabled）',
-  /\bdisabled\b/.test(selectNoDaily),
-  '<select … disabled>',
+  '⑥-a 按天表空时，天数下拉框**仍然可用**（只有一个数据源 ⇒ 没有「按天筛不了」这回事）',
+  selectNoDaily.includes('id="dt-stats-days"') && !/\bdisabled\b/.test(selectNoDaily),
+  '<select id="dt-stats-days" …>（没有 disabled）',
   selectNoDaily || '（没找到那个下拉框）',
 );
 check(
-  '⑥-b 没有按天明细时，原有的说明文字还在（按天筛选对它不生效）',
-  htmlNoDaily.includes(PAGE_COPY.statsAggregateNote.replace('{days}', '7')),
-  PAGE_COPY.statsAggregateNote.replace('{days}', '7'),
-  htmlNoDaily.includes(PAGE_COPY.statsAggregateNote.replace('{days}', '7')) ? '在' : '不在',
+  '⑥-b 按天表空时，页面**如实说「还没扫到数据（每天过 0 点自动扫）」**（给出下一步）',
+  htmlNoDaily.includes(PAGE_COPY.statsNoDailyYet)
+    && PAGE_COPY.statsNoDailyYet.includes('还没扫到数据')
+    && PAGE_COPY.statsNoDailyYet.includes('0 点'),
+  PAGE_COPY.statsNoDailyYet,
+  htmlNoDaily.includes(PAGE_COPY.statsNoDailyYet) ? '在' : '不在',
 );
 check(
-  '⑥-c 没有按天明细时，**不**写那两句已删掉的按天说明（今天没统计 / 实际只有 N 天）',
-  !htmlNoDaily.includes('今天还没有统计结果')
-    && !htmlNoDaily.includes('实际只有'),
-  '一句都不出现',
-  `今天没统计：${htmlNoDaily.includes('今天还没有统计结果') ? '出现了' : '没出现'} / 实际只有：${htmlNoDaily.includes('实际只有') ? '出现了' : '没出现'}`,
+  '⑥-c 按天表空时**绝不显示一排误导性的 0**：指标区（次调用合计 / 工具数）整个不画',
+  !htmlNoDaily.includes('stats-metric-value')
+    && !/class="stats-metric/.test(htmlNoDaily),
+  '没有 .stats-metric（不画 0）',
+  /class="stats-metric/.test(htmlNoDaily) ? '画了（不对）' : '没画',
 );
 check(
-  '⑥-d 没有按天明细（汇总模式）时，那句承诺**整个不画**（.stats-note = 0 条）',
-  countStatsNotes(htmlNoDaily) === 0 && !htmlNoDaily.includes(PAGE_COPY.statsDailyNote),
-  '0 条 + 那句承诺不在',
-  `${countStatsNotes(htmlNoDaily)} 条 + ${htmlNoDaily.includes(PAGE_COPY.statsDailyNote) ? '那句还在（不对）' : '那句不在（对）'}`,
+  '⑥-d 旧模型那套词条**一个字都不许再出现**（采集快照 / 汇总 / 按天筛不了 / 下拉框已停用）',
+  !htmlNoDaily.includes('采集快照')
+    && !htmlNoDaily.includes('汇总')
+    && !htmlNoDaily.includes('按天筛不了')
+    && !htmlNoDaily.includes('下拉框已停用')
+    && !('statsAggregateNote' in PAGE_COPY)
+    && !('statsAggregateDaysLabel' in PAGE_COPY)
+    && !('statsCoverageNote' in PAGE_COPY)
+    && !('statsNoResult' in PAGE_COPY),
+  '四条旧词条都不在页面上、四个键都从词条表里删了',
+  `页面：采集快照=${htmlNoDaily.includes('采集快照')} / 汇总=${htmlNoDaily.includes('汇总')}`
+    + ` / 按天筛不了=${htmlNoDaily.includes('按天筛不了')}`
+    + ` / 词条残留=${['statsAggregateNote', 'statsAggregateDaysLabel', 'statsCoverageNote', 'statsNoResult'].filter((k) => k in PAGE_COPY).join(',') || '无'}`,
 );
 check(
-  '⑥-f 汇总模式下**不**同时出现「下拉框已停用」与「你选几天就显示几天」（两句不许互相矛盾）',
-  !(htmlNoDaily.includes('下拉框已停用') && htmlNoDaily.includes('你选几天')),
-  '两句不同时出现',
-  `下拉框已停用：${htmlNoDaily.includes('下拉框已停用') ? '有' : '无'}｜`
-  + `你选几天：${htmlNoDaily.includes('你选几天') ? '有' : '无'}`,
+  '⑥-h 点过统计但表还空着时，按钮右侧**不许**说「还没统计过」（用户明明点了）',
+  !statsPaneHtml(htmlNoDaily).includes(PAGE_COPY.statsNotRunYet)
+    && statsPaneHtml(htmlNoDaily).includes(PAGE_COPY.statsNoDailyShort),
+  `按钮右侧写「${PAGE_COPY.statsNoDailyShort}」`,
+  statsPaneHtml(htmlNoDaily).includes(PAGE_COPY.statsNoDailyShort) ? '写的是新的那句' : '还是「还没统计过」',
+);
+
+check(
+  '⑥-e 按天表空时，那条口径备注**照旧在**（按天表是唯一数据源 ⇒ 「选几天就显示几天」永远成立）',
+  countStatsNotes(htmlNoDaily) === 1 && htmlNoDaily.includes(PAGE_COPY.statsDailyNote),
+  '1 条 .stats-note + 那句承诺在',
+  `${countStatsNotes(htmlNoDaily)} 条 + ${htmlNoDaily.includes(PAGE_COPY.statsDailyNote) ? '那句在' : '那句不在（不对）'}`,
+);
+check(
+  '⑥-f 按天表空时**不**出现「这个范围内没有记录到调用」（那是「窗口里真是 0 次」，不是「还没扫到」）',
+  !htmlNoDaily.includes(PAGE_COPY.statsNoData),
+  '不出现 statsNoData',
+  htmlNoDaily.includes(PAGE_COPY.statsNoData) ? '出现了（不对）' : '没出现',
 );
 /* ───────────────────────── ⑥-附 面板结构：固定条 + 它下面的两行口径说明 ───────────────────────── */
 
@@ -478,11 +535,14 @@ check(
   '固定条 → summary-note summary-note-live',
   panelChildren.join(' | '),
 );
+// ★ 2026-12-10（t14）：原来这里有一条「没有 daily 时 computeStats 走老路（汇总快照 ⇒
+//   aggregate:true）」。**汇总快照这条数据路径已删** ⇒ 这条断言本身就在钉一个不存在的分支，
+//   删掉它，换成上面 ⑥-0（判据是整张按天表的调用次数 > 0，空表 ⇒ null）。
 check(
-  '⑥-e 没有按天明细时，computeStats 走老路（汇总快照 ⇒ aggregate:true）',
-  computeStats({ aggregate: true, windowDays: 7, merged: { alpha_one: 3 }, generatedAt: 'x' }, 5, null)?.aggregate === true,
-  'aggregate:true',
-  String(computeStats({ aggregate: true, windowDays: 7, merged: { alpha_one: 3 }, generatedAt: 'x' }, 5, null)?.aggregate),
+  '⑥-g 旧的汇总快照形状（aggregate:true + merged）喂进来 ⇒ computeStats **不会**再当数据源（返回 null）',
+  computeStats({ aggregate: true, windowDays: 7, merged: { alpha_one: 3 }, generatedAt: 'x' }, 5) === null,
+  'null（不认采集快照）',
+  String(computeStats({ aggregate: true, windowDays: 7, merged: { alpha_one: 3 }, generatedAt: 'x' }, 5)),
 );
 
 /* ───────────────────────── ⑦ 路由接线：GET 一起返回 daily ───────────────────────── */
@@ -660,10 +720,10 @@ check(
 check(
   '⑨-b 拿回来的 daily 能直接喂给 computeStats（不用再请求）',
   fetched?.daily?.days?.length === 10
-    && computeStats(null, 3, fetched.daily).calls === 297
-    && computeStats(null, 10, fetched.daily).calls === 605,
+    && computeStats(fetched.daily, 3).calls === 297
+    && computeStats(fetched.daily, 10).calls === 605,
   '3 天 = 297 / 10 天 = 605',
-  `${computeStats(null, 3, fetched.daily).calls} / ${computeStats(null, 10, fetched.daily).calls}`,
+  `${computeStats(fetched.daily, 3).calls} / ${computeStats(fetched.daily, 10).calls}`,
 );
 
 /* ───────────────────────── ⑩ 「昨天」按本地日期算，窗口不含当天 ───────────────────────── */
@@ -689,10 +749,10 @@ check(
 );
 check(
   '⑩-d computeDailyStats 与 computeStats 走 daily 时**结果一致**（同一份实现）',
-  computeDailyStats(DAILY10, 3).calls === computeStats(null, 3, DAILY10).calls
-    && computeDailyStats(DAILY10, 3).top[0].name === computeStats(null, 3, DAILY10).top[0].name,
+  computeDailyStats(DAILY10, 3).calls === computeStats(DAILY10, 3).calls
+    && computeDailyStats(DAILY10, 3).top[0].name === computeStats(DAILY10, 3).top[0].name,
   '两处一致',
-  `${computeDailyStats(DAILY10, 3).calls} / ${computeStats(null, 3, DAILY10).calls}`,
+  `${computeDailyStats(DAILY10, 3).calls} / ${computeStats(DAILY10, 3).calls}`,
 );
 check(
   '⑩-e 规整坏数据时**不喂给页面**（没有一天 ⇒ null ⇒ 退回老行为）',
@@ -752,7 +812,7 @@ function renderScanning(scan, now = SCAN_NOW) {
   return renderPage({
     statsDaily: DAILY10,
     statsDays: 5,
-    statsResult: computeStats(null, 5, DAILY10),
+    statsResult: computeStats(DAILY10, 5),
     statsScan: scan,
     statsScanNow: now,
   });
@@ -807,7 +867,7 @@ const paneDone = statsPaneHtml(renderScanning(SCAN_DONE));
 const paneNoScan = statsPaneHtml(renderPage({
   statsDaily: DAILY10,
   statsDays: 5,
-  statsResult: computeStats(null, 5, DAILY10),
+  statsResult: computeStats(DAILY10, 5),
 }));
 check(
   '⑫-g 扫描完成（或压根没有 scan）⇒ 浮窗**自动消失**（页面上不再有那一块）',
@@ -1052,7 +1112,7 @@ const htmlToolsOpen = renderPage({
   summaryScopeOpen: true,
   summaryScopePos: { left: 120, top: 340 },
 });
-const statsResultA = computeStats(null, 5, DAILY10);
+const statsResultA = computeStats(DAILY10, 5);
 const htmlToolsOpenWithStats = renderPage({
   activeTab: 'tools',
   summaryScopeOpen: true,
@@ -1156,6 +1216,78 @@ check(
   '真 button + 没有 tabindex=-1 + Esc 有处理',
   `button:${/<button[^>]*summary-scope-info/.test(htmlToolsClosed) ? '是' : '否'}`
   + ` / tabindex:-1:${/summary-scope-info[^>]*tabindex="-1"/.test(htmlToolsClosed) ? '有（不该）' : '没有'}`,
+);
+
+/* ────────── ⑯ 统计只有一个数据源 = 按天表（2026-12-10 t14，源码级钉死） ────────── */
+
+// ★★★ 这一段的判据全是**源码里搜不搜得到**，不是「看起来对不对」：
+//   用户拍板的是一句硬话：**统计只有一个数据源**，另外两条（采集快照 / 构建期烘进产物）
+//   必须整条路都搜不到，否则下一个人会照着残渣把旧路径接回来。
+const clientSource = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
+const buildSource = fs.readFileSync(new URL('../scripts/build-settings-client.mjs', import.meta.url), 'utf8');
+
+check(
+  '⑯-a computeStats 的签名只有一个数据源（按天表）：export function computeStats(daily, days, options = {})',
+  pageSource.includes('export function computeStats(daily, days, options = {})')
+    && !pageSource.includes('export function computeStats(snapshot, days, daily)'),
+  'export function computeStats(daily, days, options = {})',
+  (pageSource.match(/export function computeStats\([^)]*\)/) || ['（没找到）'])[0],
+);
+check(
+  '⑯-b 源码里**没有**采集快照那条路的定义（snapshotHasDailyDistribution / snapshotCoverageDays / normalizeLiveSnapshot）',
+  !pageSource.includes('export function snapshotHasDailyDistribution')
+    && !pageSource.includes('export function snapshotCoverageDays')
+    && !pageSource.includes('export function normalizeLiveSnapshot'),
+  '三个函数都搜不到',
+  ['snapshotHasDailyDistribution', 'snapshotCoverageDays', 'normalizeLiveSnapshot']
+    .filter((name) => pageSource.includes(`export function ${name}`)).join(',') || '都搜不到',
+);
+check(
+  '⑯-c 源码里没有 aggregate 兜底分支（不再返回 aggregate:true 那种「这是汇总」的结果）',
+  !pageSource.includes('aggregate: true')
+    && !pageSource.includes('if (snapshot && typeof snapshot === \'object\' && snapshot.aggregate === true)'),
+  '搜不到 aggregate: true / 那条 if',
+  pageSource.includes('aggregate: true') ? '还搜得到 aggregate: true' : '搜不到',
+);
+check(
+  '⑯-d 页面侧 fetchLiveStats **不再**读路由的 snapshot 键（body.snapshot 搜不到）',
+  !pageSource.includes('normalizeLiveSnapshot(body.snapshot)')
+    && !pageSource.includes('snapshot: normalizeLiveSnapshot('),
+  '搜不到 body.snapshot',
+  pageSource.includes('body.snapshot') ? '还搜得到 body.snapshot' : '搜不到',
+);
+check(
+  '⑯-e 构建期不再把 usage-raw.json 烘成 __DT_SNAPSHOT__（构建脚本与产物里都没有那个常量定义）',
+  !buildSource.includes('const __DT_SNAPSHOT__')
+    && !clientSource.includes('const __DT_SNAPSHOT__')
+    && !buildSource.includes('createClientModule({ snapshot: __DT_SNAPSHOT__'),
+  '构建脚本与 lib/client.js 都没有 const __DT_SNAPSHOT__',
+  `build:${buildSource.includes('const __DT_SNAPSHOT__')} / client:${clientSource.includes('const __DT_SNAPSHOT__')}`,
+);
+check(
+  '⑯-f 产物里装载设置页只传判定表（没有 snapshot 这个数据源）',
+  buildSource.includes('createClientModule({ verdicts: __DT_VERDICTS__ })')
+    && clientSource.includes('createClientModule({ verdicts: __DT_VERDICTS__ })')
+    && !clientSource.includes('createClientModule({ snapshot:'),
+  'createClientModule({ verdicts: __DT_VERDICTS__ })',
+  (clientSource.match(/createClientModule\(\{[^}]*\}\)/) || ['（没找到）'])[0],
+);
+check(
+  '⑯-g 工具列表的调用次数也来自按天表（页面里喂给 buildRows 的是 mergedFromDaily）',
+  pageSource.includes('mergedFromDaily(liveDaily)')
+    && pageSource.includes('export function mergedFromDaily(daily)'),
+  'mergedFromDaily(liveDaily) 在挂载那一段里',
+  pageSource.includes('mergedFromDaily(liveDaily)') ? '在' : '不在',
+);
+const statsRunSnippet = sourceSlice(pageSource, "'stats-run': () => {", "'stats-scan-dismiss':");
+check(
+  '⑯-h 点「统计」**只读按天表算数、不触发扫描**（handler 里没有扫描路由 / 没有 POST）',
+  statsRunSnippet.includes('computeStats(daily, statsDays)')
+    && !statsRunSnippet.includes('method: \'POST\'')
+    && !/['"`][^'"`]*\/scan/.test(pageSource),
+  'computeStats(daily, statsDays) + 没有 POST + 全页没有 /scan 路由',
+  `computeStats:${statsRunSnippet.includes('computeStats(daily, statsDays)')}`
+    + ` / POST:${statsRunSnippet.includes("method: 'POST'")} / scan 路由:${/['"`][^'"`]*\/scan/.test(pageSource)}`,
 );
 
 /* ───────────────── ⑬ 变异自测：把实现改坏，N1 / N2 / N3 必须变红 ───────────────── */

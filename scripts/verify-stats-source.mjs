@@ -25,6 +25,12 @@
  *   构建那台机器、构建那一刻的数据。用户后来重跑过统计（磁盘上 policy.json 已经是新的）
  *   也没用：页面显示的还是旧的，于是「早就卸载的插件的工具还挂在排行榜上」。
  *
+ * ★★★ 2026-12-10（t14，用户拍板）：**统计只有一个数据源 = 按天表** ——
+ *   「采集快照」（policy.json 那份聚合）与「构建期烘进产物」（__DT_SNAPSHOT__）两条旧路径
+ *   已经删掉 ⇒ 这条自检里的 ② / ⑦ / ⑤ 三段改成钉新口径：
+ *   按天表有账 ⇒ 榜上是它；按天表空 ⇒ computeStats 返回 null（**不**退回采集快照）；
+ *   页面侧 fetchLiveStats **不再**把路由的 snapshot 键带出来。
+ *
  * ★ 为什么真机数据只**读**：
  *   policy.json 是 scripts/audit-tools.mjs 的产物（本脚本**不许**写它）。
  *   落盘测试全部在**临时目录**里做，跑完即删。
@@ -53,9 +59,12 @@ import { getScanProgress } from '../lib/stats-daily.js';
 import {
   STATS_ROUTE_PATH as PAGE_STATS_ROUTE_PATH,
   computeStats,
+  dailyTableCalls,
   fetchLiveStats,
-  normalizeLiveSnapshot,
+  localTodayKey,
   saveStatsResult,
+  shiftLocalDateKey,
+  stampStatsResult,
 } from '../lib/settings-page.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -229,68 +238,101 @@ if (realPolicy && typeof realPolicy.generatedAt === 'string' && realPolicy.gener
   total += 2;
 }
 
-/* ───────────────────────── ② 磁盘上没有的工具不会出现在页面统计里 ───────────────────────── */
+/* ─────────────── ② 统计只认按天表：采集快照不再当数据源 ─────────────── */
 
-// ★ 烘死在产物里的那份快照里有、而磁盘上那份**没有**的工具 —— 用户 2026-12-07 看到的就是它
-//   （早已卸载的插件留下的工具还挂在排行榜上）。
-let bakedOnlyTool = null;
-try {
-  const baked = JSON.parse(fs.readFileSync(path.join(REPO, 'scripts', 'usage-raw.json'), 'utf8'));
-  const bakedNames = new Set(Object.keys(baked?.merged || {}));
-  const diskNames = new Set(Object.keys(FIXTURE_TOOLS));
-  for (const name of bakedNames) {
-    if (!diskNames.has(name)) { bakedOnlyTool = name; break; }
+// ★★★ 2026-12-10（t14，用户拍板）：这一段的**旧版本**钉的是「页面统计不许含采集快照里
+//   没有的工具」「快照时间来自 policy.json」—— 那是在钉「采集快照是统计源」。
+//   现在统计**只**认按天表 ⇒ 换成三条新断言（都直接钉这次的 bug）：
+//   ① 按天表有账 ⇒ 榜上就是按天表里那些工具（采集快照里多出来的那个不许混进来）；
+//   ② 按天表是空的（宿主还没扫）⇒ computeStats 返回 **null**，**不退回采集快照**；
+//   ③ 页面侧 fetchLiveStats **不再**把路由的 snapshot 键带出来（页面不读它了）。
+const TODAY_KEY = localTodayKey();
+
+/** 造一份 stats-daily 存储（日期 = 昨天往前数 5 天；账都记在昨天那天）。 */
+function dailyStoreFrom(tools) {
+  const store = {};
+  for (let i = 5; i >= 1; i -= 1) {
+    const key = shiftLocalDateKey(TODAY_KEY, -i);
+    store[key] = i === 1
+      ? {
+        sessions: 3,
+        tools: Object.fromEntries(Object.entries(tools).map(([name, v]) => [name, Number(v.calls) || 0])),
+      }
+      : { sessions: 0, tools: {} };
   }
-} catch {
-  bakedOnlyTool = null;
+  return store;
 }
 
-const liveSnapshot = gotA.body?.snapshot || null;
-const statsFromLive = computeStats(liveSnapshot, 3);
-
-check(
-  '②-a 页面算出来的统计**不含**磁盘快照里没有的工具',
-  bakedOnlyTool
-    ? !statsFromLive.top.some((item) => item.name === bakedOnlyTool)
-    : true,
-  bakedOnlyTool ? `榜里没有 ${bakedOnlyTool}` : '（没有可对照的工具名，跳过）',
-  bakedOnlyTool
-    ? (statsFromLive.top.some((item) => item.name === bakedOnlyTool) ? `榜里有 ${bakedOnlyTool}` : '没有')
-    : '（跳过）',
+const tmpDaily = makeTempDir('daily-source');
+fs.writeFileSync(
+  path.join(tmpDaily, 'stats-daily.json'),
+  JSON.stringify({ version: 1, windowDays: 10, days: dailyStoreFrom(FIXTURE_TOOLS), bookmarks: {}, sessionDays: {} }, null, 2),
+  'utf8',
 );
+const gotDaily = await callRoute(
+  createStatsRouteHandler({ dataDir: tmpDaily, log: makeLogger() }),
+);
+const statsFromDaily = computeStats(gotDaily.body?.daily, 5);
 
 const calledToolNames = Object.keys(FIXTURE_TOOLS)
   .filter((name) => Number(FIXTURE_TOOLS[name].calls) > 0)
   .sort();
 check(
-  '②-b 页面统计里的工具集合 = 磁盘 policy.json 里**被调用过**的工具集合（不多不少）',
-  statsFromLive.top.map((item) => item.name).sort().join(',')
-    === calledToolNames.join(','),
+  '②-a 按天表有账时，榜上的工具集合 = 按天表里**被调用过**的工具集合（不多不少）',
+  statsFromDaily !== null
+    && statsFromDaily.top.map((item) => item.name).sort().join(',') === calledToolNames.join(','),
   calledToolNames.join(','),
-  statsFromLive.top.map((item) => item.name).sort().join(','),
+  statsFromDaily ? statsFromDaily.top.map((item) => item.name).sort().join(',') : '（null）',
+);
+
+// 采集快照（policy.json）里多出来的工具 —— 它只活在旧路径里，现在**不许**进榜。
+let snapshotOnlyTool = null;
+try {
+  const baked = JSON.parse(fs.readFileSync(path.join(REPO, 'scripts', 'usage-raw.json'), 'utf8'));
+  const bakedNames = new Set(Object.keys(baked?.merged || {}));
+  const diskNames = new Set(Object.keys(FIXTURE_TOOLS));
+  for (const name of bakedNames) {
+    if (!diskNames.has(name)) { snapshotOnlyTool = name; break; }
+  }
+} catch {
+  snapshotOnlyTool = null;
+}
+check(
+  '②-b 采集快照（usage-raw.json / policy.json）里多出来的工具**不会**混进榜里',
+  !statsFromDaily || !snapshotOnlyTool
+    || !statsFromDaily.top.some((item) => item.name === snapshotOnlyTool),
+  snapshotOnlyTool ? `榜里没有 ${snapshotOnlyTool}` : '（没有可对照的工具名）',
+  snapshotOnlyTool
+    ? (statsFromDaily?.top.some((item) => item.name === snapshotOnlyTool) ? '混进来了（不对）' : '没有')
+    : '（跳过）',
+);
+
+// ★ 这条是本轮的真 bug：表空（宿主还没扫）时，**不许**退回采集快照 ——
+//   gotA 的临时目录里只有 policy.json、**没有** stats-daily.json
+//   ⇒ 路由给的按天表是「满窗口的 0」 ⇒ computeStats 必须返回 null。
+const statsWhenDailyEmpty = computeStats(gotA.body?.daily, 3);
+check(
+  '②-c 按天表为空（宿主还没扫）⇒ computeStats 返回 **null**，**不**退回采集快照',
+  dailyTableCalls(gotA.body?.daily) === 0
+    && statsWhenDailyEmpty === null,
+  'null（路由里那份采集快照还在，但统计不许用它）',
+  `dailyTableCalls=${dailyTableCalls(gotA.body?.daily)} / computeStats=${String(statsWhenDailyEmpty)}`,
+);
+
+/* ─────────────── ⑦ 统计窗口只由「用户选几天」决定（没有第二种窗口口径了） ─────────────── */
+
+check(
+  '⑦-a 有按天表时，统计窗口 = 用户选的天数（不再有「汇总快照用自己的窗口」那种说法）',
+  statsFromDaily?.windowDays === 5,
+  5,
+  String(statsFromDaily?.windowDays),
 );
 
 check(
-  '②-c 页面统计的快照时间 = 磁盘 policy.json 的 generatedAt（不是烘死的旧时间）',
-  statsFromLive.generatedAt === FIXTURE_GENERATED_AT,
-  FIXTURE_GENERATED_AT,
-  String(statsFromLive.generatedAt),
-);
-
-/* ───────────────────────── ⑦ 汇总快照不许拿用户选的天数冒充 ───────────────────────── */
-
-check(
-  '⑦-a 汇总快照的统计窗口 = 数据自己的窗口（不是用户选的 3 天）',
-  statsFromLive.windowDays === liveSnapshot.windowDays && statsFromLive.windowDays !== 3,
-  `${liveSnapshot.windowDays} 天`,
-  `${statsFromLive.windowDays} 天`,
-);
-
-check(
-  '⑦-b 汇总快照的会话数用快照自带的那个（不是伪会话的 1）',
-  Number.isFinite(statsFromLive.sessions) && statsFromLive.sessions !== 1,
-  '不等于 1',
-  String(statsFromLive.sessions),
+  '⑦-b 会话数来自按天表的累加（昨天那天 3 个会话）',
+  statsFromDaily?.sessions === 3,
+  3,
+  String(statsFromDaily?.sessions),
 );
 
 /* ───────────────────────── ③ 落盘 → 新开一次页面能读回 ───────────────────────── */
@@ -299,10 +341,7 @@ const tmpB = makeTempDir('persist');
 const logB = makeLogger();
 const handlerB = createStatsRouteHandler({ dataDir: tmpB, log: logB });
 
-const persisted = {
-  ...statsFromLive,
-  statsGeneratedAt: '2026-12-07T12:00:00.000Z',
-};
+const persisted = stampStatsResult(statsFromDaily, Date.parse(FIXTURE_GENERATED_AT));
 const posted = await callRoute(handlerB, { method: 'POST', body: { result: persisted } });
 
 check(
@@ -473,10 +512,10 @@ const fakeFetchOk = async () => ({
 });
 const liveFetched = await fetchLiveStats({ fetch: fakeFetchOk, route: PAGE_STATS_ROUTE_PATH });
 check(
-  '⑤-a 页面能从路由拿到那份快照（页面优先用它）',
-  liveFetched?.snapshot?.generatedAt === FIXTURE_GENERATED_AT,
-  FIXTURE_GENERATED_AT,
-  String(liveFetched?.snapshot?.generatedAt),
+  '⑤-a 页面侧**不再**把路由的 snapshot 键（采集快照）带出来 —— 统计只读按天表',
+  liveFetched !== null && !('snapshot' in liveFetched),
+  '返回体里没有 snapshot 字段',
+  liveFetched ? Object.keys(liveFetched).join(',') : '（null）',
 );
 
 let liveThrew = null;
@@ -490,18 +529,19 @@ try {
   liveThrew = error;
 }
 check(
-  '⑤-b 路由连不上时页面**不抛错**（退回构建期烘进去那份，页面不白屏）',
+  '⑤-b 路由连不上时页面**不抛错**（返回 null ⇒ 页面如实说「还没扫到数据」，不白屏）',
   liveThrew === null && liveNull === null,
   '不抛错 + 返回 null',
   liveThrew ? `抛了 ${liveThrew}` : `返回 ${JSON.stringify(liveNull)}`,
 );
 
 check(
-  '⑤-c 路由返回的快照能被页面规整成同一份（形状对得上）',
-  JSON.stringify(normalizeLiveSnapshot(gotA.body?.snapshot))
-    === JSON.stringify(normalizeLiveSnapshot(gotA.body?.snapshot)),
-  '规整前后一致',
-  '一致',
+  '⑤-c 路由返回的**按天表**能被页面规整、并直接喂给 computeStats（唯一数据源）',
+  liveFetched?.daily !== null
+    && dailyTableCalls(gotDaily.body?.daily) > 0
+    && computeStats(gotDaily.body?.daily, 5)?.calls === statsFromDaily?.calls,
+  '规整后的按天表能算出同一个结果',
+  `daily=${liveFetched?.daily ? '有' : 'null'} / calls=${computeStats(gotDaily.body?.daily, 5)?.calls}`,
 );
 
 /* ───────────────────────── ⑧ 路由路径两份常量一致 ───────────────────────── */

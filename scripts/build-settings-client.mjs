@@ -192,16 +192,24 @@ async function main() {
   //   （ESM 按解析后的文件 URL 缓存）⇒ 槽位是共享的。
   const { setRuntimeOwnership } = await import(pathToFileURL(path.join(LIB, 'packages.js')).href);
 
-  let snapshot = null;
+  // ★★ 2026-12-10（t14，用户拍板）：**统计只有一个数据源 = 按天表**（宿主每天过 0 点扫出来的
+  //   stats-daily 表，运行期由页面现问宿主）。
+  //   ⇒ 构建期**不再把 usage-raw.json 烘进浏览器产物**（__DT_SNAPSHOT__ 整个删掉）：
+  //     统计与工具列表的调用次数都从按天表来；烘一份「构建那台机器、构建那一刻」的旧数据进产物，
+  //     就是把数据路径留成两条（用户原话：残留永远清不干净）。
+  //   ★ 它还剩**唯一一个用途**：docs/settings-preview.html 的**示例数据** ——
+  //     预览页是一份静态演示（不是运行时页面），不给数据就是一张空表，看不出排版。
+  //     所以这里只给预览用（demoUsage），**不**再进 lib/client.js。
+  let demoUsage = null;
   if (fs.existsSync(usagePath)) {
     try {
-      snapshot = JSON.parse(readText(usagePath));
+      demoUsage = JSON.parse(readText(usagePath));
     } catch (error) {
-      console.warn(`[build-settings-client] usage-raw.json 读不了，按「没有统计数据」处理：${error.message}`);
-      snapshot = null;
+      console.warn(`[build-settings-client] usage-raw.json 读不了，预览页按「没有示例数据」处理：${error.message}`);
+      demoUsage = null;
     }
   } else {
-    console.warn('[build-settings-client] 找不到 scripts/usage-raw.json，按「没有统计数据」处理');
+    console.warn('[build-settings-client] 找不到 scripts/usage-raw.json，预览页按「没有示例数据」处理');
   }
 
   // ★ 包判定表（verdicts）：包名 → owner / absent / unknown。
@@ -302,7 +310,7 @@ async function main() {
     '/* eslint-disable */',
     '/*',
     ' * 自动生成，**不要手改**。',
-    ' * 源：lib/packages.js + lib/settings-page.js（数据：scripts/usage-raw.json）',
+    ' * 源：lib/packages.js + lib/settings-page.js（预览页示例数据：scripts/usage-raw.json）',
     ' * 重新生成：node scripts/build-settings-client.mjs',
     ' */',
   ].join('\n');
@@ -313,7 +321,6 @@ async function main() {
     '(function () {',
     "'use strict';",
     `const __DT_DEFAULTS__ = ${jsonLiteral(DEFAULTS)};`,
-    `const __DT_SNAPSHOT__ = ${jsonLiteral(snapshot)};`,
     `const __DT_VERDICTS__ = ${jsonLiteral(verdicts)};`,
     `const __DT_VERDICTS_META__ = ${jsonLiteral(verdictsMeta)};`,
     `const __DT_OWNERSHIP__ = ${jsonLiteral(ownershipPayload)};`,
@@ -334,13 +341,14 @@ async function main() {
     pageSrc,
     '',
     '/* ---- 宿主装载：window.__ModuleLoader__.load({ id, factory }) ---- */',
-    'window.__ModuleLoader__.load(createClientModule({ snapshot: __DT_SNAPSHOT__, verdicts: __DT_VERDICTS__ }));',
+    'window.__ModuleLoader__.load(createClientModule({ verdicts: __DT_VERDICTS__ }));',
     '})();',
     '',
   ].join('\n');
 
   /* ── HTML 预览 ────────────────────────────────────────────── */
-  const rows = buildRows(snapshot, undefined, verdicts);
+  // ★ 预览页的**示例数据**（只影响 docs/settings-preview.html 这份静态演示，不进浏览器产物）。
+  const rows = buildRows(demoUsage, undefined, verdicts);
   const selection = selectionFromConfig({});
   const initialHtml = renderToHtml(buildViewModel({
     rows,
@@ -353,7 +361,6 @@ async function main() {
     statsResult: null,
     statsAttempted: false,
     activeTab: 'tools',
-    snapshotGeneratedAt: snapshot?.generatedAt || '',
   }));
 
   const previewScript = [
@@ -366,7 +373,8 @@ async function main() {
     //   ReferenceError ⇒ **整个预览页的交互全死**（搜索、统计、勾选框，一个都不动）。
     //   症状看着像「勾选框点不动」，真因是脚本压根没跑起来。
     `const __DT_DEFAULTS__ = ${jsonLiteral(DEFAULTS)};`,
-    `const __DT_SNAPSHOT__ = ${jsonLiteral(snapshot)};`,
+    // ★ 2026-12-10（t14）：预览页的**示例数据**（只是演示排版；真实页面从按天表取数）。
+    `const __DT_DEMO_USAGE__ = ${jsonLiteral(demoUsage)};`,
     `const __DT_VERDICTS__ = ${jsonLiteral(verdicts)};`,
     `const __DT_VERDICTS_META__ = ${jsonLiteral(verdictsMeta)};`,
     `const __DT_OWNERSHIP__ = ${jsonLiteral(ownershipPayload)};`,
@@ -384,7 +392,7 @@ async function main() {
     pageSrc,
     '',
     '/* ---- 预览交互：与 React 版共用同一套视图模型 ---- */',
-    'const __rows = buildRows(__DT_SNAPSHOT__, undefined, __DT_VERDICTS__);',
+    'const __rows = buildRows(__DT_DEMO_USAGE__, undefined, __DT_VERDICTS__);',
     'let __selection = selectionFromConfig({});',
     'let __query = \'\';',
     'let __status = \'\';',
@@ -438,7 +446,6 @@ async function main() {
     '    expandedGroupIds: __expandedGroupIds, statsAllOpen: __statsAllOpen,',
     // ★ t41：口径说明弹层的状态（开没开 + fixed 坐标）—— 与真实设置页**同一份视图模型**。
     '    summaryScopeOpen: __summaryScopeOpen, summaryScopePos: __summaryScopePos,',
-    "    snapshotGeneratedAt: __DT_SNAPSHOT__ ? __DT_SNAPSHOT__.generatedAt : '',",
     '  });',
     '  const active = document.activeElement;',
     "  const keepSearch = !!active && active.id === 'dt-resident-search';",
@@ -553,7 +560,9 @@ async function main() {
     '    return;',
     '  }',
     "  if (action === 'stats-run') {",
-    '    __statsResult = computeStats(__DT_SNAPSHOT__, __statsDays);',
+    // ★ 2026-12-10（t14）：统计只认**按天表**；预览页没有宿主的按天表 ⇒ 老实地算不出结果
+    //   （走「还没扫到数据」那条如实说明），不再拿示例快照顶上去冒充统计。
+    '    __statsResult = computeStats(null, __statsDays);',
     '    __statsAttempted = true;',
     '    __render();',
     '    return;',
