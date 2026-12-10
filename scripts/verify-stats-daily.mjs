@@ -4,11 +4,10 @@
  *
  * 这条验证证明什么（任务单逐条列的，一条不少）：
  *   ① 首次扫描产出**按天结构**，`days` 里每条的 `tools` 合计等于该条 `calls`；
- *   ② **只保留 10 天**：塞 11 天后第 11 天被裁掉；
- *   ③ **书签生效**：同一个会话连扫两次，第二次的新增计数为 0（不重复计数）；
- *   ④ **增量正确**：会话追加新事件后，只增记增量部分
- *      （「昨天 100 次 + 更晚的 50 次」⇒ 昨天 150；**今天**的事件不记、也不推进书签，
- *        第二天补记得回来）；
+ *   ② **只保留 10 天**：塞 11 天后第 11 天被裁掉（窗口外的会话活动日也一起裁）；
+ *   ③ **每次扫描都是全量**：同一个会话连扫两次，第二次**仍读全部文件**、且不翻倍；
+ *   ④ **追加事件后重扫**：数字跟着变（昨天 100 + 更晚的 50 ⇒ 150；**今天**的不记，
+ *      第二天补记得回来）；
  *   ⑤ **按本地时区分桶**：构造跨 0 点的两个事件，落在两个不同日期；
  *   ⑥ `getRecentDays(5)` 只返回**最近 5 天**且合计正确；
  *   ⑦ 坏 JSON / 文件不存在 ⇒ **从空开始**，不抛错；
@@ -17,9 +16,27 @@
  * 外加五条守底线的：
  *   ⑨ 分桶用**本地日期**不是 UTC（跨日界那一小时差一天）；
  *   ⑩ 坏帧（解压成功但某一行不是合法 JSON）跳过，不影响其它事件；
- *   ⑪ 定时器：过 0 点 **+60 秒**跑一次；启动补跑 **60 秒**（当天刷过就不排）；
+ *   ⑪ 定时器：过 0 点 **+10 秒**跑一次；启动补扫 **10 秒**（当天刷过**且上次健康**才不排）；
+ *      两个延迟都是 10 秒（2026-12-10 用户拍板「保持一致」）；
  *   ⑫ 会话存档**全程只读**（扫描前后文件的大小 / mtime 一模一样）；
- *   ⑬ 书签体积可报（条数 + 字节数），且窗口外的会话书签会被裁掉。
+ *   ⑬ 统计文件体积可报，库里**只有结果数据**（没有增量残留字段），窗口外的天会被裁。
+ *
+ * ★ 后来加的（t13：扫完必须留一条日志，否则查不出「为什么是 0」）：
+ *   ⑱ 每次扫描收尾**都**写一条结构化日志（filesTotal / filesScanned / filesSkipped /
+ *      readErrors / callsCounted / fullRecompute / daysWithData / windowDays）；
+ *      空窗口那次**一眼看出是 0**（不经只有「完成」两个字），正常窗口那次带**非零调用数**；
+ *      日志走宿主 logger（info 优先、没有 info 就 warn），**不自己写文件、不加依赖**。
+ *
+ * ★ 再后来加的（t16：扫出空表要能自愈，不能一整天用空表）：
+ *   ⑲ 上次扫描的读数（filesScanned / callsCounted / readErrors / daysWithData / at）落进存储；
+ *      启动补扫判据 = 「今天跑过 **且** 上次扫得健康」，不健康（扫了文件却一条没记 / 有读错误 /
+ *      压根没记过读数）⇒ 启动后 10 秒**重试一次**（重试就是再全量扫一遍）；同一天最多一次
+ *      （lastRetryDay）；首次安装（存储不存在）仍立刻补扫。
+ *
+ * ★ 最后加的（t17：清掉「按天增量扫描」残留，全量扫描成为唯一路径）：
+ *   ⑭ 旧格式存储（带增量书签 / 全局水位线 / 未知字段）**读得进来、不抛错**，写回去是新形状；
+ *   ⑮ 全量是唯一路径：库里那笔错的数字被冲掉、窗口内文件**全读**、同一天连扫不翻倍、
+ *      删会话数字回落、删除再以新 id 恢复只算一次、扫描中途抛错不落盘。
  *
  * ★ 所有落盘测试都在**临时目录**里做，跑完即删；
  *   ★ 性能实测（`--perf`）**只读**真机会话目录：它用**硬链接**在临时目录里造一份
@@ -28,8 +45,8 @@
  *
  * ── 按天窗口的口径 ──────────────────────────────────────────────────────
  *   ★ **不含当天**：今天还没过完，这一天的数据永远是不完整的 ⇒ 窗口 = 「从昨天往前数 N 天」，
- *     最后一天永远是**昨天**。所以夹具里落在**今天**的事件一律**不该**被记进 `days`，
- *     也**不该**推进书签（不然第二天就补记不回来了）。
+ *     最后一天永远是**昨天**。所以夹具里落在**今天**的事件一律**不该**被记进 `days`；
+ *     第二天（它变成「昨天」）由下一次**全量扫描**补记进来。
  *
  * 用法：
  *   node scripts/verify-stats-daily.mjs            # 只跑断言
@@ -49,21 +66,25 @@ import {
   DEFAULT_WINDOW_DAYS,
   MAX_WINDOW_DAYS,
   STATS_DAILY_FILE,
+  STORE_VERSION,
   clampWindow,
   createStatsDailyScheduler,
   defaultDshHome,
   getRecentDays,
   getScanProgress,
+  isLastScanHealthy,
   listSessionFiles,
   loadStore,
   localDateKey,
   localDayStartMs,
   msUntilNextLocalMidnight,
+  normalizeStore,
+  planStartupCatchup,
   pruneStore,
+  ranRetryToday,
   recentDateKeys,
   scanDailyStats,
   shiftDateKey,
-  shouldScan,
   summarizeStore,
 } from '../lib/stats-daily.js';
 
@@ -106,11 +127,24 @@ function makeTempDir(tag) {
 
 function makeLogger() {
   const warnings = [];
+  const infos = [];
+  return {
+    warnings,
+    infos,
+    warn: (message) => { warnings.push(String(message)); },
+    info: (message) => { infos.push(String(message)); },
+    debug: () => {},
+  };
+}
+
+/**
+ * 只给 warn、**没有 info** 的 logger（验证「info 优先、没有 info 就用 warn」）。
+ */
+function makeWarnOnlyLogger() {
+  const warnings = [];
   return {
     warnings,
     warn: (message) => { warnings.push(String(message)); },
-    info: () => {},
-    debug: () => {},
   };
 }
 
@@ -232,12 +266,16 @@ console.log('\n① 首次扫描产出按天结构');
     `昨天 ${store.days[YESTERDAY]?.sessions} / 前天 ${store.days[DAY2]?.sessions}`,
   );
   check(
-    '①-f 书签写进去了（会话键 → 上次读到的事件时间；**今天**的事件不推进书签）',
-    Object.keys(store.bookmarks).length === 1
-      && typeof store.bookmarks['proj/sess-a'] === 'number'
-      && store.bookmarks['proj/sess-a'] === YESTERDAY_BASE + 9 * 1000,
-    'proj/sess-a → 昨天最后一次调用的时间',
-    JSON.stringify(store.bookmarks),
+    '①-f 会话活动日写进去了（sessionDays：每个会话在窗口内有活动的日子；不含今天）',
+    JSON.stringify(store.sessionDays['proj/sess-a']) === JSON.stringify([DAY2, YESTERDAY]),
+    `proj/sess-a → ["${DAY2}","${YESTERDAY}"]`,
+    JSON.stringify(store.sessionDays),
+  );
+  check(
+    '①-f2 库里**没有增量残留字段**（书签 / 水位线都不该再出现）',
+    !('bookmarks' in store) && !('lastScanStartedAt' in store),
+    '没有 bookmarks / lastScanStartedAt',
+    Object.keys(store).join(','),
   );
   check(
     '①-g 统计文件落在 <dataDir>/stats-daily.json',
@@ -260,12 +298,10 @@ console.log('\n② 只保留 10 天');
     const date = shiftDateKey(TODAY, -(i + 1));
     store.days[date] = { calls: i + 1, sessions: 1, tools: { ops_bash: i + 1 } };
     store.sessionDays[`proj/sess-${i}`] = [date];
-    store.bookmarks[`proj/sess-${i}`] = localDayStartMs(NOW, i + 1) + 1000;
   }
   // 再塞一个**今天**（窗口不含当天 ⇒ 应当被裁掉）。
   store.days[TODAY] = { calls: 99, sessions: 1, tools: { ops_bash: 99 } };
   store.sessionDays['proj/sess-today'] = [TODAY];
-  store.bookmarks['proj/sess-today'] = localDayStartMs(NOW, 0) + 1000;
   pruneStore(store, { windowDays: MAX_WINDOW_DAYS, nowMs: NOW });
   const dates = Object.keys(store.days).sort();
   check(
@@ -287,21 +323,22 @@ console.log('\n② 只保留 10 天');
     `今天还在？${!!store.days[TODAY]}`,
   );
   check(
-    '②-c 窗口外的会话书签也一起裁掉（否则无限增长）',
-    store.bookmarks['proj/sess-10'] === undefined && store.bookmarks['proj/sess-9'] !== undefined
-      && store.bookmarks['proj/sess-today'] === undefined,
-    'sess-10（最老）与 sess-today（今天）的书签没了、sess-9 的还在',
-    `sess-10=${store.bookmarks['proj/sess-10']} sess-9=${store.bookmarks['proj/sess-9']} sess-today=${store.bookmarks['proj/sess-today']}`,
+    '②-c 窗口外的会话活动日也一起裁掉（sessionDays 不留窗口外的天，否则无限增长）',
+    !('proj/sess-10' in store.sessionDays)
+      && JSON.stringify(store.sessionDays['proj/sess-9']) === JSON.stringify([shiftDateKey(TODAY, -10)])
+      && !('proj/sess-today' in store.sessionDays),
+    'sess-10（最老）与 sess-today（今天）整条没了、sess-9 的还在',
+    `keys=${Object.keys(store.sessionDays).join(',')}`,
   );
   fs.rmSync(pruneDir, { recursive: true, force: true });
 }
 
-/* ───────────────── ③ 书签生效：不重复计数 ───────────────── */
+/* ───────────────── ③ 全量扫描：连扫两次仍读全部文件、不翻倍 ───────────────── */
 
-console.log('\n③ 书签生效（同一个会话扫两次不重复计数）');
+console.log('\n③ 全量扫描：同一个会话连扫两次，第二次**仍读全部文件**且不翻倍');
 {
-  const home = makeTempDir('bookmark');
-  const dataDir = makeTempDir('bookmark-data');
+  const home = makeTempDir('rescan');
+  const dataDir = makeTempDir('rescan-data');
   const log = makeLogger();
   const lines = [];
   for (let i = 0; i < 5; i += 1) lines.push(toolCall(YESTERDAY_BASE + i * 1000, 'ops_bash'));
@@ -310,8 +347,8 @@ console.log('\n③ 书签生效（同一个会话扫两次不重复计数）');
   const first = await scanDailyStats({ dataDir, dshHome: home, log });
   const afterFirst = loadStore(dataDir, log);
 
-  // ★ 关键：让文件「变新」——追加一条**不是**工具调用的事件（真实世界里的常见情形：
-  //   宿主继续写这个会话，但没有新的工具调用）。
+  // ★ 让文件「变新」——追加一条**不是**工具调用的事件（真实世界里的常见情形：
+  //   宿主继续写这个会话，但没有新的工具调用）。以前这种文件会被书签 / 水位线跳过。
   appendSession(file, [otherEvent(YESTERDAY_BASE + 30_000)]);
 
   const second = await scanDailyStats({ dataDir, dshHome: home, log });
@@ -324,30 +361,30 @@ console.log('\n③ 书签生效（同一个会话扫两次不重复计数）');
     `首次 ${first.callsCounted} 次，库里 ${afterFirst.days[YESTERDAY]?.calls} 次`,
   );
   check(
-    '③-b 第二次扫描**新增计数为 0**（没重复计数）',
-    second.callsCounted === 0,
-    0,
+    '③-b 第二次扫描**仍然读了全部文件**（不再有书签 / 水位线能让它跳过）',
+    second.filesScanned === 1 && second.filesTotal === 1 && second.filesSkipped === 0,
+    '1/1 个文件都读、跳过 0 个',
+    `读了 ${second.filesScanned}/${second.filesTotal}，跳过 ${second.filesSkipped}`,
+  );
+  check(
+    '③-c 第二次把同一批 5 次**重新算了一遍**（全量：本次读数就是总量，不是「新增 0」）',
+    second.callsCounted === 5,
+    5,
     second.callsCounted,
   );
   check(
-    '③-c 第二次扫描后总数**还是 5**（没翻倍）',
-    afterSecond.days[YESTERDAY]?.calls === 5,
-    5,
-    afterSecond.days[YESTERDAY]?.calls,
-  );
-  check(
-    '③-d 第二次扫描**确实又读了那个文件**（所以「不重复」是书签干的，不是「没读」蒙对的）',
-    second.filesScanned === 1,
-    1,
-    second.filesScanned,
+    '③-d 连扫两次后按天表**还是 5**（每次都从零重建 ⇒ 不会翻倍）',
+    afterSecond.days[YESTERDAY]?.calls === 5 && afterSecond.totalCalls === 5,
+    '昨天 5 次 / 总计 5 次',
+    `昨天 ${afterSecond.days[YESTERDAY]?.calls} / 总计 ${afterSecond.totalCalls}`,
   );
   fs.rmSync(home, { recursive: true, force: true });
   fs.rmSync(dataDir, { recursive: true, force: true });
 }
 
-/* ───────────────── ④ 增量正确：昨天 100 + 更晚的 50 + 今天的 50 ───────────────── */
+/* ───────────────── ④ 追加事件后重扫：数字跟着变、旧的不翻倍 ───────────────── */
 
-console.log('\n④ 增量正确（追加新事件只增记增量部分）');
+console.log('\n④ 追加事件后重扫（全量重算：昨天的 100 + 更晚的 50，今天的 50 不算）');
 {
   const home = makeTempDir('delta');
   const dataDir = makeTempDir('delta-data');
@@ -360,8 +397,8 @@ console.log('\n④ 增量正确（追加新事件只增记增量部分）');
   const afterFirst = loadStore(dataDir, log);
 
   // 追加两批：
-  //   ① 昨天**更晚**的 50 次（还在窗口内 ⇒ 只增记增量）；
-  //   ② **今天**的 50 次（窗口不含当天 ⇒ 不记、**也不推进书签**，明天要能补记回来）。
+  //   ① 昨天**更晚**的 50 次（还在窗口内 ⇒ 会被算进昨天）；
+  //   ② **今天**的 50 次（窗口不含当天 ⇒ 不记；第二天变成昨天后才补记进来）。
   const more = [];
   for (let i = 0; i < 50; i += 1) more.push(toolCall(YESTERDAY_BASE + 3600_000 + i * 1000, 'ops_grep'));
   for (let i = 0; i < 50; i += 1) more.push(toolCall(TODAY_BASE + i * 1000, 'ops_bash'));
@@ -377,7 +414,7 @@ console.log('\n④ 增量正确（追加新事件只增记增量部分）');
     `昨天 ${afterFirst.days[YESTERDAY]?.calls} / 今天 ${afterFirst.days[TODAY]?.calls}`,
   );
   check(
-    '④-b 追加之后：昨天是 **150**（旧的 100 没被重复计入）',
+    '④-b 追加之后：昨天是 **150**（旧的 100 没被重复计入 —— 从零重建）',
     afterSecond.days[YESTERDAY]?.calls === 150,
     150,
     afterSecond.days[YESTERDAY]?.calls,
@@ -389,10 +426,10 @@ console.log('\n④ 增量正确（追加新事件只增记增量部分）');
     `今天 ${afterSecond.days[TODAY] ? JSON.stringify(afterSecond.days[TODAY]) : '（不存在）'}`,
   );
   check(
-    '④-d 本次新增计数 = 50（增量闸按 `time > bookmark` 判的；今天的 50 次不算）',
-    second.callsCounted === 50,
-    50,
-    second.callsCounted,
+    '④-d 本次读到的调用数 = 150（全量重算：窗口内全部调用，不是「新增 50」）',
+    second.callsCounted === 150 && second.filesScanned === 1,
+    '150（1 个文件）',
+    `${second.callsCounted}（${second.filesScanned} 个文件）`,
   );
   check(
     '④-e 工具分桶各归各的（昨天 ops_bash 100 + ops_grep 50）',
@@ -401,14 +438,8 @@ console.log('\n④ 增量正确（追加新事件只增记增量部分）');
     '昨天 {ops_bash:100, ops_grep:50}',
     `昨天 ${JSON.stringify(afterSecond.days[YESTERDAY]?.tools)}`,
   );
-  check(
-    '④-f 书签**没有**被今天的事件推进（否则明天补记不回来）',
-    afterSecond.bookmarks['proj/sess-c'] === YESTERDAY_BASE + 3600_000 + 49 * 1000,
-    '书签停在昨天最后一次被记下的调用',
-    JSON.stringify(afterSecond.bookmarks),
-  );
 
-  // ④-g 模拟「第二天」：今天变成昨天 ⇒ 今天那 50 次必须**补记**进来。
+  // ④-f 模拟「第二天」：今天变成昨天 ⇒ 今天那 50 次必须**补记**进来。
   //   ★ **不许改会话文件的 mtime**（那只是把洞盖住，不是修好）：真机上文件的 mtime
   //     就是它最后一次被写的时间，所以这里必须原样交给扫描器。
   const tomorrowMs = localDayStartMs(NOW, -1) + 3600_000;    // 明天 01:00
@@ -416,19 +447,19 @@ console.log('\n④ 增量正确（追加新事件只增记增量部分）');
   const third = await scanDailyStats({ dataDir, dshHome: home, log, nowMs: tomorrowMs });
   const afterThird = loadStore(dataDir, log);
   check(
-    '④-g 到了第二天，今天的 50 次**补记进**那一天（没被书签跳过、也没靠改 mtime）',
+    '④-f 到了第二天，今天的 50 次**补记进**那一天（没被任何残留状态跳过）',
     third.fullRecompute === true && afterThird.days[TODAY]?.calls === 50,
-    '50 次（第二次扫描是全量重算 ⇒ 新增数是窗口总量，不是增量）',
-    `全量重算=${third.fullRecompute}，新增 ${third.callsCounted}，库里 ${afterThird.days[TODAY]?.calls}`,
+    '50 次',
+    `全量重算=${third.fullRecompute}，库里 ${afterThird.days[TODAY]?.calls}`,
   );
   check(
-    '④-h 会话文件的 mtime **一个字节都没动**（不许靠改 mtime 把洞盖住）',
+    '④-g 会话文件的 mtime **一个字节都没动**（不许靠改 mtime 把洞盖住）',
     fs.statSync(file).mtimeMs === mtimeBefore,
     'mtime 不变',
     `扫之前 ${mtimeBefore} / 扫之后 ${fs.statSync(file).mtimeMs}`,
   );
   check(
-    '④-i 本自检脚本里**没有**用改 mtime 的手段（`fs.utime` + `sSync` 拼起来查，避开自命中）',
+    '④-h 本自检脚本里**没有**用改 mtime 的手段（`fs.utime` + `sSync` 拼起来查，避开自命中）',
     !SELF_SOURCE.includes(`fs.utime${'sSync'}`),
     '脚本里没有改 mtime 的调用',
     SELF_SOURCE.includes(`fs.utime${'sSync'}`) ? '脚本里出现了改 mtime 的调用' : '没有',
@@ -681,9 +712,8 @@ console.log('\n⑩ 坏帧跳过，不影响其它事件');
 
 /* ───────────────── ⑪ 定时器 ───────────────── */
 
-console.log('\n⑪ 定时器（过 0 点 +60 秒 / 启动补跑 60 秒）');
+console.log('\n⑪ 定时器（过 0 点 +10 秒 / 启动补扫 10 秒 —— 用户拍板「保持一致」）');
 {
-  const dataDir = makeTempDir('timer');
   const log = makeLogger();
   const makeFakeTimers = () => {
     const scheduled = [];
@@ -697,41 +727,59 @@ console.log('\n⑪ 定时器（过 0 点 +60 秒 / 启动补跑 60 秒）');
     };
   };
 
-  // ① 当天**没刷过** ⇒ 应当排一个 60 秒的补跑 + 一个到 0 点的定时器。
+  // ① 首次安装（存储文件不存在）⇒ 排一个 **10 秒** 的启动补扫 + 一个「到 0 点 + 10 秒」的定时器。
+  const dataDirA = makeTempDir('timer');
   const timersA = makeFakeTimers();
   const timerHomeA = makeTempDir('timer-home');
-  const schedA = createStatsDailyScheduler({ dataDir, dshHome: timerHomeA, log, timers: timersA, now: () => NOW });
+  const schedA = createStatsDailyScheduler({ dataDir: dataDirA, dshHome: timerHomeA, log, timers: timersA, now: () => NOW });
   schedA.start();
-  const catchupA = timersA.scheduled.find((s) => s.delay === 60_000);
-  const midnightA = timersA.scheduled.find((s) => s.delay === msUntilNextLocalMidnight(NOW) + 60_000);
+  const catchupA = timersA.scheduled.find((s) => s.delay === 10_000);
+  const midnightA = timersA.scheduled.find((s) => s.delay === msUntilNextLocalMidnight(NOW) + 10_000);
   check(
-    '⑪-a 当天没刷过 ⇒ 排了**启动补跑**（60 秒）',
-    !!catchupA,
-    '有一个 60 秒的定时器',
+    '⑪-a **首次安装**（存储文件不存在）⇒ 排了启动补扫，延迟是 **10 秒**',
+    !!catchupA && catchupA.delay === 10 * 1000,
+    '一个 10000 ms 的定时器',
     timersA.scheduled.map((s) => s.delay).join(','),
   );
   check(
-    '⑪-b 排了**过 0 点 +60 秒**的定时器',
-    !!midnightA,
-    `${msUntilNextLocalMidnight(NOW) + 60_000} ms`,
+    '⑪-b 过 0 点那次也排了，延迟是「到 0 点的毫秒数 + **10 秒**」（两个延迟一致）',
+    !!midnightA && midnightA.delay === msUntilNextLocalMidnight(NOW) + 10 * 1000,
+    `${msUntilNextLocalMidnight(NOW) + 10_000} ms`,
     timersA.scheduled.map((s) => s.delay).join(','),
   );
   schedA.stop();
 
-  // ② 当天**已经刷过** ⇒ 不该排补跑。
+  // ② 当天**已经刷过且健康** ⇒ 不该排补扫（只剩 0 点那个定时器）。
+  const dataDirB = makeTempDir('timer-data2');
   const timersB = makeFakeTimers();
   const timerHomeB = makeTempDir('timer-home2');
   fs.writeFileSync(
-    path.join(dataDir, STATS_DAILY_FILE),
-    JSON.stringify({ version: 1, days: {}, bookmarks: {}, sessionDays: {}, lastRunAt: new Date(NOW).toISOString() }),
+    path.join(dataDirB, STATS_DAILY_FILE),
+    JSON.stringify({
+      version: 2,
+      days: { [YESTERDAY]: { calls: 500, sessions: 1, tools: { ops_bash: 500 } } },
+      sessionDays: { 'proj/sess-a': [YESTERDAY] },
+      lastRunAt: new Date(NOW).toISOString(),
+      totalCalls: 500,
+      lastScan: {
+        at: new Date(NOW).toISOString(),
+        filesTotal: 100,
+        filesScanned: 100,
+        filesSkipped: 0,
+        readErrors: 0,
+        callsCounted: 500,
+        fullRecompute: true,
+        daysWithData: 1,
+      },
+    }),
     'utf8',
   );
-  const schedB = createStatsDailyScheduler({ dataDir, dshHome: timerHomeB, log, timers: timersB, now: () => NOW });
+  const schedB = createStatsDailyScheduler({ dataDir: dataDirB, dshHome: timerHomeB, log, timers: timersB, now: () => NOW });
   schedB.start();
   check(
-    '⑪-c 当天已经刷过 ⇒ **不排**启动补跑',
-    !timersB.scheduled.some((s) => s.delay === 60_000),
-    '没有 60 秒的定时器',
+    '⑪-c 当天已经刷过**且上次健康** ⇒ **不排**启动补扫（只剩 0 点那个 10 秒定时器）',
+    timersB.scheduled.length === 1 && timersB.scheduled[0].delay === msUntilNextLocalMidnight(NOW) + 10_000,
+    '只有 1 个定时器（0 点那次）',
     timersB.scheduled.map((s) => s.delay).join(','),
   );
   check(
@@ -744,7 +792,8 @@ console.log('\n⑪ 定时器（过 0 点 +60 秒 / 启动补跑 60 秒）');
     new Date(NOW + msUntilNextLocalMidnight(NOW)).toString(),
   );
   schedB.stop();
-  fs.rmSync(dataDir, { recursive: true, force: true });
+  fs.rmSync(dataDirA, { recursive: true, force: true });
+  fs.rmSync(dataDirB, { recursive: true, force: true });
   fs.rmSync(timerHomeA, { recursive: true, force: true });
   fs.rmSync(timerHomeB, { recursive: true, force: true });
 }
@@ -780,9 +829,9 @@ console.log('\n⑫ 会话存档全程只读');
   fs.rmSync(dataDir, { recursive: true, force: true });
 }
 
-/* ───────────────── ⑬ 书签体积可报 ───────────────── */
+/* ───────────────── ⑬ 统计文件体积 + 窗口外裁剪 ───────────────── */
 
-console.log('\n⑬ 书签体积可报');
+console.log('\n⑬ 统计文件体积可报，且库里只有结果数据（没有增量残留字段）');
 {
   const home = makeTempDir('bm-size');
   const dataDir = makeTempDir('bm-size-data');
@@ -792,116 +841,132 @@ console.log('\n⑬ 书签体积可报');
   }
   await scanDailyStats({ dataDir, dshHome: home, log });
   const raw = fs.readFileSync(path.join(dataDir, STATS_DAILY_FILE), 'utf8');
+  const onDisk = JSON.parse(raw);
   const store = loadStore(dataDir, log);
-  console.log(`     书签条数 = ${Object.keys(store.bookmarks).length}，统计文件字节数 = ${raw.length}`);
+  console.log(`     会话条数 = ${Object.keys(store.sessionDays).length}，统计文件字节数 = ${raw.length}`);
   check(
-    '⑬-a 书签条数 = 会话数（5 个会话 5 条书签）',
-    Object.keys(store.bookmarks).length === 5,
-    5,
-    Object.keys(store.bookmarks).length,
-  );
-  check(
-    '⑬-b 统计文件不大（5 个会话 ⇒ 不到 4 KB）',
+    '⑬-a 统计文件不大（5 个会话 ⇒ 不到 4 KB）',
     raw.length < 4096,
     '< 4096 字节',
     `${raw.length} 字节`,
   );
+  check(
+    '⑬-b 落盘文件里**没有增量残留字段**（只有按天结果 + 会话活动日 + 自愈读数）',
+    !('bookmarks' in onDisk)
+      && !('lastScanStartedAt' in onDisk)
+      && typeof onDisk.days === 'object'
+      && typeof onDisk.sessionDays === 'object'
+      && typeof onDisk.lastScan === 'object',
+    '没有 bookmarks / lastScanStartedAt，其余都在',
+    Object.keys(onDisk).join(','),
+  );
+  // ★ 窗口外的天：pruneStore 必须把它裁掉（不靠扫描路径，纯裁剪函数）。
+  const stale30 = shiftDateKey(TODAY, -30);
+  const fake = {
+    windowDays: 3,
+    days: {
+      [stale30]: { calls: 7, sessions: 1, tools: { ops_bash: 7 } },
+      [YESTERDAY]: { calls: 1, sessions: 1, tools: { ops_bash: 1 } },
+    },
+    sessionDays: { 'proj/old': [stale30], 'proj/new': [stale30, YESTERDAY] },
+  };
+  pruneStore(fake, { windowDays: 3, nowMs: NOW });
+  check(
+    '⑬-c pruneStore 把窗口外的天裁掉（days 与 sessionDays 都裁）',
+    Object.keys(fake.days).length === 1
+      && fake.days[YESTERDAY]?.calls === 1
+      && JSON.stringify(fake.sessionDays) === JSON.stringify({ 'proj/new': [YESTERDAY] }),
+    'days 只剩昨天；proj/old 整条消失；proj/new 只剩昨天',
+    `days=${Object.keys(fake.days).join(',')} sessionDays=${JSON.stringify(fake.sessionDays)}`,
+  );
   fs.rmSync(home, { recursive: true, force: true });
   fs.rmSync(dataDir, { recursive: true, force: true });
 }
 
-/* ───────────────── ⑭ 升级过渡：旧库（含当天）→ 新库（不含当天） ───────────────── */
+/* ───────────────── ⑭ 旧格式存储：读得进来、写回去是新形状 ───────────────── */
 
-console.log('\n⑭ 升级过渡（旧库是「含当天」口径 → 新库「不含当天」）');
+console.log('\n⑭ 旧格式存储（t17：残留字段丢掉、不报错、写回新形状）');
 {
-  const home = makeTempDir('upgrade');
-  const dataDir = makeTempDir('upgrade-data');
+  const home = makeTempDir('oldstore');
+  const dataDir = makeTempDir('oldstore-data');
   const log = makeLogger();
-  // 一个会话：昨天 10 次 ops_bash、今天 50 次 ops_grep。
   const lines = [];
   for (let i = 0; i < 10; i += 1) lines.push(toolCall(YESTERDAY_BASE + i * 1000, 'ops_bash'));
-  for (let i = 0; i < 50; i += 1) lines.push(toolCall(TODAY_BASE + i * 1000, 'ops_grep'));
   writeSession(home, 'proj', 'sess-u', lines);
 
-  // ★ 旧版（口径含当天）扫完之后的库：当天那 50 次已计数、书签**已经越过**今天的最后事件。
+  // ★ 一份「升级前」的库：版本 2、带增量书签 / 全局水位线、还有一堆认不出的脏东西。
+  const TODAY_ISO = new Date(TODAY_START + 1000).toISOString();
   fs.writeFileSync(path.join(dataDir, STATS_DAILY_FILE), JSON.stringify({
-    version: 1,
+    version: 2,
     windowDays: DEFAULT_WINDOW_DAYS,
     days: {
       [TODAY]: { calls: 50, sessions: 1, tools: { ops_grep: 50 } },
       [YESTERDAY]: { calls: 10, sessions: 1, tools: { ops_bash: 10 } },
+      'not-a-date': { calls: 999, sessions: 9, tools: { bad: 999 } },
     },
-    bookmarks: { 'proj/sess-u': TODAY_BASE + 49 * 1000 },
-    sessionDays: { 'proj/sess-u': [YESTERDAY, TODAY] },
-    updatedAt: '', lastRunAt: new Date(TODAY_START + 1000).toISOString(),
-    // ★ 旧口径的水位线 = 扫描开始的时刻；lastRunAt 是**今天** ⇒ 新版的第一次扫描走**增量**
-    //   （迁移的三个动作——丢半截的今天、退书签——这才能被看见）。
+    bookmarks: { 'proj/sess-u': TODAY_BASE + 49 * 1000, 'proj/ghost': 12345 },
+    sessionDays: { 'proj/sess-u': [YESTERDAY, TODAY], 'proj/ghost': ['1999-01-01'] },
     lastScanStartedAt: TODAY_START + 300_000,
-    scannedFiles: 1,
-    totalCalls: 60,
+    extraWeirdField: { whatever: true },
+    updatedAt: '', lastRunAt: TODAY_ISO,
+    scannedFiles: 1, totalCalls: 60,
   }), 'utf8');
 
-  // 新版第 1 次扫描（升级当天）。
+  let threw = null;
+  let loaded = null;
+  try {
+    loaded = loadStore(dataDir, log);
+  } catch (error) {
+    threw = String(error);
+  }
+  check(
+    '⑭-a 旧格式文件**读得进来、不抛错**（昨天的 10 次读得对）',
+    threw === null && !!loaded && loaded.days[YESTERDAY]?.calls === 10,
+    '不抛错 + 昨天 10 次',
+    threw === null ? `昨天 ${loaded?.days?.[YESTERDAY]?.calls}` : `抛出：${threw}`,
+  );
+  check(
+    '⑭-b 读的时候就把残留字段丢掉了（书签 / 水位线 / 未知字段 / 不是日期的键都不在）',
+    !('bookmarks' in loaded)
+      && !('lastScanStartedAt' in loaded)
+      && !('extraWeirdField' in loaded)
+      && !('not-a-date' in loaded.days),
+    '四个脏东西都不在',
+    `keys=${Object.keys(loaded).join(',')} days=${Object.keys(loaded.days).join(',')}`,
+  );
+
+  // 扫一次 ⇒ 磁盘上那份被整份重写成新形状。
   await scanDailyStats({ dataDir, dshHome: home, log });
-  const st1 = loadStore(dataDir, log);
+  const onDisk = JSON.parse(fs.readFileSync(path.join(dataDir, STATS_DAILY_FILE), 'utf8'));
+  const st = loadStore(dataDir, log);
   check(
-    '⑭-a 旧库被迁移到新版本（版本号抬上来了）',
-    st1.version === 2,
-    'version = 2',
-    `version = ${st1.version}`,
+    '⑭-c 扫完写回磁盘的是**新形状**：没有残留字段、版本抬到 3',
+    !('bookmarks' in onDisk)
+      && !('lastScanStartedAt' in onDisk)
+      && !('extraWeirdField' in onDisk)
+      && onDisk.version === STORE_VERSION,
+    `version=${STORE_VERSION}，没有 bookmarks / lastScanStartedAt / extraWeirdField`,
+    `version=${onDisk.version}，keys=${Object.keys(onDisk).join(',')}`,
   );
   check(
-    '⑭-b 旧库那**半截**的「今天」没被当成完整的一天留着（否则明天会重复计数）',
-    st1.days[TODAY] === undefined,
-    '今天这一条不存在',
-    `今天 ${st1.days[TODAY] ? JSON.stringify(st1.days[TODAY]) : '（不存在）'}`,
+    '⑭-d 旧库里那笔「今天」与不是日期的脏键都被真实值取代（昨天 10 次、今天没有）',
+    st.days[TODAY] === undefined && st.days[YESTERDAY]?.calls === 10 && !('not-a-date' in st.days),
+    '昨天 10 / 今天没有 / 脏键没有',
+    `昨天 ${st.days[YESTERDAY]?.calls} / 今天 ${st.days[TODAY] ? '有' : '没有'}`,
   );
   check(
-    '⑭-c 升级当天**昨天**的数据还在（用户看到的数不是 0）',
-    st1.days[YESTERDAY]?.calls === 10,
-    10,
-    st1.days[YESTERDAY]?.calls ?? '（无）',
-  );
-  check(
-    '⑭-d 旧书签被**退回**到今天 0 点之前（今天的事件明天才能被重算一遍）',
-    (st1.bookmarks['proj/sess-u'] ?? Infinity) < TODAY_START,
-    '书签 < 今天 0 点',
-    `书签 = ${st1.bookmarks['proj/sess-u']}（今天 0 点 = ${TODAY_START}）`,
-  );
-
-  // 新版第 2 次扫描（第二天）：今天变成昨天 ⇒ 升级那天的 50 次必须补记回来。
-  const tomorrowMs = localDayStartMs(NOW, -1) + 3600_000;
-  const second = await scanDailyStats({ dataDir, dshHome: home, log, nowMs: tomorrowMs });
-  const st2 = loadStore(dataDir, log);
-  check(
-    '⑭-e 第二天：升级那天的 50 次**补记回来**（没被旧书签跳过）',
-    second.fullRecompute === true && st2.days[TODAY]?.calls === 50,
-    '50 次（全量重算 ⇒ 新增数是窗口总量）',
-    `全量重算=${second.fullRecompute}，新增 ${second.callsCounted}，库里 ${st2.days[TODAY]?.calls ?? '（无）'}`,
-  );
-  check(
-    '⑭-f 第二天：**昨天**（旧库里的 10 次）没被重复计（仍是 10）',
-    st2.days[YESTERDAY]?.calls === 10,
-    10,
-    st2.days[YESTERDAY]?.calls ?? '（无）',
-  );
-
-  // 再扫一次：迁移与记账都必须是幂等的（不能翻倍）。
-  const third = await scanDailyStats({ dataDir, dshHome: home, log, nowMs: tomorrowMs });
-  const st3 = loadStore(dataDir, log);
-  check(
-    '⑭-g 再扫一次**不翻倍**（迁移与记账都幂等）',
-    third.callsCounted === 0 && st3.days[TODAY]?.calls === 50 && st3.days[YESTERDAY]?.calls === 10,
-    '新增 0 次；今天 50 / 昨天 10',
-    `新增 ${third.callsCounted}，今天 ${st3.days[TODAY]?.calls} / 昨天 ${st3.days[YESTERDAY]?.calls}`,
+    '⑭-e 老库里的幽灵会话（proj/ghost）不会留下（sessionDays 只留真实会话）',
+    JSON.stringify(Object.keys(st.sessionDays)) === JSON.stringify(['proj/sess-u']),
+    '["proj/sess-u"]',
+    JSON.stringify(Object.keys(st.sessionDays)),
   );
   fs.rmSync(home, { recursive: true, force: true });
   fs.rmSync(dataDir, { recursive: true, force: true });
 }
 
-/* ───────────────── ⑮ 每天第一次扫描 = 全量重算（数字每天自愈） ───────────────── */
+/* ───────────────── ⑮ 全量是唯一路径（数字自愈、删除/恢复不翻倍） ───────────────── */
 
-console.log('\n⑮ 每天第一次扫描走全量重算（数字自愈、删除/恢复不翻倍）');
+console.log('\n⑮ 全量是唯一路径（同一天连扫不翻倍、删会话数字回落、删除再恢复只算一次）');
 {
   const home = makeTempDir('full');
   const dataDir = makeTempDir('full-data');
@@ -914,15 +979,10 @@ console.log('\n⑮ 每天第一次扫描走全量重算（数字自愈、删除/
   writeSession(home, 'proj', 'sess-x', linesX);
   writeSession(home, 'proj', 'sess-y', linesY);
 
-  // ★ 预置一份「昨天写下的库」，把两条判据都造成**真的会咬人**的样子：
-  //   - `lastScanStartedAt`（水位线）设成**明天 0 点**（在将来）⇒ 现有文件天然满足
-  //     `mtime < 水位线` ⇒ 走 shouldScan 会被**跳过**（全量模式必须照样读）。
-  //     ★ 不碰文件的 mtime：一个字节都不改（改 mtime 会把 ④-i 那条门重新打开）。
-  //   - `bookmarks` 里有两条**陈旧书签**：
-  //       'proj/sess-x' —— 会话真实存在，但书签比它的最后一次事件还晚
-  //                        （增量扫描会把它的调用**全跳过**）；
-  //       'proj/ghost' —— 指向一个**压根不存在**的会话（这种书签不该留着）。
-  //     全量重算后书签必须**清空重建**：ghost 消失，sess-x 的调用被重新计一遍。
+  // ★ 预置一份「昨天写下的库」，里面有三样东西，全量扫描必须全部冲掉：
+  //   - 一笔**错的** 999 次（真值只有 15）；
+  //   - 复位残留的增量字段：水位线在「明天 0 点」（比所有文件都新）、陈旧书签；
+  //   - 一个幽灵会话。
   fs.writeFileSync(path.join(dataDir, STATS_DAILY_FILE), JSON.stringify({
     version: 2,
     windowDays: DEFAULT_WINDOW_DAYS,
@@ -937,55 +997,57 @@ console.log('\n⑮ 每天第一次扫描走全量重算（数字自愈、删除/
     scannedFiles: 0, totalCalls: 999,
   }), 'utf8');
 
-  // ① 今天的第一次扫描 ⇒ 全量重算。
   const first = await scanDailyStats({ dataDir, dshHome: home, log });
   const st1 = loadStore(dataDir, log);
   check(
-    '⑮-a 今天的第一次扫描是**全量重算**（库里那笔错的 999 被冲掉，数字回到真实值）',
+    '⑮-a 扫描把库里那笔错的 999 冲掉，数字回到真实值（14+1=15）',
     first.fullRecompute === true && st1.days[YESTERDAY]?.calls === 15,
     '15 次（10 + 5）',
     `全量重算=${first.fullRecompute}，库里 ${st1.days[YESTERDAY]?.calls}`,
   );
   check(
-    '⑮-b 全量重算把**所有**窗口内的会话文件都读了 —— 连「水位线在将来（mtime 比它老）+ 有陈旧书签」的 sess-x 也读了（它的 10 次调用被计进了昨天）',
+    '⑮-b **所有**窗口内的会话文件都被读了 —— 连「库里有水位线在将来 + 陈旧书签」的 sess-x 也读了',
     first.filesScanned === 2
       && first.filesTotal === 2
+      && first.filesSkipped === 0
       && st1.days[YESTERDAY]?.tools?.ops_bash === 10,
-    '2 个文件都读；那个「会被水位线跳过」的会话的 10 次 ops_bash 也计进来了',
-    `读了 ${first.filesScanned}/${first.filesTotal}；昨天 ops_bash = ${st1.days[YESTERDAY]?.tools?.ops_bash}`,
+    '2 个文件都读、跳过 0 个；sess-x 的 10 次 ops_bash 计进来了',
+    `读了 ${first.filesScanned}/${first.filesTotal}，跳过 ${first.filesSkipped}；昨天 ops_bash = ${st1.days[YESTERDAY]?.tools?.ops_bash}`,
   );
   check(
-    '⑮-c 全量重算后书签**清空重建**：陈旧书签消失（ghost 不在），sess-x 的书签回到真实的事件时间',
-    Object.keys(st1.bookmarks).length === 2
-      && !('proj/ghost' in st1.bookmarks)
-      && st1.bookmarks['proj/sess-x'] === YESTERDAY_BASE + 9 * 1000,
-    '2 条书签、不含 proj/ghost、sess-x 的书签 = 最后一次被记下的事件时间',
-    `${Object.keys(st1.bookmarks).length} 条：${Object.keys(st1.bookmarks).join(',')}；sess-x 书签=${st1.bookmarks['proj/sess-x']}`,
+    '⑮-c 残留字段**没有写回**（书签 / 水位线 / 幽灵会话都没了）',
+    !('bookmarks' in st1)
+      && !('lastScanStartedAt' in st1)
+      && !('proj/ghost' in st1.sessionDays)
+      && Object.keys(st1.sessionDays).length === 2,
+    '没有 bookmarks / lastScanStartedAt，sessionDays 只有两个真实会话',
+    `keys=${Object.keys(st1).join(',')} sessionDays=${Object.keys(st1.sessionDays).join(',')}`,
   );
 
-  // ② 同一天再扫 ⇒ 走增量，不翻倍。
+  // ② 同一天再扫（会话追加了 5 次）⇒ **仍然是全量**：数字 = 10 + 5 + 5 = 20（不是 40）。
   const more = [];
   for (let i = 0; i < 5; i += 1) more.push(toolCall(YESTERDAY_BASE + 10_000 + i * 1000, 'ops_bash'));
   appendSession(path.join(home, 'sessions', 'proj', 'sess-x', 'session.v4.jsonl.zstd'), more);
   const second = await scanDailyStats({ dataDir, dshHome: home, log });
   const st2 = loadStore(dataDir, log);
   check(
-    '⑮-d 同一天第二次扫描走**增量**（不清空、只加新增的那 5 次 ⇒ 不翻倍）',
-    second.fullRecompute === false && st2.days[YESTERDAY]?.calls === 20,
-    '20 次（15 + 5）',
-    `全量重算=${second.fullRecompute}，库里 ${st2.days[YESTERDAY]?.calls}`,
+    '⑮-d 同一天第二次扫描**仍是全量**（不清空重算就会翻倍；这里是 20 不是 40）',
+    second.fullRecompute === true
+      && st2.days[YESTERDAY]?.calls === 20
+      && second.filesScanned === 2,
+    '20 次（10 + 5 + 5），2 个文件都读',
+    `全量重算=${second.fullRecompute}，读了 ${second.filesScanned} 个，库里 ${st2.days[YESTERDAY]?.calls}`,
   );
 
-  // ③ 删掉一个会话文件 ⇒ 下一次全量重算后，那部分调用数相应减少。
+  // ③ 删掉一个会话文件 ⇒ 下一次扫描后，那部分调用数相应减少。
   fs.rmSync(path.join(home, 'sessions', 'proj', 'sess-y'), { recursive: true, force: true });
-  const tomorrowMs = localDayStartMs(NOW, -1) + 3600_000;
-  const third = await scanDailyStats({ dataDir, dshHome: home, log, nowMs: tomorrowMs });
+  const third = await scanDailyStats({ dataDir, dshHome: home, log });
   const st3 = loadStore(dataDir, log);
   check(
-    '⑮-e 删掉一个会话文件后再全量重算 ⇒ 那部分调用数**相应减少**（数字回到真实值）',
-    third.fullRecompute === true && st3.days[YESTERDAY]?.calls === 15,
+    '⑮-e 删掉一个会话文件后再扫 ⇒ 那部分调用数**相应减少**（数字回到真实值）',
+    third.fullRecompute === true && st3.days[YESTERDAY]?.calls === 15 && third.filesScanned === 1,
     '15 次（被删那个会话的 5 次没了）',
-    `全量重算=${third.fullRecompute}，库里 ${st3.days[YESTERDAY]?.calls}`,
+    `全量重算=${third.fullRecompute}，读了 ${third.filesScanned} 个，库里 ${st3.days[YESTERDAY]?.calls}`,
   );
 
   // ④ 删掉的会话以**新会话 id** 恢复 ⇒ 同一批调用只算一次（不翻倍）。
@@ -993,17 +1055,16 @@ console.log('\n⑮ 每天第一次扫描走全量重算（数字自愈、删除/
   for (let i = 0; i < 15; i += 1) restored.push(toolCall(YESTERDAY_BASE + i * 1000, 'ops_bash'));
   fs.rmSync(path.join(home, 'sessions', 'proj', 'sess-x'), { recursive: true, force: true });
   writeSession(home, 'proj', 'sess-x2', restored);
-  const dayAfterMs = localDayStartMs(NOW, -2) + 3600_000;
-  const fourth = await scanDailyStats({ dataDir, dshHome: home, log, nowMs: dayAfterMs });
+  const fourth = await scanDailyStats({ dataDir, dshHome: home, log });
   const st4 = loadStore(dataDir, log);
   check(
-    '⑮-f 会话删掉再以**新会话 id** 恢复，全量重算后同一批调用**只算一次**（不翻倍）',
+    '⑮-f 会话删掉再以**新会话 id** 恢复，扫描后同一批调用**只算一次**（不翻倍）',
     fourth.fullRecompute === true && st4.days[YESTERDAY]?.calls === 15,
     '15 次（不是 30）',
     `全量重算=${fourth.fullRecompute}，库里 ${st4.days[YESTERDAY]?.calls}`,
   );
 
-  // ⑤ 全量重算中途抛错 ⇒ **不落盘**，上一次的库原样还能用。
+  // ⑤ 扫描中途抛错 ⇒ **不落盘**，上一次的库原样还能用。
   const beforeFail = fs.readFileSync(path.join(dataDir, STATS_DAILY_FILE), 'utf8');
   let threw = null;
   try {
@@ -1015,7 +1076,7 @@ console.log('\n⑮ 每天第一次扫描走全量重算（数字自愈、删除/
   const afterFail = fs.readFileSync(path.join(dataDir, STATS_DAILY_FILE), 'utf8');
   const st5 = loadStore(dataDir, log);
   check(
-    '⑮-g 全量重算中途抛错 ⇒ **不落盘**（上一次的库原样还在，下次启动还能用）',
+    '⑮-g 扫描中途抛错 ⇒ **不落盘**（上一次的库原样还在，下次启动还能用）',
     threw !== null && afterFail === beforeFail && st5.days[YESTERDAY]?.calls === 15,
     '抛错 + 库文件一个字节都没变 + 昨天仍 15 次',
     `抛错=${threw !== null}，库文件变了=${afterFail !== beforeFail}，昨天 ${st5.days[YESTERDAY]?.calls}`,
@@ -1080,17 +1141,48 @@ if (process.env.STATS_DAILY_SKIP_MUTANTS === '1') {
     fs.copyFileSync(realImpl, implPath);   // 还原副本，下一个变异重新改
   };
 
+  // ★ t17：把「每次扫描都从零重建」拿掉 ⇒ ⑮-d 必须变红（同一天第二次扫描会翻倍成 40）。
   runMutant(
-    '⑯-a 去掉「全量时清空 bookmarks」⇒ ⑮-c 必须变红',
-    '      store.bookmarks = {};\n',
+    '⑯-a 去掉「每次扫描清空 days / sessionDays」⇒ ⑮-d 必须变红（会翻倍）',
+    '    store.days = {};\n    store.sessionDays = {};\n',
     '',
-    '⑮-c 全量重算后书签',
+    '⑮-d 同一天第二次扫描',
   );
+  // ★ 扫描只读第一个文件（「偷懒」的写法）⇒ ⑮-b 必须变红（窗口内文件必须**全读**）。
   runMutant(
-    '⑯-b 把「全量也走 shouldScan」改回 shouldScan ⇒ ⑮-b 必须变红',
-    'if (fullRecompute || shouldScan(file, store)) todo.push(file);',
-    'if (shouldScan(file, store)) todo.push(file);',
-    '⑮-b 全量重算把',
+    '⑯-b 只读第一个会话文件 ⇒ ⑮-b 必须变红（全量必须读全部窗口内文件）',
+    '    const files = listSessionFiles(dshHome, windowStartMs);',
+    '    const files = listSessionFiles(dshHome, windowStartMs).slice(0, 1);',
+    '⑮-b **所有**窗口内的会话文件',
+  );
+  // ★ t13：日志这两条也要真的咬得住 —— 把「扫完写日志」整条去掉 ⇒ ⑱-a 必须变红。
+  runMutant(
+    '⑯-c 去掉扫描收尾那条日志 ⇒ ⑱-a 必须变红',
+    '    logScanSummary(log, {',
+    '    if (false) logScanSummary(log, {',
+    '⑱-a 空窗口扫描',
+  );
+  // ★ 把「空结果」的判据写死成 false（永远说「有数据」）⇒ ⑱-c 必须变红。
+  runMutant(
+    '⑯-d 把「空结果」判据写死成 false ⇒ ⑱-c 必须变红',
+    'const empty = daysWithData === 0;',
+    'const empty = false;',
+    '⑱-c 空窗口那条日志',
+  );
+  // ★ t16：自愈那两条闸也要真的咬得住。
+  //   去掉「同一天最多重试一次」的闸 ⇒ ⑲-h 必须变红（重试过还会再排）。
+  runMutant(
+    '⑯-e 去掉「同一天最多重试一次」的闸 ⇒ ⑲-h 必须变红',
+    'if (ranRetryToday(store, nowMs)) {',
+    'if (false) {',
+    '⑲-h 同一天已经重试过',
+  );
+  // ★ 不把「今天重试过」记下来 ⇒ ⑲-p 必须变红（每次启动都会重扫）。
+  runMutant(
+    '⑯-f 不记「今天重试过」⇒ ⑲-p 必须变红',
+    "    if (plan.reason === 'unhealthy-last-scan') markRetryAttempt(dataDir, log, now());",
+    '    if (false) markRetryAttempt(dataDir, log, now());',
+    '⑲-p 「今天重试过」',
   );
   fs.rmSync(mutantRoot, { recursive: true, force: true });
 }
@@ -1196,6 +1288,389 @@ console.log('\n⑰ 扫描进度对外可见（设置页浮窗靠它算「还剩�
   );
   fs.rmSync(home, { recursive: true, force: true });
   fs.rmSync(dataDir, { recursive: true, force: true });
+}
+
+/* ───────────────── ⑱ 每次扫描收尾都留一条日志（t13） ───────────────── */
+
+console.log('\n⑱ 每次扫描收尾都写一条结构化日志（扫了多少 / 记了多少 / 为什么是 0）');
+{
+  // ① 空窗口：一个会话文件都没有 ⇒ 这次就是「扫出来是 0」。
+  //   ★ 真机上出现过「scannedFiles 有数、按天表全空、totalCalls=0」却查不出原因的那次，
+  //     就是缺这一条日志 —— 所以空结果这一路必须有断言盯着。
+  const emptyHome = makeTempDir('log-empty-home');
+  const emptyData = makeTempDir('log-empty-data');
+  const emptyLog = makeLogger();
+  await scanDailyStats({ dataDir: emptyData, dshHome: emptyHome, log: emptyLog });
+  const emptyText = emptyLog.infos.join('\n');
+  check(
+    '⑱-a 空窗口扫描**也写了一条日志**（不许一声不响）',
+    emptyLog.infos.length === 1 && emptyLog.warnings.length === 0,
+    '恰好 1 条 info、0 条 warn',
+    `info=${emptyLog.infos.length} / warn=${emptyLog.warnings.length}`,
+  );
+  check(
+    '⑱-b 空窗口那条日志里**文件数与调用数两个数字都在**（扫了 0 个、记了 0 次）',
+    /filesScanned=0(\s|$)/.test(emptyText) && /callsCounted=0(\s|$)/.test(emptyText),
+    '带 filesScanned=0 与 callsCounted=0',
+    emptyText,
+  );
+  check(
+    '⑱-c 空窗口那条日志**一眼看得出是 0**（有「空结果」这类话，不是只写「完成」）',
+    emptyText.includes('空结果') && emptyText.includes('没有任何有数据的天'),
+    '含「空结果」与「没有任何有数据的天」',
+    emptyText,
+  );
+  check(
+    '⑱-d 日志是**结构化**的：八个字段一个不少',
+    ['filesTotal=', 'filesScanned=', 'filesSkipped=', 'readErrors=', 'callsCounted=',
+      'fullRecompute=', 'daysWithData=', 'windowDays='].every((key) => emptyText.includes(key)),
+    '八个字段都在',
+    emptyText,
+  );
+
+  // ② 正常窗口：11 次调用（昨天 10 + 前天 1）⇒ 日志里必须带**非零**调用数与有数据天数。
+  const home = makeTempDir('log-home');
+  const dataDir = makeTempDir('log-data');
+  const log = makeLogger();
+  const lines = [];
+  for (let i = 0; i < 10; i += 1) lines.push(toolCall(YESTERDAY_BASE + i * 1000, 'ops_bash'));
+  lines.push(toolCall(DAY2_BASE, 'ops_grep'));
+  writeSession(home, 'proj', 'sess-log', lines);
+  const result = await scanDailyStats({ dataDir, dshHome: home, log });
+  const text = log.infos.join('\n');
+  check(
+    '⑱-e 正常窗口扫描的日志带**非零调用数**（数字与扫描结果一致）',
+    result.callsCounted > 0 && text.includes(`callsCounted=${result.callsCounted}`),
+    `含 callsCounted=${result.callsCounted}（非零）`,
+    text,
+  );
+  check(
+    '⑱-f 正常窗口扫描的日志带「窗口内有几天非零」（daysWithData=2/10）',
+    text.includes('daysWithData=2/10'),
+    'daysWithData=2/10',
+    text,
+  );
+  check(
+    '⑱-g 正常窗口扫描的日志**不**说「空结果」（有数据就不许误报成 0）',
+    !text.includes('空结果'),
+    '不含「空结果」',
+    text,
+  );
+
+  // ③ 宿主只给了 warn（没有 info）⇒ 日志**改用 warn**，不许丢、不许抛。
+  const warnHome = makeTempDir('log-warn-home');
+  const warnData = makeTempDir('log-warn-data');
+  const warnLog = makeWarnOnlyLogger();
+  let threw = null;
+  try {
+    await scanDailyStats({ dataDir: warnData, dshHome: warnHome, log: warnLog });
+  } catch (error) {
+    threw = String(error);
+  }
+  check(
+    '⑱-h 宿主只有 warn（没有 info）⇒ 日志落到 warn 里，且不抛错',
+    threw === null && warnLog.warnings.some((m) => m.includes('callsCounted=')),
+    'warn 里有结构化日志、无异常',
+    threw === null ? warnLog.warnings.join(' | ') : `抛出：${threw}`,
+  );
+
+  // ④ 不许自己写日志文件、不许引入新依赖（静态核对 stats-daily.js 本身）。
+  const statsSource = fs.readFileSync(new URL('../lib/stats-daily.js', import.meta.url), 'utf8');
+  const importLines = statsSource.split('\n').filter((line) => /^import\s/.test(line.trim()));
+  check(
+    '⑱-i stats-daily.js 的 import **全部是 node: 内置模块**（没有引入任何新依赖）',
+    importLines.length > 0 && importLines.every((line) => /from\s+'node:/.test(line)),
+    `全部 import 都是 node: 内置（共 ${importLines.length} 条）`,
+    importLines.join(' | '),
+  );
+  check(
+    '⑱-j stats-daily.js **不自己写日志文件**（没有 .log 文件名、没有 appendFile）',
+    !/\.log['"`]/.test(statsSource) && !/appendFile/.test(statsSource),
+    '没有 .log 文件、没有 appendFile',
+    (statsSource.match(/\.log['"`]|appendFile/g) || []).join(','),
+  );
+
+  for (const dir of [emptyHome, emptyData, home, dataDir, warnHome, warnData]) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/* ───────────────── ⑲ 自愈：扫出空表要能重试，不能一整天用空表（t16） ───────────────── */
+
+console.log('\n⑲ 自愈：上次扫出空表 ⇒ 启动补扫重试一次（同一天最多一次）');
+{
+  const NOW_ISO = new Date(NOW).toISOString();
+  /** 造一份「今天已经扫过」的存储（默认是**坏的那份**：扫了文件、表全空）。 */
+  const makeStore = (over = {}) => ({
+    version: STORE_VERSION,
+    windowDays: 10,
+    days: {},
+    sessionDays: {},
+    updatedAt: NOW_ISO,
+    lastRunAt: NOW_ISO,
+    scannedFiles: 100,
+    totalCalls: 0,
+    lastScan: {
+      at: NOW_ISO,
+      filesTotal: 100,
+      filesScanned: 100,
+      filesSkipped: 0,
+      readErrors: 0,
+      callsCounted: 0,
+      fullRecompute: false,
+      daysWithData: 0,
+    },
+    lastRetryDay: '',
+    ...over,
+  });
+
+  // ① 真机那份坏库：今天跑过、读了 100 个文件、按天表全空。
+  const broken = normalizeStore(makeStore());
+  check(
+    '⑲-a 「扫了 100 个文件却一条没记 + 按天表全空」⇒ 判**不健康**',
+    isLastScanHealthy(broken) === false,
+    'false',
+    String(isLastScanHealthy(broken)),
+  );
+  const planBroken = planStartupCatchup(broken, NOW);
+  check(
+    '⑲-b 这种库 ⇒ 启动**会重试**（重试就是再全量扫一遍 —— t17 之后没有增量路径了）',
+    planBroken.schedule === true && planBroken.reason === 'unhealthy-last-scan',
+    'schedule=true / reason=unhealthy-last-scan',
+    JSON.stringify(planBroken),
+  );
+
+  // ② 正常库：扫了 100 个、记了 500 次。
+  const good = normalizeStore(makeStore({
+    days: { [YESTERDAY]: { calls: 500, sessions: 1, tools: { ops_bash: 500 } } },
+    sessionDays: { 'proj/sess-a': [YESTERDAY] },
+    totalCalls: 500,
+    lastScan: {
+      at: NOW_ISO,
+      filesTotal: 100,
+      filesScanned: 100,
+      filesSkipped: 0,
+      readErrors: 0,
+      callsCounted: 500,
+      fullRecompute: false,
+      daysWithData: 1,
+    },
+  }));
+  check(
+    '⑲-c 「扫了 100 个记了 500 次」⇒ 判**健康**',
+    isLastScanHealthy(good) === true,
+    'true',
+    String(isLastScanHealthy(good)),
+  );
+  const planGood = planStartupCatchup(good, NOW);
+  check(
+    '⑲-d 健康库 ⇒ 启动**不重试**（reason=ran-today-healthy）',
+    planGood.schedule === false && planGood.reason === 'ran-today-healthy',
+    'schedule=false / reason=ran-today-healthy',
+    JSON.stringify(planGood),
+  );
+
+  // ③ 上次扫描有读错误 ⇒ 不健康（那次本来就不完整）。
+  const withErrors = normalizeStore(makeStore({
+    days: { [YESTERDAY]: { calls: 7, sessions: 1, tools: { ops_bash: 7 } } },
+    totalCalls: 7,
+    lastScan: {
+      at: NOW_ISO, filesTotal: 5, filesScanned: 5, filesSkipped: 0,
+      readErrors: 2, callsCounted: 7, fullRecompute: false, daysWithData: 1,
+    },
+  }));
+  check(
+    '⑲-e 上次扫描**有读错误**（readErrors=2）⇒ 不健康 ⇒ 会重试',
+    isLastScanHealthy(withErrors) === false && planStartupCatchup(withErrors, NOW).schedule === true,
+    '不健康 + schedule=true',
+    `healthy=${isLastScanHealthy(withErrors)} / plan=${JSON.stringify(planStartupCatchup(withErrors, NOW))}`,
+  );
+
+  // ④ 增量扫描「这次没新增」但表里有数据 ⇒ 健康（不许把正常情况误报成漏洞）。
+  const incrementalZero = normalizeStore(makeStore({
+    days: { [YESTERDAY]: { calls: 500, sessions: 1, tools: { ops_bash: 500 } } },
+    totalCalls: 500,
+    lastScan: {
+      at: NOW_ISO, filesTotal: 8, filesScanned: 5, filesSkipped: 3,
+      readErrors: 0, callsCounted: 0, fullRecompute: false, daysWithData: 1,
+    },
+  }));
+  check(
+    '⑲-f 增量这次没新增（callsCounted=0）但**表里有数据** ⇒ 判健康（不许误报）',
+    isLastScanHealthy(incrementalZero) === true,
+    'true',
+    String(isLastScanHealthy(incrementalZero)),
+  );
+
+  // ⑤ 老库：今天跑过，但**根本没有 lastScan 读数**（真机现场就是这种）⇒ 不健康 ⇒ 会重试。
+  const legacy = normalizeStore({
+    version: 2,
+    days: {},
+    bookmarks: {},
+    sessionDays: {},
+    lastRunAt: NOW_ISO,
+    lastScanStartedAt: TODAY_START,
+    scannedFiles: 1489,
+    totalCalls: 0,
+  });
+  check(
+    '⑲-g 老库没有 lastScan 读数（真机现场：lastRunAt 有、表全空）⇒ 不健康 ⇒ 会重试',
+    isLastScanHealthy(legacy) === false && planStartupCatchup(legacy, NOW).schedule === true,
+    '不健康 + schedule=true',
+    `healthy=${isLastScanHealthy(legacy)} / plan=${JSON.stringify(planStartupCatchup(legacy, NOW))}`,
+  );
+
+  // ⑥ 同一天已经重试过 ⇒ 不再重试（用户要求「同一天最多一次」）。
+  const retried = normalizeStore(makeStore({ lastRetryDay: TODAY }));
+  const planRetried = planStartupCatchup(retried, NOW);
+  check(
+    '⑲-h 同一天已经重试过 ⇒ **不再重试**（reason=already-retried-today）',
+    planRetried.schedule === false && planRetried.reason === 'already-retried-today',
+    'schedule=false / reason=already-retried-today',
+    JSON.stringify(planRetried),
+  );
+  check(
+    '⑲-i 到了第二天 ⇒ 重试闸重新打开（上一天的 lastRetryDay 不算今天）',
+    ranRetryToday(retried, NOW) === true
+      && ranRetryToday(retried, localDayStartMs(NOW, -1) + 60_000) === false
+      && planStartupCatchup(retried, localDayStartMs(NOW, -1) + 60_000).schedule === true,
+    '今天=true / 明天=false / 明天会补扫',
+    `今天=${ranRetryToday(retried, NOW)} / 明天=${ranRetryToday(retried, localDayStartMs(NOW, -1) + 60_000)}`,
+  );
+
+  // ⑦ 首次安装（存储文件不存在 ⇒ 空库）⇒ 立刻补扫，这条老行为不许被改坏。
+  const fresh = normalizeStore(null);
+  check(
+    '⑲-j **首次安装**（空库）⇒ 立刻补扫（schedule=true，reason=not-run-today）',
+    planStartupCatchup(fresh, NOW).schedule === true
+      && planStartupCatchup(fresh, NOW).reason === 'not-run-today',
+    'schedule=true / reason=not-run-today',
+    JSON.stringify(planStartupCatchup(fresh, NOW)),
+  );
+
+  // ⑧ 端到端：真机那种局面 —— 库里**残留着升级前的旧字段**（水位线在将来 + 陈旧书签），
+  //   以前这会让增量扫描把一个文件都跳过、扫出空表且救不回来；
+  //   现在全量是唯一路径 ⇒ **旧字段挡不住**，所有窗口内文件照样读、数字直接回到真实值。
+  //   ★ 全程**不改文件的 mtime**（④-h 明令禁止）。
+  const homeH = makeTempDir('heal-home');
+  const dataDirH = makeTempDir('heal-data');
+  const healLog = makeLogger();
+  const linesH = [];
+  for (let i = 0; i < 10; i += 1) linesH.push(toolCall(YESTERDAY_BASE + i * 1000, 'ops_bash'));
+  writeSession(homeH, 'proj', 'sess-heal', linesH);
+  fs.writeFileSync(
+    path.join(dataDirH, STATS_DAILY_FILE),
+    JSON.stringify(makeStore({
+      scannedFiles: 1,
+      // ★ 旧格式残留（正常读进来会被丢掉）：水位线在将来 + 陈旧书签。
+      lastScanStartedAt: localDayStartMs(NOW, -1),
+      bookmarks: { 'proj/sess-heal': YESTERDAY_BASE + 10_000_000 },
+    })),
+    'utf8',
+  );
+
+  const healScan = await scanDailyStats({ dataDir: dataDirH, dshHome: homeH, log: healLog });
+  check(
+    '⑲-k 旧字段**挡不住**这次扫描：窗口内的文件照样全读（扫 1 个、记 10 次）',
+    healScan.filesScanned === 1 && healScan.callsCounted === 10,
+    'filesScanned=1 / callsCounted=10',
+    `filesScanned=${healScan.filesScanned} / callsCounted=${healScan.callsCounted}`,
+  );
+
+  const healedStore = loadStore(dataDirH, healLog);
+  check(
+    '⑲-l 数字回到真实值、且旧字段没有写回（老库一升级就自愈）',
+    healedStore.days[YESTERDAY]?.calls === 10
+      && !('bookmarks' in healedStore)
+      && !('lastScanStartedAt' in healedStore),
+    '昨天 10 次 / 没有 bookmarks 与 lastScanStartedAt',
+    `昨天 ${healedStore.days[YESTERDAY]?.calls} / keys=${Object.keys(healedStore).join(',')}`,
+  );
+
+  const after = loadStore(dataDirH, healLog);
+  check(
+    '⑲-m 上次扫描的读数**真的写进了存储**（filesScanned / callsCounted / readErrors / daysWithData / at 都在）',
+    after.lastScan.filesScanned === 1
+      && after.lastScan.callsCounted === 10
+      && after.lastScan.readErrors === 0
+      && after.lastScan.daysWithData === 1
+      && !!after.lastScan.at,
+    'filesScanned=1 / callsCounted=10 / readErrors=0 / daysWithData=1 / at 非空',
+    JSON.stringify(after.lastScan),
+  );
+  check(
+    '⑲-n 救回来之后再启动 ⇒ 判**健康**、**不再重试**（不会无限重扫）',
+    isLastScanHealthy(after) === true && planStartupCatchup(after, NOW).schedule === false,
+    'healthy=true / schedule=false',
+    `healthy=${isLastScanHealthy(after)} / plan=${JSON.stringify(planStartupCatchup(after, NOW))}`,
+  );
+
+  // ⑨ 调度器端到端：不健康的库 ⇒ 排 10 秒自愈补扫，且**先**把「今天重试过」写进存储；
+  //   定时器真跑起来时**带 forceFull**（把数救回来）；同一天再启动就不再排。
+  const dataDirS = makeTempDir('heal-sched-data');
+  const healHome = homeH;   // 复用上面那份会话文件
+  fs.writeFileSync(
+    path.join(dataDirS, STATS_DAILY_FILE),
+    JSON.stringify(makeStore({ scannedFiles: 1, lastScanStartedAt: localDayStartMs(NOW, -1) })),
+    'utf8',
+  );
+  const timersS = {
+    scheduled: [],
+    setTimeout(fn, delay) { this.scheduled.push({ fn, delay }); return { unref() {} }; },
+    clearTimeout() {},
+  };
+  const schedS = createStatsDailyScheduler({ dataDir: dataDirS, dshHome: healHome, log: healLog, timers: timersS, now: () => NOW });
+  schedS.start();
+  const catchupS = timersS.scheduled.filter((s) => s.delay === 10_000);
+  check(
+    '⑲-o 不健康的库 ⇒ 启动排了**10 秒**的自愈补扫（不是 60 秒）',
+    catchupS.length === 1 && catchupS[0].delay === 10 * 1000,
+    '1 个 10000 ms 的定时器',
+    timersS.scheduled.map((s) => s.delay).join(','),
+  );
+  const markedStore = loadStore(dataDirS, healLog);
+  check(
+    '⑲-p 「今天重试过」在**排定时器时**就写进了存储（崩了也不会反复重扫）',
+    markedStore.lastRetryDay === TODAY,
+    `lastRetryDay=${TODAY}`,
+    `lastRetryDay=${JSON.stringify(markedStore.lastRetryDay)}`,
+  );
+
+  // 让那个定时器真的跑起来，等它把数救回来（有上限，不挂死）。
+  if (catchupS.length === 1) void catchupS[0].fn();
+  const healStartedAt = Date.now();
+  let healed = null;
+  while (Date.now() - healStartedAt < 10_000) {
+    healed = loadStore(dataDirS, healLog);
+    if (healed.lastScan.at && healed.lastScan.callsCounted === 10) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  check(
+    '⑲-q 定时器真跑起来**带了 forceFull**：自愈后按天表里是 10 次调用（不是 0）',
+    !!healed && healed.lastScan.callsCounted === 10 && healed.totalCalls === 10,
+    'callsCounted=10 / totalCalls=10',
+    `callsCounted=${healed && healed.lastScan.callsCounted} / totalCalls=${healed && healed.totalCalls}`,
+  );
+
+  schedS.stop();
+  const timersS2 = {
+    scheduled: [],
+    setTimeout(fn, delay) { this.scheduled.push({ fn, delay }); return { unref() {} }; },
+    clearTimeout() {},
+  };
+  const schedS2 = createStatsDailyScheduler({ dataDir: dataDirS, dshHome: healHome, log: healLog, timers: timersS2, now: () => NOW });
+  schedS2.start();
+  check(
+    '⑲-r 同一天第二次启动 ⇒ **不再排**自愈补扫（同一天最多重试一次）',
+    timersS2.scheduled.filter((s) => s.delay === 10_000).length === 0,
+    '没有 10000 ms 的定时器',
+    timersS2.scheduled.map((s) => s.delay).join(','),
+  );
+  schedS2.stop();
+
+  for (const dir of [homeH, dataDirH, dataDirS]) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /* ───────────────── 性能实测（--perf，只读真机目录） ───────────────── */
