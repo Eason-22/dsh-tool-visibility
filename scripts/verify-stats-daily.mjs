@@ -1689,7 +1689,7 @@ console.log('\n⑲ 自愈：上次扫出空表 ⇒ 启动补扫重试一次（�
 
 console.log('\n⑳ zstd 多帧解压（旧运行时只解第一帧且不报错 ⇒ 逐帧解压、逐帧解析、并发上限 4）');
 {
-  const { splitZstdFrames, canDecompressZstd } = await import('../lib/stats-daily.js');
+  const { splitZstdFrames, canDecompressZstd, ZSTD_FRAME_CONCURRENCY } = await import('../lib/stats-daily.js');
   const toolScan = await import('../lib/tool-scan.js');
 
   /** 造一个标准 zstd 帧（每次 zstdCompressSync 就是一帧）。 */
@@ -1878,7 +1878,13 @@ console.log('\n⑳ zstd 多帧解压（旧运行时只解第一帧且不报错 �
     zlib.zstdDecompress = realDecompress;
   }
   check(
-    '⑳-m **并发硬上限 4**：40 帧全部解完（40 次调用），同时在飞的解压任务峰值 ≤ 4',
+    '⑳-m0 并发上限是**固定常量 4**（对外可读，调用方放大不了）',
+    ZSTD_FRAME_CONCURRENCY === 4,
+    4,
+    ZSTD_FRAME_CONCURRENCY,
+  );
+  check(
+    '⑳-m **并发硬上限 4**（计数探针）：40 帧全部解完，同时在飞的解压任务峰值 ≤ 4',
     manyThrew === null
       && manyResult && manyResult.calls === 40
       && peakInFlight >= 1 && peakInFlight <= 4,

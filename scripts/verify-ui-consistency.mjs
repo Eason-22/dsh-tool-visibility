@@ -871,16 +871,34 @@ function runAssertions() {
     `${rowsRendered.length} 行，缺次数的：${JSON.stringify(rowsRendered.filter((r) => !r.calls).map((r) => r.id))}`,
   );
 
+  // ★★ 2026-12-10（用户报「点统计后常驻页每个包的调用次数不变」的回归门）：
+  //   次数来源 = **最近一次统计结果**（带着用户选的窗口），不是行数据里那份整表累加。
+  const statsTopCalls = new Map((statsA?.top || []).map((it) => [String(it.name), Number(it.calls) || 0]));
   const badCalls = [];
   for (const row of rowsRendered) {
-    const expected = `${(Number(ROWS_A.toolCalls[row.id]) || 0).toLocaleString('zh-CN')} ${PAGE_COPY.timesUnit}`;
+    const expected = `${(statsTopCalls.get(row.id) || 0).toLocaleString('zh-CN')} ${PAGE_COPY.timesUnit}`;
     if (row.calls !== expected) badCalls.push(`${row.id}: 期望「${expected}」实际「${row.calls}」`);
   }
   check(
-    '②.5 每行画出来的调用次数必须跟数据里的调用次数一致',
+    '②.5 每行画出来的调用次数必须跟**最近一次统计结果**一致（点统计就变）',
     badCalls.length === 0,
     '每行都对得上',
     badCalls.join('；') || '都对得上',
+  );
+
+  // ★★ 2026-12-10：补一条退化断言 —— 还没跑过统计（statsResult = null）时，
+  //   次数要退回行数据那份（不许全 0、不许崩）。比原来只测一条更严。
+  const rowsNoRun = toolRowsIn(htmlNoRun);
+  const badNoRun = [];
+  for (const row of rowsNoRun) {
+    const expected = `${(Number(ROWS_A.toolCalls[row.id]) || 0).toLocaleString('zh-CN')} ${PAGE_COPY.timesUnit}`;
+    if (row.calls !== expected) badNoRun.push(`${row.id}: 期望「${expected}」实际「${row.calls}」`);
+  }
+  check(
+    '②.6 没跑过统计时次数退回行数据那份（不许全 0 / 不许崩）',
+    rowsNoRun.length > 0 && badNoRun.length === 0,
+    `${rowsNoRun.length} 行都对得上`,
+    badNoRun.join('；') || `一行都没渲染出来（${rowsNoRun.length} 行）`,
   );
 
   /* ═══════════════ ③ 两种数据不许混 ═══════════════ */
