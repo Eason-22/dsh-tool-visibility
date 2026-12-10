@@ -230,7 +230,7 @@ Apart from these three, every other tool is yours to tick or untick freely.
 
 ## Self-checks
 
-There are now **50** self-checks under `scripts/` (49 `verify-*.mjs` + 1 `verify-client-load.cjs`), and one command runs them all:
+There are now **51** self-checks under `scripts/` (50 `verify-*.mjs` + 1 `verify-client-load.cjs`), and one command runs them all:
 
 ```bash
 node scripts/run-all-checks.mjs            # run them all, report pass/fail per script, print the total at the end
@@ -239,7 +239,7 @@ node scripts/run-all-checks.mjs --verbose  # also print each script's output
 
 Any script with a non-zero exit code means it did not pass. **The rule: when `verify-host-link` does not pass, you may not claim "the change took effect"** — that means the host is running a different copy.
 
-To run one on its own (the 50 below are the real contents of `ls scripts/verify-*`, one for one with the files in the repository):
+To run one on its own (the 51 below are the real contents of `ls scripts/verify-*`, one for one with the files in the repository):
 
 ```bash
 node scripts/verify-artifact-freshness.mjs        # the package verdict table baked into the artifact lib/client.js must be detected when stale
@@ -273,6 +273,7 @@ node scripts/verify-protect.mjs                   # self-check for the protect l
 node scripts/verify-proxy-channel.mjs             # the "proxy channel" regression guard (the proxy must not lock itself out)
 node scripts/verify-realtime-restrict.mjs         # when the plugin is enabled/disabled at runtime, the narrowing criterion keeps up
 node scripts/verify-removed-tools.mjs             # deleted tools (tool_search / tool_visibility_search / tool_visibility_inspect) really are not registered
+node scripts/verify-route-admit.mjs               # the host admission gate: a request with no session is refused and nothing is written; no gate at all means 503; removing the gate turns these red
 node scripts/verify-route-guard.mjs              # the host-side route's "tool name validation" self-check
 node scripts/verify-save-fallback.mjs             # the local fallback config.json can be saved and read back
 node scripts/verify-save-guard.mjs                # save guard self-check

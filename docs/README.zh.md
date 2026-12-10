@@ -225,7 +225,7 @@ tool_visibility_invoke({ tool: "cua_driver_native__click", arguments: { x: 100, 
 
 ## 自检
 
-`scripts/` 下现在有 **50 条**自检（49 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），一条命令跑完：
+`scripts/` 下现在有 **51 条**自检（50 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），一条命令跑完：
 
 ```bash
 node scripts/run-all-checks.mjs            # 跑全部，逐条报过/挂，末尾给总数
@@ -234,7 +234,7 @@ node scripts/run-all-checks.mjs --verbose  # 顺带把每条的输出也打出�
 
 任一脚本退出码非 0 即未通过。**规矩：`verify-host-link` 不通过时不许声称「改完生效了」**——那说明宿主跑的是另一份副本。
 
-要单跑某一条（下面 50 条是 `ls scripts/verify-*` 的真实清单，与仓库里实际存在的文件一一对应）：
+要单跑某一条（下面 51 条是 `ls scripts/verify-*` 的真实清单，与仓库里实际存在的文件一一对应）：
 
 ```bash
 node scripts/verify-artifact-freshness.mjs        # 产物 lib/client.js 里烘的包判定表过期了要能被发现
@@ -268,6 +268,7 @@ node scripts/verify-protect.mjs                   # 保护名单的诊断拆解�
 node scripts/verify-proxy-channel.mjs             # 「代理通道」的回归守卫（代理不许把自己堵死）
 node scripts/verify-realtime-restrict.mjs         # 运行中启停插件时，收窄判据跟得上
 node scripts/verify-removed-tools.mjs             # 已删工具（tool_search / tool_visibility_search / tool_visibility_inspect）真的不在注册
+node scripts/verify-route-admit.mjs               # 宿主准入层（门锁）：没会话的请求被拒且一个字都不写；拿不到闸回 503；删掉门锁必红
 node scripts/verify-route-guard.mjs              # 宿主侧路由的「工具名单校验」自检
 node scripts/verify-save-fallback.mjs             # 本地退路 config.json 能存也能读回来
 node scripts/verify-save-guard.mjs                # 保存闸自检

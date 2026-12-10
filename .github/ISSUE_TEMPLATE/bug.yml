@@ -38,7 +38,8 @@ body:
     id: dsh-version
     attributes:
       label: DSH 版本
-      placeholder: 0.2.1-rc.2
+      description: 这里填**宿主 DSH（本体）**的版本号，不是插件版本（插件版本填上面「插件版本」那一栏）。查法：在跑 DSH 的终端里执行 `dsh --version`；桌面端如果命令不在 PATH 上，用安装目录里的 `resources/runtime/cli/bin/dsh.cmd --version`。
+      placeholder: 终端里 `dsh --version` 打印出来的那个版本号
     validations:
       required: false
   - type: dropdown

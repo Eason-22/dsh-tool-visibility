@@ -1,0 +1,658 @@
+#!/usr/bin/env node
+/**
+ * scripts/verify-route-admit.mjs —— 宿主准入层（门锁）的自检（2026-12-10）。
+ *
+ * 这条验证证明什么：
+ *   ① **有会话**的请求（宿主那道闸放行）⇒ 正常走通，返回原本的成功响应；
+ *   ② **没有会话**的请求（闸给 401/403）⇒ **必须被拒**，而且**一个字都没写**；
+ *   ③ **拿不到闸**（宿主没有 connection 服务）⇒ 503，不是 200；
+ *   ④ 拒绝时**根本没走到写配置那段逻辑**（假宿主把每一个被调过的方法都记下来）；
+ *   ⑤ **反向检验**：把门锁那段代码删掉 ⇒ ②③ 那些断言**必须变红**（证明断言不是空转）。
+ *
+ * 为什么要有这条（2026-12-10，市场维护者在 PR #22000 合并后加的警示）：
+ *   本插件的设置路由是注册在**裸 webServer** 上的 exact 路由，
+ *   而宿主自己那道 Host/Origin + 浏览器登录围栏**长在 /api 前缀上** ⇒ **它根本看不到这条路由**
+ *   ⇒ **任何能访问端口的人都能读设置、改配置**。
+ *   修法不是自己造第二套登录，而是**去问宿主已经在跑的那一道**
+ *   （`connection.requestRejection(request)`：403/401 = 拒绝，undefined = 放行）。
+ *
+ * ★ 口径一句话：**宿主不认这个请求 ⇒ 这条路一个字都不许动**。
+ *   拿不到闸也一样：没人能判定准不准 ⇒ 宁可拒绝（503），不裸放行。
+ *
+ * ★ 每条断言都能说明「门锁被删掉它就会红」——
+ *   ⑤ 那段把这句话**当场证出来**（不是嘴上说）。
+ *
+ * 安全约束：只读脚本 —— 只往系统临时目录写一个变异副本（⑤用），不碰仓库、不碰宿主。
+ *
+ * 退出码：0 全部通过；1 有断言没过。
+ */
+
+import { registerSettingsRoute } from '../lib/settings-route.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+let failures = 0;
+const check = (name, ok, detail) => {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : ` —— ${detail}`}`);
+  if (!ok) failures += 1;
+};
+
+/* ── mock：最小 HTTP req / res（与 verify-settings-route.mjs 同一套形状）─────── */
+
+function makeReq({ method = 'POST', headers = {}, remoteAddress = '127.0.0.1' } = {}) {
+  const listeners = new Map();
+  return {
+    method,
+    headers,
+    socket: { remoteAddress },
+    on(event, fn) {
+      if (!listeners.has(event)) listeners.set(event, []);
+      listeners.get(event).push(fn);
+      return this;
+    },
+    /** ★ 有几个监听者（证明「拒绝时连 body 都没读」）。 */
+    listenerCount(event) {
+      return (listeners.get(event) || []).length;
+    },
+    emit(event, ...args) {
+      for (const fn of listeners.get(event) || []) fn(...args);
+    },
+    feed(text) {
+      this.emit('data', text);
+      this.emit('end');
+    },
+  };
+}
+
+function makeRes() {
+  return {
+    statusCode: 0,
+    headers: {},
+    body: '',
+    ended: false,
+    setHeader(key, value) { this.headers[key] = value; },
+    end(chunk) { this.body = String(chunk ?? ''); this.ended = true; },
+    json() { return JSON.parse(this.body); },
+  };
+}
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+/* ── mock：一个像样的宿主 ctx（webServer / configEditor / tools / connection）── */
+
+/**
+ * 假宿主：**宿主那道闸**也做成可注入的（宿主有两代锁，见 opts.lock）。
+ *
+ * ★ `calls` 记下每一个被调过的写路径方法（entries / edit）——
+ *   「拒绝时没走到写配置那段逻辑」这条断言就是靠它（不是靠「配置没变」间接猜）。
+ *
+ * @param {object} [opts]
+ * @param {Function} [opts.gate] 宿主那道闸：老锁返回 undefined = 放行、数字 = 拒绝；
+ *        新锁返回 { rejection: 状态码 } = 拒绝、{ peer: … } = 放行
+ * @param {boolean} [opts.withConnection] 宿主有没有 connection 服务（false = 没有闸）
+ * @param {'old'|'new'|'both'|'none'} [opts.lock] 宿主给的是哪把锁：
+ *        old = 只有 connection.requestRejection（宿主第一代）
+ *        new = 只有 connection.admit（宿主第二代）
+ *        both = 两把都有（应当老锁优先）
+ *        none = connection 服务在，但两把锁都没有
+ * @param {Function} [opts.gateOld] lock='both' 时老锁的返回值（默认用 gate）
+ * @param {Function} [opts.gateNew] lock='both' 时新锁的返回值（默认用 gate）
+ */
+function makeHost({ gate = () => undefined, withConnection = true, lock = 'old', gateOld, gateNew } = {}) {
+  const opts_gateOld = gateOld;
+  const opts_gateNew = gateNew;
+  const calls = [];
+  const editCalls = [];
+  const registered = [];
+  const warns = [];
+  const entry = {
+    options: {
+      id: 'dsh-tool-visibility',
+      config: { hiddenTools: [], narrow: true },
+    },
+  };
+  const editor = {
+    entries: () => {
+      calls.push('entries');
+      return [entry];
+    },
+    edit: async (target, updater) => {
+      calls.push('edit');
+      const next = updater(target.options.config);
+      editCalls.push({ entry: target, next });
+      target.options.config = { ...target.options.config, ...next };
+    },
+  };
+  const webServer = { register: (route) => { registered.push(route); } };
+  // ★ 宿主给的是哪把锁：老锁 requestRejection / 新锁 admit / 两把都有 / 两把都没有
+  const oldGate = typeof (opts_gateOld ?? gate) === 'function' ? (opts_gateOld ?? gate) : () => undefined;
+  const newGate = typeof (opts_gateNew ?? gate) === 'function' ? (opts_gateNew ?? gate) : () => undefined;
+  const oldLock = { requestRejection: oldGate };
+  const newLock = { admit: newGate };
+  let connection = null;
+  if (withConnection) {
+    if (lock === 'old') connection = oldLock;
+    else if (lock === 'new') connection = newLock;
+    else if (lock === 'both') connection = { ...oldLock, ...newLock };
+    else connection = {};
+  }
+  const ctx = {
+    get: (key) => {
+      if (key === 'configEditor') return editor;
+      if (key === 'webServer') return webServer;
+      if (key === 'connection') return connection;
+      return undefined;
+    },
+    fiber: { entry },
+    effect: (fn) => { fn(); return () => {}; },
+    logger: { warn: () => {}, info: () => {} },
+    tools: { schemas: () => [{ name: 'ops_bash' }] },
+  };
+  return { ctx, editor, entry, calls, editCalls, registered, warns, connection };
+}
+
+/**
+ * 把路由挂到假宿主上，返回它的 handler。
+ * ★ warn 会被**记进 host.warns**（门锁缺失那条日志的内容要拿来断言）。
+ */
+function mount(host, register = registerSettingsRoute) {
+  register({
+    ctx: host.ctx,
+    current: { hiddenTools: [] },
+    packageName: 'dsh-tool-visibility',
+    warn: (...args) => { host.warns.push(String(args[0] ?? '')); },
+    info: () => {},
+  });
+  return host.registered[0].handler;
+}
+
+async function post(handler, changes = { hiddenTools: ['ops_bash'] }) {
+  const req = makeReq({ method: 'POST', headers: { 'content-type': 'application/json' } });
+  const res = makeRes();
+  handler(req, res);
+  req.feed(JSON.stringify({ changes }));
+  await tick();
+  return res;
+}
+
+async function get(handler) {
+  const req = makeReq({ method: 'GET', headers: {} });
+  const res = makeRes();
+  handler(req, res);
+  await tick();
+  return res;
+}
+
+/** POST 并把 req 一起带回来（要断言「连 body 都没读」）。 */
+async function postWithReq(handler, changes = { hiddenTools: ['ops_bash'] }) {
+  const req = makeReq({ method: 'POST', headers: { 'content-type': 'application/json' } });
+  const res = makeRes();
+  handler(req, res);
+  req.feed(JSON.stringify({ changes }));
+  await tick();
+  return { res, req };
+}
+
+/* ═══════════════ ① 有会话 ⇒ 正常走通（返回原本的成功响应）══════════════════ */
+
+console.log('');
+console.log('① 有会话（宿主那道闸放行）：照旧走通，返回原本的成功响应');
+
+const admitted = makeHost({ gate: () => undefined });
+const admittedHandler = mount(admitted);
+
+const admittedGet = await get(admittedHandler);
+check('①.1 GET 200', admittedGet.statusCode === 200, `${admittedGet.statusCode} ${admittedGet.body}`);
+check('①.2 GET 的回包结构没变（ok / value / routeRegistered / ownership / restrictableNames）',
+  admittedGet.json().ok === true
+  && admittedGet.json().routeRegistered === true
+  && admittedGet.json().value && typeof admittedGet.json().value === 'object'
+  && admittedGet.json().ownership && typeof admittedGet.json().ownership === 'object'
+  && 'restrictableNames' in admittedGet.json(),
+  admittedGet.body);
+
+const admittedPost = await post(admittedHandler);
+check('①.3 POST 200', admittedPost.statusCode === 200, `${admittedPost.statusCode} ${admittedPost.body}`);
+check('①.4 成功响应结构没变（ok / value / routeRegistered）',
+  admittedPost.json().ok === true
+  && admittedPost.json().routeRegistered === true
+  && admittedPost.json().value && typeof admittedPost.json().value === 'object',
+  admittedPost.body);
+check('①.5 写盘照旧走 configEditor.edit（恰好一次）',
+  admitted.editCalls.length === 1, String(admitted.editCalls.length));
+
+/* ═══════════════ ② 没有会话 ⇒ 被拒，且一个字都没写 ═════════════════════════ */
+
+console.log('');
+console.log('② 没有会话（宿主那道闸给 401）：必须被拒，而且一个字都没写');
+
+const noSession = makeHost({ gate: () => 401 });
+const noSessionHandler = mount(noSession);
+
+check('②.0 ★ 假宿主的 connection 上**只有老锁** requestRejection（没有 admit）',
+  Object.keys(noSession.connection).join(',') === 'requestRejection',
+  `connection 上的字段：${Object.keys(noSession.connection).join(',')}`);
+
+const { res: rejectedPost, req: rejectedReq } = await postWithReq(noSessionHandler);
+check('②.1 状态码就是宿主给的 401', rejectedPost.statusCode === 401, `${rejectedPost.statusCode} ${rejectedPost.body}`);
+check('②.2 回包是最小 JSON（ok:false + 一个错误码 + 中文说明）',
+  rejectedPost.json().ok === false
+  && typeof rejectedPost.json().error === 'string'
+  && /[一-龥]/.test(String(rejectedPost.json().detail)),
+  rejectedPost.body);
+check('②.3 ★ 一个字都没写（configEditor.edit 一次都没被调）',
+  noSession.editCalls.length === 0, String(noSession.editCalls.length));
+check('②.4 ★ 根本没走到写配置那段逻辑（连 entries 都没被调过）',
+  noSession.calls.length === 0, JSON.stringify(noSession.calls));
+check('②.7 ★ 连请求 body 都没读（req.on("data") 注册次数 = 0）',
+  rejectedReq.listenerCount('data') === 0, String(rejectedReq.listenerCount('data')));
+
+const rejectedGet = await get(noSessionHandler);
+check('②.5 GET 也被拒（读也不给）', rejectedGet.statusCode === 401, `${rejectedGet.statusCode} ${rejectedGet.body}`);
+check('②.6 ★ GET 没泄露任何配置',
+  !/hiddenTools/.test(rejectedGet.body) && !/"value"/.test(rejectedGet.body), rejectedGet.body);
+
+/* ═══════════════ ③ 403（来源不可信）⇒ 同样被拒 ═══════════════════════════ */
+
+console.log('');
+console.log('③ 没有会话（宿主那道闸给 403，来源不可信）：同样被拒');
+
+const untrusted = makeHost({ gate: () => 403 });
+const untrustedHandler = mount(untrusted);
+
+const forbiddenPost = await post(untrustedHandler);
+check('③.1 状态码就是宿主给的 403', forbiddenPost.statusCode === 403, `${forbiddenPost.statusCode} ${forbiddenPost.body}`);
+check('③.2 ★ 一个字都没写', untrusted.editCalls.length === 0, String(untrusted.editCalls.length));
+check('③.3 ★ 根本没走到写配置那段逻辑',
+  untrusted.calls.length === 0, JSON.stringify(untrusted.calls));
+
+/* ═══════════════ ④ 拿不到闸 ⇒ 503，不裸放行 ═══════════════════════════════ */
+
+console.log('');
+console.log('④ 拿不到闸（宿主没有 connection 服务）：503 拒绝，不是 200');
+
+const noGate = makeHost({ withConnection: false });
+const noGateHandler = mount(noGate);
+
+const noGatePost = await post(noGateHandler);
+check('④.1 状态码是 503（**不是** 200）', noGatePost.statusCode === 503, `${noGatePost.statusCode} ${noGatePost.body}`);
+check('④.2 错误码是 no-host-gate', noGatePost.json().error === 'no-host-gate', noGatePost.body);
+check('④.3 回包里有明确原因（中文说明）',
+  /[一-龥]/.test(String(noGatePost.json().detail)) && String(noGatePost.json().detail).length > 5,
+  noGatePost.body);
+check('④.4 ★ 一个字都没写', noGate.editCalls.length === 0, String(noGate.editCalls.length));
+const noGateGet = await get(noGateHandler);
+check('④.5 GET 也是 503（读也不放行）', noGateGet.statusCode === 503, `${noGateGet.statusCode} ${noGateGet.body}`);
+
+/* ═══════════════ ⑤ 反向检验：门锁被删 ⇒ 上面那些断言必红 ══════════════════ */
+
+console.log('');
+console.log('⑤ 反向检验：把门锁那几行删掉，同样的请求就畅通无阻（证明上面那些断言钉的真是门锁）');
+
+const GATE_BLOCK_START = '    // ★★★ 宿主准入层';
+const GATE_BLOCK_END = '    if (!isLoopback(req))';
+
+/**
+ * 造一个「门锁被删掉」的变异副本（只写系统临时目录，不碰仓库）。
+ * @returns {{dir?: string, error?: string}}
+ */
+function buildMutant() {
+  const source = path.join(REPO, 'lib', 'settings-route.js');
+  const src = fs.readFileSync(source, 'utf8');
+  const start = src.indexOf(GATE_BLOCK_START);
+  const end = src.indexOf(GATE_BLOCK_END);
+  if (start === -1) return { error: '没找到门锁那段代码的起点（实现改了？变异没做成 ⇒ 断言会空转）' };
+  if (end === -1 || end <= start) return { error: '没找到门锁那段代码的终点（实现改了？变异没做成 ⇒ 断言会空转）' };
+  const mutated = src.slice(0, start) + src.slice(end);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolvis-route-admit-'));
+  fs.cpSync(path.join(REPO, 'lib'), path.join(dir, 'lib'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'lib', 'settings-route.js'), mutated);
+  return { dir };
+}
+
+const mutant = buildMutant();
+check('⑤.1 变异副本造出来了（门锁那段真的被删掉）', !mutant.error, mutant.error || 'ok');
+
+if (!mutant.error) {
+  const mutantModule = await import(pathToFileURL(path.join(mutant.dir, 'lib', 'settings-route.js')).href);
+  const mutantHost = makeHost({ gate: () => 401 });
+  const mutantHandler = mount(mutantHost, mutantModule.registerSettingsRoute);
+  const mutantPost = await post(mutantHandler);
+  check('⑤.2 ★ 删掉门锁后，「没有会话」的请求拿到了 200（⇒ ②.1 那条断言会红）',
+    mutantPost.statusCode === 200, `${mutantPost.statusCode} ${mutantPost.body}`);
+  check('⑤.3 ★ 删掉门锁后，配置真的被写了（⇒ ②.3 / ②.4 那两条断言会红）',
+    mutantHost.editCalls.length === 1 && mutantHost.calls.length > 0,
+    `edit=${mutantHost.editCalls.length} calls=${JSON.stringify(mutantHost.calls)}`);
+
+  const mutantNoGate = makeHost({ withConnection: false });
+  const mutantNoGateHandler = mount(mutantNoGate, mutantModule.registerSettingsRoute);
+  const mutantNoGatePost = await post(mutantNoGateHandler);
+  check('⑤.4 ★ 删掉门锁后，没有闸也照样放行 200（⇒ ④.1 那条断言会红）',
+    mutantNoGatePost.statusCode === 200, `${mutantNoGatePost.statusCode} ${mutantNoGatePost.body}`);
+
+  fs.rmSync(mutant.dir, { recursive: true, force: true });
+}
+
+/* ═══════════════ ⑥ 版本范围只有一个来源（现读 package.json 的 engines.dsh）══ */
+
+console.log('');
+console.log('⑥ 版本范围只有一个来源：现读 package.json 的 engines.dsh，代码里不写死任何版本号');
+
+// ★ 这里是**现读**：脚本里不写死任何一个版本号（写死了这条断言就白写）。
+const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'));
+const engineRange = pkg?.engines?.dsh;
+check('⑥.1 package.json 里确实有 engines.dsh（这条断言才有东西可对）',
+  typeof engineRange === 'string' && engineRange.trim() !== '',
+  JSON.stringify(pkg?.engines));
+
+/** 文案里出现的所有版本号（x.y.z 形态）。 */
+const versionTokens = (text) => [...new Set(String(text).match(/\d+\.\d+\.\d+/g) || [])];
+
+// 门锁缺失时那条 warn（内容现读一次 engines.dsh 写进去）
+const warnHost = makeHost({ withConnection: false });
+const warnHandler = mount(warnHost);
+await post(warnHandler);
+const gateWarn = warnHost.warns.find((w) => w.includes('准入闸')) || '';
+
+check('⑥.2 门锁缺失时确实 warn 了（前提）', gateWarn !== '', JSON.stringify(warnHost.warns));
+check('⑥.3 ★ warn 文本里出现的版本范围 === package.json 里 engines.dsh 的原值',
+  gateWarn.includes(engineRange), `${gateWarn}（要找的是 ${engineRange}）`);
+const extraVersions = versionTokens(gateWarn).filter((v) => !engineRange.includes(v));
+check('⑥.4 ★ warn 文本里没有 engines.dsh 之外的版本号（不许出现第二个来源）',
+  extraVersions.length === 0, `多出来的：${extraVersions.join('、')}`);
+
+/* ── 退化路径：读不到 package.json / engines.dsh 缺失 ⇒ 不抛错、文案不给版本号 ── */
+/* ★ 用**临时副本**做（一个字节都不碰仓库）：把 lib/ 拷到临时目录，根下**不放** package.json。 */
+
+const degradeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolvis-route-degrade-'));
+fs.cpSync(path.join(REPO, 'lib'), path.join(degradeDir, 'lib'), { recursive: true });
+const noPkgModule = await import(pathToFileURL(path.join(degradeDir, 'lib', 'settings-route.js')).href);
+check('⑥.5 ★ 根下没有 package.json 时模块照样能加载（不许因此加载失败）',
+  typeof noPkgModule.readHostEngineRange === 'function', '导入失败');
+check('⑥.6 ★ 没有 package.json 时 readHostEngineRange() 返回 undefined（不抛错）',
+  noPkgModule.readHostEngineRange() === undefined, String(noPkgModule.readHostEngineRange()));
+const degradedText = noPkgModule.describeHostRequirement();
+check('⑥.7 ★ 退化文案里不含任何版本号',
+  versionTokens(degradedText).length === 0, degradedText);
+check('⑥.8 ★ 退化文案仍然说清了版本范围去哪儿看',
+  degradedText.includes('engines.dsh'), degradedText);
+fs.rmSync(degradeDir, { recursive: true, force: true });
+
+// engines.dsh 缺失（package.json 在，但里面没有 engines.dsh）
+const noEnginesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolvis-route-degrade2-'));
+fs.cpSync(path.join(REPO, 'lib'), path.join(noEnginesDir, 'lib'), { recursive: true });
+fs.writeFileSync(
+  path.join(noEnginesDir, 'package.json'),
+  JSON.stringify({ name: 'dsh-tool-visibility', version: '0.0.0', type: 'module' }),
+);
+const noEnginesModule = await import(pathToFileURL(path.join(noEnginesDir, 'lib', 'settings-route.js')).href);
+check('⑥.9 ★ engines.dsh 缺失时返回 undefined（不抛错）',
+  noEnginesModule.readHostEngineRange() === undefined, String(noEnginesModule.readHostEngineRange()));
+check('⑥.10 ★ engines.dsh 缺失时文案退化成不含版本号的说明',
+  versionTokens(noEnginesModule.describeHostRequirement()).length === 0,
+  noEnginesModule.describeHostRequirement());
+fs.rmSync(noEnginesDir, { recursive: true, force: true });
+
+/* ── 敏感性证明：这个断言不是「碰巧对」，而是**真的现读** ────────────────── */
+/* ★ 再造一个临时副本：它的 package.json 里 engines.dsh 换成**别的**值。
+ *   副本里的那条 warn 必须显示**副本那份**的值（而不是本仓的值、也不是某个写死的版本）。
+ *   ⇒ 如果哪天有人把版本号写回代码里，这条断言当场变红。 */
+
+const otherRange = '>=7.7.7-0 <7.7.8-0';
+const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolvis-route-otherrange-'));
+fs.cpSync(path.join(REPO, 'lib'), path.join(otherDir, 'lib'), { recursive: true });
+fs.writeFileSync(
+  path.join(otherDir, 'package.json'),
+  JSON.stringify(
+    { name: 'dsh-tool-visibility', version: '0.0.0', type: 'module', engines: { dsh: otherRange } },
+    null,
+    2,
+  ),
+);
+const otherModule = await import(pathToFileURL(path.join(otherDir, 'lib', 'settings-route.js')).href);
+const otherHost = makeHost({ withConnection: false });
+const otherHandler = mount(otherHost, otherModule.registerSettingsRoute);
+await post(otherHandler);
+const otherWarn = otherHost.warns.find((w) => w.includes('准入闸')) || '';
+check('⑥.11 ★ ★ 版本范围是**现读**的：副本 package.json 写了别的范围，warn 就显示那个范围',
+  otherWarn.includes(otherRange), `${otherWarn}（要找的是 ${otherRange}）`);
+check('⑥.12 ★ warn 显示的是副本那份范围，不是本仓的（没被写死的那份盖住）',
+  !otherWarn.includes(engineRange), otherWarn);
+fs.rmSync(otherDir, { recursive: true, force: true });
+
+/* ── 源码里不许出现任何写死的版本号（127.0.0.1 是回环字面量，不算） ────── */
+
+const routeSrc = fs.readFileSync(path.join(REPO, 'lib', 'settings-route.js'), 'utf8')
+  // ★ 先把回环字面量剔掉（它们是 IP，不是版本号）
+  .replace(/::ffff:127\.0\.0\.1/g, '')
+  .replace(/127\.0\.0\.1/g, '');
+const hardcoded = versionTokens(routeSrc);
+check('⑥.13 ★ lib/settings-route.js 里没有任何写死的版本号（版本范围只有一个来源）',
+  hardcoded.length === 0, `写死的：${hardcoded.join('、')}`);
+
+/* ═══════════════ ⑦ 断言有牙：把版本写死回实现 ⇒ ⑥ 那几条当场变红 ═══════ */
+
+console.log('');
+console.log('⑦ 断言有牙：造一份「把版本号写死回实现」的副本 ⇒ ⑥.3 / ⑥.13 那几条当场变红');
+
+const hardDir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolvis-route-hardcoded-'));
+fs.cpSync(path.join(REPO, 'lib'), path.join(hardDir, 'lib'), { recursive: true });
+// ★ 副本的 package.json 与本仓**一模一样**（同一个 engines.dsh）——
+//   于是「差别」只剩一处：代码把版本写死了。
+fs.writeFileSync(
+  path.join(hardDir, 'package.json'),
+  JSON.stringify({ name: pkg.name, version: pkg.version, type: 'module', engines: pkg.engines }, null, 2),
+);
+const hardSrcPath = path.join(hardDir, 'lib', 'settings-route.js');
+const hardSrc = fs.readFileSync(hardSrcPath, 'utf8')
+  .replace('${describeHostRequirement()}', '宿主需要 DSH >=1.2.3');
+if (hardSrc === fs.readFileSync(hardSrcPath, 'utf8')) {
+  check('⑦.1 变异副本造出来了（版本被写死）', false, '没找到要替换的那处（实现改了？）');
+} else {
+  check('⑦.1 变异副本造出来了（版本被写死）', true);
+  fs.writeFileSync(hardSrcPath, hardSrc);
+  const hardModule = await import(pathToFileURL(hardSrcPath).href);
+  const hardHost = makeHost({ withConnection: false });
+  const hardHandler = mount(hardHost, hardModule.registerSettingsRoute);
+  await post(hardHandler);
+  const hardWarn = hardHost.warns.find((w) => w.includes('准入闸')) || '';
+
+  check('⑦.2 ★ 写死时 warn 里显示的是**写死的那个版本**，不是 package.json 里的',
+    hardWarn.includes('>=1.2.3') && !hardWarn.includes(engineRange), hardWarn);
+  check('⑦.3 ★ ⇒ ⑥.3「warn 的版本范围 === engines.dsh 原值」在写死时**会红**',
+    !hardWarn.includes(engineRange), hardWarn);
+  const hardTokens = versionTokens(hardSrc.replace(/::ffff:127\.0\.0\.1/g, '').replace(/127\.0\.0\.1/g, ''));
+  check('⑦.4 ★ ⇒ ⑥.13「源码里没有写死的版本号」在写死时**也会红**',
+    hardTokens.length > 0, `抓到的：${hardTokens.join('、')}`);
+}
+fs.rmSync(hardDir, { recursive: true, force: true });
+
+/* ═══════════════ ⑧ 全仓扫描：宿主版本要求只有一个来源 ═════════════════════ */
+
+console.log('');
+console.log('⑧ 全仓扫描：哪些地方写了宿主版本要求，逐处对 engines.dsh');
+
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage']);
+const MAX_BYTES = 4 * 1024 * 1024;
+
+/** 递归列出仓库里的文本文件（跳过 node_modules/.git 等）。 */
+function walkTextFiles(root, out = []) {
+  let entries = [];
+  try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { return out; }
+  for (const entry of entries) {
+    const full = path.join(root, entry.name);
+    if (entry.isDirectory()) {
+      if (SKIP_DIRS.has(entry.name)) continue;
+      walkTextFiles(full, out);
+    } else if (entry.isFile()) {
+      try {
+        if (fs.statSync(full).size <= MAX_BYTES) out.push(full);
+      } catch { /* 读不到就当没有 */ }
+    }
+  }
+  return out;
+}
+
+const rel = (file) => path.relative(REPO, file).split(path.sep).join('/');
+const engineLiteralHits = [];
+const hostVersionMentions = [];
+/** 每一处「写了版本号」的行，连同它与 engines.dsh 的关系。 */
+const versionLines = [];
+for (const file of walkTextFiles(REPO)) {
+  let text = '';
+  try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+  // ★ 记住「当前这一项的 label」：Issue 模板里 placeholder 属于它上面那个 label
+  let lastLabel = '';
+  text.split('\n').forEach((line, index) => {
+    const labelMatch = line.match(/label:\s*(.+)$/);
+    if (labelMatch) lastLabel = labelMatch[1].trim();
+    const where = `${rel(file)}:${index + 1}`;
+    if (engineRange && line.includes(engineRange)) engineLiteralHits.push(where);
+    if (/宿主需要|宿主版本|engines\.dsh|DSH\s*[≥>]/.test(line)) {
+      hostVersionMentions.push(`${where}  ${line.trim().slice(0, 120)}`);
+    }
+    // ★ 这一行写了版本号吗？写了就判它与 engines.dsh 的关系
+    const tokens = versionTokens(line.replace(/::ffff:127\.0\.0\.1/g, '').replace(/127\.0\.0\.1/g, ''));
+    if (tokens.length === 0) return;
+    // ★ 只把**真在讲宿主版本**的行当宿主版本提法（别把插件包名里的 dsh-*、本插件自己的版本号算进来）
+    const hostWording = /宿主版本|宿主需要|DSH\s*版本|engines\.dsh|DSH\s*[≥>]|需要\s*DSH/.test(line);
+    const templatePlaceholder = where.includes('ISSUE_TEMPLATE') && /placeholder/.test(line)
+      && /DSH/.test(lastLabel);
+    const isSelfFixture = where.startsWith('scripts/verify-route-admit.mjs');
+    let verdict;
+    if (isSelfFixture) {
+      verdict = '本脚本的测试夹具（故意的假值，不是宿主要求）';
+    } else if (engineRange && line.includes(engineRange)) {
+      verdict = '一致（这一行就是 engines.dsh 本身 —— 唯一来源）';
+    } else if (hostWording) {
+      verdict = '⚠ 与 engines.dsh 不一致（这一行在讲宿主版本，但版本号不是 engines.dsh 的那个）——请队长裁决';
+    } else if (templatePlaceholder) {
+      verdict = '⚠ 宿主版本示例值（Issue 模板让填表人写的 DSH 版本）——不在 engines.dsh 范围内，请队长裁决';
+    } else {
+      verdict = '不是宿主要求（别的语境：插件包版本 / 本插件版本 / 工具版本等）';
+    }
+    versionLines.push(`${where}  [${tokens.join('、')}] ${verdict}  ${line.trim().slice(0, 100)}`);
+  });
+}
+
+console.log(`   —— engines.dsh 的值（${engineRange}）在全仓出现在这些地方：`);
+for (const hit of engineLiteralHits) console.log(`      ${hit}`);
+console.log('   —— 全仓每一处写了版本号的行，以及它与 engines.dsh 是否一致：');
+for (const line of versionLines) console.log(`      ${line}`);
+console.log('   —— 提到宿主版本但没写版本号的地方（不与 engines.dsh 冲突）：');
+for (const mention of hostVersionMentions) console.log(`      ${mention}`);
+
+check('⑧.1 ★ engines.dsh 的值在全仓**只有一处**（package.json 本身）——没有第二个来源',
+  engineLiteralHits.length === 1 && engineLiteralHits[0].startsWith('package.json:'),
+  JSON.stringify(engineLiteralHits));
+const libHardcoded = hostVersionMentions.filter((m) => m.startsWith('lib/'))
+  .filter((m) => /DSH\s*[≥>]=?\s*\d/.test(m));
+check('⑧.2 ★ lib/ 下没有任何写死的宿主版本提法（DSH + 具体版本号）',
+  libHardcoded.length === 0, JSON.stringify(libHardcoded));
+const conflicts = versionLines.filter((l) => l.includes('⚠'));
+console.log(`   —— 与 engines.dsh **不一致**的版本提法：${conflicts.length} 处`);
+for (const conflict of conflicts) console.log(`      ${conflict}`);
+
+/* ═══════════════ ⑨ 宿主第二代授权层：connection.admit ═════════════════════ */
+
+console.log('');
+console.log('⑨ 新锁（宿主第二代授权层：connection.admit）：门锁同样生效');
+
+// admit 说 { rejection: 401 } ⇒ 401
+const new401 = makeHost({ lock: 'new', gate: () => ({ rejection: 401 }) });
+const new401Out = await postWithReq(mount(new401));
+check('⑨.1 admit 说 {rejection:401} ⇒ 答复 401', new401Out.res.statusCode === 401,
+  `${new401Out.res.statusCode} ${new401Out.res.body}`);
+check('⑨.2 ★ 一个字都没写', new401.editCalls.length === 0, String(new401.editCalls.length));
+check('⑨.3 ★ 根本没走到写配置那段逻辑', new401.calls.length === 0, JSON.stringify(new401.calls));
+check('⑨.4 ★ 连请求 body 都没读（data 监听者 0 个）', new401Out.req.listenerCount('data') === 0,
+  String(new401Out.req.listenerCount('data')));
+
+// admit 说 { rejection: 403 } ⇒ 403
+const new403 = makeHost({ lock: 'new', gate: () => ({ rejection: 403 }) });
+const new403Res = await post(mount(new403));
+check('⑨.5 admit 说 {rejection:403} ⇒ 答复 403', new403Res.statusCode === 403,
+  `${new403Res.statusCode} ${new403Res.body}`);
+check('⑨.6 ★ 一个字都没写', new403.editCalls.length === 0, String(new403.editCalls.length));
+
+// admit 说 { peer: … } ⇒ 放行，正常读写
+const newPeer = makeHost({ lock: 'new', gate: () => ({ peer: { id: 'peer-1' } }) });
+const newPeerHandler = mount(newPeer);
+const newPeerGet = await get(newPeerHandler);
+check('⑨.7 admit 说 {peer:…} ⇒ 放行，GET 200', newPeerGet.statusCode === 200,
+  `${newPeerGet.statusCode} ${newPeerGet.body}`);
+const newPeerPost = await post(newPeerHandler);
+check('⑨.8 放行后 POST 200', newPeerPost.statusCode === 200, `${newPeerPost.statusCode} ${newPeerPost.body}`);
+check('⑨.9 放行后写盘照旧走 configEditor.edit（恰好一次）', newPeer.editCalls.length === 1,
+  String(newPeer.editCalls.length));
+
+// 两把锁都有 ⇒ 老锁优先
+const bothLocks = makeHost({ lock: 'both', gateOld: () => 401, gateNew: () => ({ rejection: 403 }) });
+const bothRes = await post(mount(bothLocks));
+check('⑨.10 ★ 两把锁都有 ⇒ 老锁优先（老锁的 401 生效，不是新锁的 403）',
+  bothRes.statusCode === 401, `${bothRes.statusCode} ${bothRes.body}`);
+
+// admit 返回不认识的形状 ⇒ fail-closed（拒绝，不是放行）
+const weirdAdmit = makeHost({ lock: 'new', gate: () => ({ what: 'ever' }) });
+const weirdRes = await post(mount(weirdAdmit));
+check('⑨.11 ★ admit 返回不认识的形状 ⇒ 拒绝（403），不许当成放行',
+  weirdRes.statusCode === 403, `${weirdRes.statusCode} ${weirdRes.body}`);
+check('⑨.12 ★ 一个字都没写', weirdAdmit.editCalls.length === 0, String(weirdAdmit.editCalls.length));
+
+// admit 自己抛错 ⇒ fail-closed（403）
+const throwingAdmit = makeHost({ lock: 'new', gate: () => { throw new Error('host bug'); } });
+const throwingRes = await post(mount(throwingAdmit));
+check('⑨.13 ★ admit 抛错 ⇒ 拒绝（403），不许当成放行', throwingRes.statusCode === 403,
+  `${throwingRes.statusCode} ${throwingRes.body}`);
+check('⑨.14 ★ 一个字都没写', throwingAdmit.editCalls.length === 0, String(throwingAdmit.editCalls.length));
+
+// connection 服务在，但两把锁都没有 ⇒ 503（fail-closed 不许放松）
+const noLockAtAll = makeHost({ lock: 'none' });
+const noLockRes = await post(mount(noLockAtAll));
+check('⑨.15 两把锁都没有 ⇒ 503 no-host-gate', noLockRes.statusCode === 503
+  && noLockRes.json().error === 'no-host-gate', `${noLockRes.statusCode} ${noLockRes.body}`);
+check('⑨.16 ★ 一个字都没写', noLockAtAll.editCalls.length === 0, String(noLockAtAll.editCalls.length));
+
+/* ═══════════════ ⑩ fail-closed：只有 undefined / null 才放行 ═══════════════ */
+
+console.log('');
+console.log('⑩ fail-closed：闸的返回值只要不是 undefined / null，一律当拒绝');
+
+const nonNumeric = [
+  ['字符串', 'nope'],
+  ['对象', { rejection: 401 }],
+  ['true', true],
+  ['数字 200', 200],
+  ['数字 0', 0],
+];
+for (const [label, value] of nonNumeric) {
+  const host = makeHost({ lock: 'old', gate: () => value });
+  const res = await post(mount(host));
+  check(`⑩ 闸返回${label} ⇒ 拒绝（403），不许当成放行`, res.statusCode === 403,
+    `${res.statusCode} ${res.body}`);
+  check(`⑩ 闸返回${label} ⇒ 一个字都没写`, host.editCalls.length === 0, String(host.editCalls.length));
+}
+
+for (const [label, value] of [['undefined', undefined], ['null', null]]) {
+  const host = makeHost({ lock: 'old', gate: () => value });
+  const res = await post(mount(host));
+  check(`⑩ 闸返回${label} ⇒ 放行（唯一的放行条件）`, res.statusCode === 200,
+    `${res.statusCode} ${res.body}`);
+}
+
+for (const code of [400, 401, 403, 500, 599]) {
+  const host = makeHost({ lock: 'old', gate: () => code });
+  const res = await post(mount(host));
+  check(`⑩ 闸返回 ${code} ⇒ 原样回传该状态码`, res.statusCode === code,
+    `${res.statusCode} ${res.body}`);
+}
+
+console.log('');
+console.log(failures === 0
+  ? '结论：PASS（有会话走通 / 没会话被拒且一个字没写 / 没闸回 503 / 删掉门锁必红 / 版本范围只有一个来源 / 写死版本必被抓住 / 全仓只有一个来源 / 新锁 admit 同样生效 / fail-closed 只有 undefined-null 放行，九段全对）'
+  : `结论：FAIL（${failures} 条断言没过）`);
+process.exit(failures === 0 ? 0 : 1);

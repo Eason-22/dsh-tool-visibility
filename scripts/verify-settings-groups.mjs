@@ -1356,7 +1356,13 @@ const SELECTION_F = { hiddenTools: ['alpha_four'] };
 
 // ── 接线：宿主那条 GET 路由（lib/settings-route.js）真的回 restrictableNames ──
 // ★ 假的 ctx：给一个能立刻注册成功的 webServer（不给 ⇒ 路由会每 2 秒重试 30 次，进程退不出来）。
-const fakeRouteCtx = { webServer: { register: () => {} } };
+// ★★ 2026-12-10：还得给一道**假的宿主准入闸**（connection.requestRejection 返回 undefined = 放行）——
+//   真宿主上这条路由归宿主那道闸管（裸 webServer 上的 exact 路由，宿主自己的 /api 围栏看不到它；
+//   门锁本身怎么验 ⇒ scripts/verify-route-admit.mjs）。
+const fakeRouteCtx = {
+  webServer: { register: () => {} },
+  connection: { requestRejection: () => undefined },
+};
 const fakeRoute = registerSettingsRoute({
   ctx: fakeRouteCtx,
   current: { hiddenTools: [] },

@@ -6,7 +6,7 @@
 #   红的是「环境不具备」，不是「代码坏了」—— 那种红留在 CI 里只会让人忽略 CI。
 #     verify-live-narrow  —— 要 runtime.json（宿主真的收窄过一次）+ 会话归档里的 request/header
 #     verify-protect-list  —— 要宿主真实的工具表（要定位到装着本插件的 profile/node_modules）
-#   这两条在维护者的机器上跑 `npm test`（50 条全跑，退出码非 0 即不过）。
+#   这两条在维护者的机器上跑 `npm test`（51 条全跑，退出码非 0 即不过）。
 #
 # ★ 排除名单必须与本文件一起改：宿主条件变了（CI 能拿到宿主了）就把这两条加回来。
 #
@@ -31,7 +31,7 @@ cd "$(dirname "$0")/../.." || exit 1
 #   verify-ownership-live       —— 要宿主真实的归属数据
 #   verify-package-origin ⑤-a   —— 要真装着那个插件才能读到它自己声明的工具名
 #   verify-volatile-form        —— 读宿主写下的运行期读数
-# 本地 `npm test` 仍然跑全部 50 条（不跳），宿主条件变了就把它们加回来。
+# 本地 `npm test` 仍然跑全部 51 条（不跳），宿主条件变了就把它们加回来。
 HOST_ONLY="verify-live-narrow.mjs verify-protect-list.mjs verify-artifact-freshness.mjs verify-host-table-epoch.mjs verify-config-schema.mjs verify-default-all-resident.mjs verify-profile-overlay.mjs verify-host-link.mjs verify-ownership-live.mjs verify-package-origin.mjs verify-volatile-form.mjs"
 
 # 失败行的识别口径：与 scripts/run-all-checks.mjs 一致

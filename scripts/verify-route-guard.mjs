@@ -104,6 +104,10 @@ function makeHost({ toolNames = null, schemasThrows = false } = {}) {
     get: (key) => {
       if (key === 'configEditor') return editor;
       if (key === 'webServer') return webServer;
+      // ★ 2026-12-10：宿主那道**准入闸**（放行：返回 undefined）。
+      //   真宿主上这条路由归它管（裸 webServer 上的 exact 路由，宿主自己的 /api 围栏看不到它）——
+      //   门锁本身怎么验 ⇒ scripts/verify-route-admit.mjs。
+      if (key === 'connection') return { requestRejection: () => undefined };
       return undefined;
     },
     fiber: { entry },
