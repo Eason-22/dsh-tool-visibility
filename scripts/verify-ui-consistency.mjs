@@ -63,6 +63,7 @@ import { fileURLToPath } from 'node:url';
 import {
   PAGE_COPY,
   PAGE_COPY_EN,
+  STATS_ROUTE_PATH,
   buildGroups,
   buildRows,
   buildViewModel,
@@ -72,6 +73,7 @@ import {
   localTodayKey,
   materializeSelection,
   pageCopy,
+  registerSettingsSection,
   renderToHtml,
   resolveLanguageTag,
   selectionFromConfig,
@@ -278,6 +280,16 @@ const MUTATIONS = [
     //   ⑦.6（收不掉的名字必须在宿主本轮工具表里）与 ⑧.2（真实快照回归）跟着红。
     expect: '⑦.1 归属表里有、但**宿主本轮工具表里没有**的历史工具 ⇒ 不许算「收不掉」（不进「不可取消」组）'
       + ' —— 期望 「不可取消」组里没有 hist_tool，实际',
+  },
+  {
+    name: 'M16 「改天数下拉框」只记住天数的那一行（2026-12-10 t22）',
+    needle: '          setStatsDays(next);',
+    comment: '          /* 变异：这一行已删 */',
+    // ★ expect 用**失败行独有的整句**（带「期望…实际…」）——
+    //   只写标签的话，标签在 [过] 那行里也出现 ⇒ 就算没变红也会被当成抓住了（假绿）。
+    // ★ 这一行就是「改下拉框只记住天数」的**全部**实现 ——
+    //   删了它 ⇒ 下拉框不再跟着变 ⇒ ⑩.3 先红（这一段钉的是「下拉框显示立刻跟着变」）。
+    expect: '⑩.3 改了下拉框 ⇒ 下拉框显示必须立刻跟着变（不许等点统计） —— 期望 3，实际',
   },
 ];
 
@@ -714,9 +726,365 @@ function fakeDailySnapshot(days = STATS_DAYS) {
   return { days: out, lastRunAt: SNAPSHOT_AT, updatedAt: SNAPSHOT_AT };
 }
 
+/* ═══════════════ 假 React + 假宿主：把设置页组件**跑起来**（测「事件 → 行为」） ═══════════════ */
+
+/**
+ * 一个**够用就好**的 React 替身 —— 只实现这个设置页用到的四个钩子。
+ *
+ * ★ 为什么要有它（2026-12-10 t22，报障单 D-20261210-8854）：
+ *   「改下拉框会不会触发统计」这件事住在**组件的事件处理器**里 ——
+ *   只测纯函数（buildViewModel / computeStats）**测不到**它（那两条路都不经过处理器）。
+ *   ★ 它不是 React：只是让组件能跑起来、把处理器交出来给我们调用。
+ * ★ 多一个钩子都不实现（这个组件只用了 createElement / useState / useEffect / useRef）。
+ *
+ * @returns {object} React 替身 + 挂载 / 重渲染的把手
+ */
+function createFakeReact() {
+  const state = [];        // useState 的值（按调用顺序）
+  const refs = [];         // useRef 的 { current }
+  const effectDeps = [];   // 每个 effect 上一次的依赖
+  const effectCleanups = []; // 每个 effect 上一次的清理函数
+  let stateCursor = 0;
+  let refCursor = 0;
+  let effectCursor = 0;
+  let pending = [];        // 这一轮要跑的 effects
+  let dirty = false;       // 有 setState ⇒ 需要再渲染一次
+  let component = null;
+  let componentProps = null;
+  let lastTree = null;
+
+  const React = {
+    createElement(tag, props, ...children) {
+      return { tag, props: props || {}, children: children.flat(Infinity) };
+    },
+    useState(initial) {
+      const i = stateCursor++;
+      if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial;
+      const setValue = (next) => {
+        const value = typeof next === 'function' ? next(state[i]) : next;
+        if (Object.is(value, state[i])) return;
+        state[i] = value;
+        dirty = true;
+      };
+      return [state[i], setValue];
+    },
+    useRef(initial) {
+      const i = refCursor++;
+      if (!(i in refs)) refs[i] = { current: initial };
+      return refs[i];
+    },
+    useEffect(fn, deps) {
+      const i = effectCursor++;
+      const prev = effectDeps[i];
+      const changed = !prev || !deps || deps.some((d, k) => !Object.is(d, prev[k]));
+      effectDeps[i] = deps ? deps.slice() : null;
+      if (!changed) return;
+      // ★ 依赖变了 ⇒ 先跑上一次的清理（与 React 一致）—— 轮询那个 effect 的定时器才不会被留下。
+      if (typeof effectCleanups[i] === 'function') {
+        try { effectCleanups[i](); } catch { /* 清理失败不许连累渲染 */ }
+        effectCleanups[i] = null;
+      }
+      pending.push({ index: i, fn });
+    },
+  };
+
+  function render() {
+    stateCursor = 0;
+    refCursor = 0;
+    effectCursor = 0;
+    pending = [];
+    dirty = false;
+    lastTree = component(componentProps);
+    // effects 在「提交之后」才跑（与 React 一致）。
+    const effects = pending;
+    pending = [];
+    for (const item of effects) {
+      const cleanup = item.fn();
+      if (typeof cleanup === 'function') effectCleanups[item.index] = cleanup;
+    }
+    return lastTree;
+  }
+
+  /** 渲染到「没有待处理的 state 变化」为止。 */
+  function flush() {
+    let tree = render();
+    let guard = 0;
+    while (dirty && guard < 20) {
+      guard += 1;
+      tree = render();
+    }
+    return tree;
+  }
+
+  /**
+   * 异步版：等 await 里的 continuation 跑完
+   * （挂载时取数据、点「统计」时算 + 落盘，都是异步的）。
+   */
+  async function flushAsync(rounds = 8) {
+    let tree = flush();
+    for (let i = 0; i < rounds; i += 1) {
+      await new Promise((resolve) => { setTimeout(resolve, 0); });
+      tree = flush();
+    }
+    return tree;
+  }
+
+  return {
+    React,
+    mount(fn, props) { component = fn; componentProps = props; return flush(); },
+    flush,
+    flushAsync,
+    tree() { return lastTree; },
+  };
+}
+
+/**
+ * 假 React 树里按条件找节点（深度优先）。
+ *
+ * ★ 两处都要走：`node.children`（createElement 的第 2+ 个参数）
+ *   与 `node.props.children`（**视图模型渲染器把子节点塞在这里** ——
+ *   createReactRenderer 是 `h(vm.tag, props)`，子节点早就在 props 里了）。
+ *   只走一处 ⇒ 只能看见根节点，整棵树都找不着。
+ */
+function findNodes(node, predicate, out = [], seen = new WeakSet()) {
+  if (node == null || node === false) return out;
+  if (Array.isArray(node)) {
+    for (const item of node) findNodes(item, predicate, out, seen);
+    return out;
+  }
+  if (typeof node !== 'object') return out;
+  if (seen.has(node)) return out;
+  seen.add(node);
+  if (predicate(node)) out.push(node);
+  for (const child of node.children || []) findNodes(child, predicate, out, seen);
+  if (node.props && 'children' in node.props) findNodes(node.props.children, predicate, out, seen);
+  return out;
+}
+
+/** 假 React 树里某个节点的文字（字符串叶子拼起来）。 */
+function textOf(node) {
+  if (node == null || node === false) return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join('');
+  const fromProps = node.props && 'children' in node.props ? textOf(node.props.children) : '';
+  const fromKids = (node.children || []).map(textOf).join('');
+  return `${fromProps}${fromKids}`;
+}
+
+/** 这个节点有没有那个 class（className 可能是 'row row-tool' 这种多个）。 */
+function hasClass(node, cls) {
+  return String(node?.props?.className || '').split(/\s+/).includes(cls);
+}
+
+/** 某个节点的子节点（两处都算：`node.children` 与 `node.props.children`）。 */
+function childrenOf(node) {
+  const out = [...(node?.children || [])];
+  const fromProps = node?.props?.children;
+  if (fromProps !== undefined && fromProps !== null) {
+    if (Array.isArray(fromProps)) out.push(...fromProps);
+    else out.push(fromProps);
+  }
+  return out;
+}
+
+/** 工具行（class="row row-tool"）的 id 与调用次数。 */
+function toolRowsInTree(tree) {
+  return findNodes(tree, (n) => n.props?.className === 'row row-tool').map((row) => {
+    const input = findNodes(row, (n) => n.props?.['data-kind'] === 'group-tool')[0];
+    const calls = findNodes(row, (n) => hasClass(n, 'row-calls'))[0];
+    return { id: input?.props?.['data-id'] ?? '', calls: calls ? textOf(calls) : null };
+  });
+}
+
+/** 某个工具行的调用次数（找不到就是 null）。 */
+function rowCalls(rows, id) {
+  const hit = rows.find((r) => r.id === id);
+  return hit ? hit.calls : null;
+}
+
+/**
+ * 统计面板此刻的样子：下拉框选中的天数 + 面板上显示的那些字。
+ *
+ * ★ 为什么要**整个面板**一起比（而不是只比一个数）：
+ *   用户看见的是一整块面板 —— 「上次统计：N 天」、三个指标、那句「实际只有 N 天」、
+ *   排行榜表格。任何一块跟着下拉框变了，都是「改下拉框就动了统计结果」。
+ */
+function statsPanelState(tree) {
+  const panel = findNodes(tree, (n) => hasClass(n, 'stats-panel'))[0] || tree;
+  const select = findNodes(panel, (n) => n.tag === 'select' && n.props?.id === 'dt-stats-days')[0] || null;
+  const days = select
+    ? String(childrenOf(select).find((o) => o?.props?.selected)?.props?.value ?? '')
+    : '';
+  const summary = findNodes(panel, (n) => hasClass(n, 'stats-summary'))[0] || null;
+  return {
+    days,
+    summary: summary ? textOf(summary) : null,
+    metrics: findNodes(panel, (n) => hasClass(n, 'stats-metric-value')).map(textOf),
+    hints: findNodes(panel, (n) => hasClass(n, 'stats-hint')).map(textOf),
+    table: findNodes(panel, (n) => n.tag === 'tr').map(textOf),
+  };
+}
+
+/* ── 夹具：按天摊开的账（每个窗口的结果**故意不一样**） ── */
+
+/**
+ * 按天表夹具：**按天摊开**（不是把所有调用堆在昨天）——
+ * 这样「窗口 5 天」与「窗口 3 天」的结果**必然不同** ⇒
+ * 「改了下拉框但没点统计」这件事有没有偷偷重算，一眼就看得出来。
+ *
+ * 布局（从昨天往前数，一共 10 天）：
+ *   昨天(-1)：alpha_one 10 次
+ *   前天(-2)：alpha_one 5 次
+ *   -3：beta_one 7 次
+ *   -4：beta_one 2 次
+ *   -5、-6：没有调用
+ *   -7：gamma_one 3 次
+ *   -8 ~ -10：没有调用
+ *
+ * ⇒ 窗口 5 天 = 10+5+7+2 = **24** 次调用 / 2 个工具 / 4 天有账
+ *   ⇒ 那句「实际只有 4 天的数据，先按 4 天显示」**会出现**（4 < 5）
+ * ⇒ 窗口 3 天 = 10+5+7 = **22** 次调用 / 2 个工具 / 3 天有账（那句提示**不出现**）
+ *   ⇒ 两个窗口的**数字和那句提示都不同** ⇒ 「有没有偷偷重算」判得出来。
+ *
+ * @param {string} stamp 落盘时间戳（变了 ⇒ 宿主那边「数据真的变了」）
+ */
+function dailySpread(stamp = SNAPSHOT_AT) {
+  const today = localTodayKey();
+  const perDay = [
+    { alpha_one: 10 },
+    { alpha_one: 5 },
+    { beta_one: 7 },
+    { beta_one: 2 },
+    {},
+    {},
+    { gamma_one: 3 },
+    {},
+    {},
+    {},
+  ];
+  const days = perDay.map((tools, i) => {
+    const calls = Object.values(tools).reduce((sum, n) => sum + n, 0);
+    return {
+      date: shiftLocalDateKey(today, -(i + 1)),
+      calls,
+      sessions: calls > 0 ? 1 : 0,
+      tools: { ...tools },
+    };
+  });
+  return { windowDays: 10, days, lastRunAt: stamp, updatedAt: stamp };
+}
+
+/** 夹具里的三个工具（次数 999 = 故意跟按天表对不上，好判「次数来自哪一边」）。 */
+const STATS_TEST_SNAPSHOT = { merged: { alpha_one: 999, beta_one: 999, gamma_one: 999 } };
+
+/**
+ * 把设置页组件**挂起来**（假 React + 假宿主 + 假 fetch）。
+ *
+ * @param {object} options
+ * @param {object} options.daily 宿主给的按天表（假 fetch 按它回）
+ * @param {object} [options.snapshot] 构建期那份调用次数种子（首屏骨架用）
+ * @param {object|null} [options.scan] 宿主报的扫描进度（null = 没在扫）
+ * @returns {Promise<object>} 页面把手（改天数 / 点统计 / 看结果 / 收尾）
+ */
+async function mountStatsPage(options = {}) {
+  const host = createFakeReact();
+  const posts = [];
+  const requests = [];
+  const originalFetch = globalThis.fetch;
+  let daily = options.daily ?? null;
+  let scan = options.scan ?? null;
+
+  globalThis.fetch = async (url, init = {}) => {
+    const method = String(init?.method || 'GET').toUpperCase();
+    const target = String(url);
+    requests.push({ method, url: target });
+    if (method === 'POST' && target.startsWith(STATS_ROUTE_PATH)) {
+      let payload = null;
+      try { payload = JSON.parse(init?.body || '{}').result ?? null; } catch { payload = null; }
+      posts.push(payload);
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+    if (method === 'GET' && target.startsWith(STATS_ROUTE_PATH)) {
+      return { ok: true, json: async () => ({ ok: true, stats: null, daily, scan }) };
+    }
+    // 其它路由（设置路由等）一律当「拿不到」⇒ 页面走兜底，也不去动任何全局槽位。
+    return { ok: true, json: async () => ({ ok: false }) };
+  };
+
+  // 归属表是模块级槽位 ⇒ 用完必须还原（不给后面的断言留残留）。
+  setRuntimeOwnership({ tools: {}, hostToolNames: ['alpha_one', 'beta_one', 'gamma_one'] });
+  const restoreOwnership = () => setRuntimeOwnership(null);
+
+  let Component = null;
+  const ctx = {
+    slots: {
+      inject(name, factory) {
+        const disposer = factory();
+        return () => { if (typeof disposer === 'function') disposer(); };
+      },
+      register(descriptor, component) {
+        if (descriptor?.name === 'settings.section') Component = component;
+        return () => {};
+      },
+    },
+    effect(fn) { try { fn(); } catch { /* 注册失败不许连累页面 */ } },
+    locale: { register() {}, bind: () => '' },
+    configForms: { get: () => null },
+    get: () => undefined,
+  };
+
+  try {
+    registerSettingsSection(ctx, {
+      React: host.React,
+      snapshot: options.snapshot ?? STATS_TEST_SNAPSHOT,
+      verdicts: options.verdicts,
+    });
+    if (typeof Component !== 'function') throw new Error('设置页组件没注册上（假宿主不合格）');
+    host.mount(Component, { ctx, config: null, rows: null, copy: pageCopy(ctx), ambiguous: [] });
+    await host.flushAsync();
+
+    return {
+      tree: () => host.tree(),
+      posts,
+      requests,
+      setDaily(next) { daily = next; },
+      setScan(next) { scan = next; },
+      /** 改天数下拉框（**不点统计**）。 */
+      async changeDays(days) {
+        const select = findNodes(host.tree(), (n) => n.tag === 'select' && n.props?.id === 'dt-stats-days')[0];
+        if (!select || typeof select.props.onChange !== 'function') {
+          throw new Error('找不到天数下拉框的处理器');
+        }
+        select.props.onChange({ target: { value: String(days) } });
+        await host.flushAsync();
+        return host.tree();
+      },
+      /** 点「统计」。 */
+      async clickStatsRun() {
+        const button = findNodes(host.tree(), (n) => n.tag === 'button' && n.props?.['data-action'] === 'stats-run')[0];
+        if (!button || typeof button.props.onClick !== 'function') {
+          throw new Error('找不到「统计」按钮的处理器');
+        }
+        button.props.onClick();
+        await host.flushAsync();
+        return host.tree();
+      },
+      async rerender() { await host.flushAsync(); return host.tree(); },
+      dispose() {
+        globalThis.fetch = originalFetch;
+        restoreOwnership();
+      },
+    };
+  } catch (err) {
+    globalThis.fetch = originalFetch;
+    restoreOwnership();
+    throw err;
+  }
+}
+
 /* ═══════════════ 主体 ═══════════════ */
 
-function runAssertions() {
+async function runAssertions() {
   console.log('== verify-ui-consistency：显示层一致性守卫自检 ==');
   console.log('（统计表 = 快照；勾选列表 = 实时；统计条 = 混合。两种数据不许混。）');
 
@@ -1703,11 +2071,226 @@ function runAssertions() {
       ['residentAria', 'groupResidentAria', 'categoryHostBuiltin'].filter((key) => enHtml.includes(key)).join(',') || '无'}`,
   );
 
+  /* ═══════════════ ⑩ 改天数下拉框**不许**自动统计（D-20261210-8854） ═══════════════ */
+
+  console.log('');
+  console.log('⑩ 改天数下拉框**不许**自动统计（必须点「统计」才算数）');
+  console.log('（这一段把设置页组件真跑起来：假 React + 假宿主 + 假 fetch ⇒ 测的是**行为**，不是源码字面量。）');
+
+  /* ── ⑩.1 只改下拉框、不点统计 ⇒ 统计结果没变、落盘没被调用 ── */
+  const pageA = await mountStatsPage({ daily: dailySpread() });
+  try {
+    // 先点一次「统计」（默认 5 天）⇒ 页面有「上次统计」那份结果了。
+    await pageA.clickStatsRun();
+    const before = statsPanelState(pageA.tree());
+    const rowsBefore = toolRowsInTree(pageA.tree());
+    const postsBefore = pageA.posts.length;
+    const requestsBefore = pageA.requests.length;
+
+    check(
+      '⑩.1 点过「统计」之后，页面显示的就是那次的结果（5 天 / 24 次调用）',
+      String(before.summary).includes('5 天') && String(before.summary).includes('24 次调用'),
+      '「上次统计：5 天 / 24 次调用 …」',
+      before.summary,
+    );
+    check(
+      '⑩.2 常驻页的次数跟「最近一次统计结果」走（15 / 9，不是行数据里那份 999）',
+      rowCalls(rowsBefore, 'alpha_one') === '15 次' && rowCalls(rowsBefore, 'beta_one') === '9 次',
+      'alpha_one=15 次，beta_one=9 次',
+      `alpha_one=${rowCalls(rowsBefore, 'alpha_one')}，beta_one=${rowCalls(rowsBefore, 'beta_one')}`,
+    );
+
+    // ★★ 只改下拉框（3 天），**不点统计**。
+    await pageA.changeDays(3);
+    const after = statsPanelState(pageA.tree());
+    const rowsAfter = toolRowsInTree(pageA.tree());
+
+    check(
+      '⑩.3 改了下拉框 ⇒ 下拉框显示必须立刻跟着变（不许等点统计）',
+      after.days === '3',
+      '3',
+      after.days,
+    );
+    check(
+      '⑩.4 改了下拉框、没点统计 ⇒ 统计面板上的数字与「上次统计」必须一动不动',
+      after.summary === before.summary
+        && JSON.stringify(after.metrics) === JSON.stringify(before.metrics)
+        && JSON.stringify(after.table) === JSON.stringify(before.table)
+        && JSON.stringify(after.hints) === JSON.stringify(before.hints),
+      '与改之前逐字相同',
+      `summary=${after.summary} / metrics=${JSON.stringify(after.metrics)} / hints=${JSON.stringify(after.hints)}`,
+    );
+    check(
+      '⑩.5 改了下拉框、没点统计 ⇒ 落盘一次都不许多（不许偷偷 POST 统计路由）',
+      pageA.posts.length === postsBefore,
+      `${postsBefore} 次`,
+      `${pageA.posts.length} 次`,
+    );
+    check(
+      '⑩.6 改了下拉框、没点统计 ⇒ 连请求都不许发（不许偷偷重读按天表）',
+      pageA.requests.length === requestsBefore,
+      `${requestsBefore} 次`,
+      `${pageA.requests.length} 次`,
+    );
+    check(
+      '⑩.7 改了下拉框、没点统计 ⇒ 常驻页每行的调用次数必须不变（还是「最近一次统计结果」那份）',
+      JSON.stringify(rowsAfter) === JSON.stringify(rowsBefore),
+      JSON.stringify(rowsBefore),
+      JSON.stringify(rowsAfter),
+    );
+    check(
+      '⑩.8 改了下拉框、没点统计 ⇒ 统计面板不许空窗（不许退回「还没统计过」）',
+      after.metrics.length === 3 && !after.hints.includes(PAGE_COPY.statsNotRunYet),
+      '三个指标都在，且没有「还没统计过」',
+      `指标 ${after.metrics.length} 个；提示 ${JSON.stringify(after.hints)}`,
+    );
+    // ★ 读数（人看的）：改下拉框之后**页面此刻**到底是什么样 ——
+    //   验收员/下一个人不用去猜，直接看这一行就知道「数字没动、没落盘、次数没变」。
+    console.log(`  · 读数（只改下拉框、未点统计）：下拉框选中=${after.days} 天`
+      + `｜「上次统计」=${after.summary}`
+      + `｜指标=${JSON.stringify(after.metrics)}`
+      + `｜提示=${JSON.stringify(after.hints)}`
+      + `｜落盘=${pageA.posts.length} 份｜请求=${pageA.requests.length} 次`
+      + `｜常驻页 beta_one=${rowCalls(rowsAfter, 'beta_one')}`);
+  } finally {
+    pageA.dispose();
+  }
+
+  /* ── ⑩.2 改了天数后再点「统计」⇒ 结果按新天数算出来 ── */
+  const pageB = await mountStatsPage({ daily: dailySpread() });
+  try {
+    await pageB.clickStatsRun();                       // 5 天
+    const before = statsPanelState(pageB.tree());
+    const rowsBefore = toolRowsInTree(pageB.tree());
+    await pageB.changeDays(3);                         // ★ 只改下拉框
+    await pageB.clickStatsRun();                       // ★ 再点一次「统计」
+    const after = statsPanelState(pageB.tree());
+    const rowsAfter = toolRowsInTree(pageB.tree());
+    const expected = computeStats(dailySpread(), 3);
+
+    check(
+      '⑩.9 改了天数再点「统计」⇒ 结果必须按新天数算出来（3 天 / 22 次调用）',
+      String(after.summary).includes('3 天')
+        && String(after.summary).includes('22 次调用')
+        && after.summary !== before.summary,
+      '「上次统计：3 天 / 22 次调用 …」',
+      after.summary,
+    );
+    check(
+      '⑩.10 改了天数再点「统计」⇒ 面板上的指标必须就是新天数那份',
+      JSON.stringify(after.metrics) === JSON.stringify([String(expected.calls), String(expected.tools), String(expected.sessions)]),
+      JSON.stringify([String(expected.calls), String(expected.tools), String(expected.sessions)]),
+      JSON.stringify(after.metrics),
+    );
+    check(
+      '⑩.11 改了天数再点「统计」⇒ 落盘的那份必须就是新天数这份（重开页面读回的就是它）',
+      pageB.posts.length === 2
+        && pageB.posts[1]?.windowDays === 3
+        && pageB.posts[1]?.calls === expected.calls,
+      `2 份，最后一份 windowDays=3 calls=${expected.calls}`,
+      `${pageB.posts.length} 份，最后一份 windowDays=${pageB.posts[pageB.posts.length - 1]?.windowDays}`
+        + ` calls=${pageB.posts[pageB.posts.length - 1]?.calls}`,
+    );
+    check(
+      '⑩.12 改了天数再点「统计」⇒ 常驻页次数这时才跟着变（beta_one 9 → 7）',
+      rowCalls(rowsBefore, 'beta_one') === '9 次' && rowCalls(rowsAfter, 'beta_one') === '7 次',
+      'beta_one：9 次 → 7 次',
+      `${rowCalls(rowsBefore, 'beta_one')} → ${rowCalls(rowsAfter, 'beta_one')}`,
+    );
+    // ★ 读数（人看的）：改了天数再点「统计」之后页面是什么样。
+    console.log(`  · 读数（改了天数再点统计）：下拉框选中=${after.days} 天`
+      + `｜「上次统计」=${after.summary}`
+      + `｜指标=${JSON.stringify(after.metrics)}`
+      + `｜落盘=${pageB.posts.length} 份`
+      + `｜最后落盘那份 windowDays=${pageB.posts[pageB.posts.length - 1]?.windowDays} calls=${pageB.posts[pageB.posts.length - 1]?.calls}`
+      + `｜常驻页 beta_one=${rowCalls(rowsAfter, 'beta_one')}`);
+  } finally {
+    pageB.dispose();
+  }
+
+  /* ── ⑩.3 点「统计」本身不许退化：读按天表算数、不触发扫描、算完落盘 ── */
+  const pageC = await mountStatsPage({ daily: dailySpread() });
+  try {
+    const requestsBefore = pageC.requests.length;
+    await pageC.clickStatsRun();
+    const newRequests = pageC.requests.slice(requestsBefore);
+    const panel = statsPanelState(pageC.tree());
+    const reads = newRequests.filter((r) => r.method === 'GET');
+    const writes = newRequests.filter((r) => r.method === 'POST');
+    const others = newRequests.filter((r) => r.method !== 'GET' && r.method !== 'POST');
+
+    check(
+      '⑩.13 点「统计」⇒ 只读按天表一次（GET 统计路由）、落盘一次，不许有别的请求（不触发扫描）',
+      reads.length === 1
+        && reads[0].url.startsWith(STATS_ROUTE_PATH)
+        && writes.length === 1
+        && writes[0].url.startsWith(STATS_ROUTE_PATH)
+        && others.length === 0,
+      `1 条 GET + 1 条 POST，都在 ${STATS_ROUTE_PATH}`,
+      JSON.stringify(newRequests),
+    );
+    check(
+      '⑩.14 点「统计」⇒ 算完必须落盘一次（POST 统计路由）',
+      pageC.posts.length === 1 && pageC.posts[0]?.windowDays === 5,
+      '1 份（windowDays=5）',
+      `${pageC.posts.length} 份`,
+    );
+    check(
+      '⑩.15 点「统计」⇒ 数字来自按天表（24 次），不是行数据里那份 999',
+      String(panel.summary).includes('24 次调用')
+        && rowCalls(toolRowsInTree(pageC.tree()), 'alpha_one') === '15 次',
+      '24 次调用 / alpha_one=15 次',
+      `${panel.summary} / ${rowCalls(toolRowsInTree(pageC.tree()), 'alpha_one')}`,
+    );
+  } finally {
+    pageC.dispose();
+  }
+
+  /* ── ⑩.4 扫描进行中点「统计」⇒ 仍走浮窗 + 轮询那条路 ── */
+  const pageD = await mountStatsPage({
+    daily: dailySpread(),
+    scan: { inProgress: true, processed: 1, total: 3, startedAt: Date.now() },
+  });
+  try {
+    await pageD.clickStatsRun();
+    const overlay = findNodes(pageD.tree(), (n) => hasClass(n, 'stats-scan-overlay'))[0] || null;
+
+    check(
+      '⑩.16 扫描进行中点「统计」⇒ 弹浮窗（不是浏览器弹框），不立刻算数',
+      Boolean(overlay) && String(textOf(overlay)).includes(PAGE_COPY.statsScanRunning),
+      PAGE_COPY.statsScanRunning,
+      overlay ? textOf(overlay) : '没有浮窗',
+    );
+    check(
+      '⑩.17 扫描进行中点「统计」⇒ 不许落盘（还没算出来就不许写）',
+      pageD.posts.length === 0,
+      '0 份',
+      `${pageD.posts.length} 份`,
+    );
+
+    // 扫完了（数据也真的变了）⇒ 轮询那一拍自动把新数字刷出来并落盘（用户不用再点一次）。
+    pageD.setScan(null);
+    pageD.setDaily(dailySpread('2026-12-10T18:00:00.000Z'));
+    const deadline = Date.now() + 5000;
+    while (pageD.posts.length === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => { setTimeout(resolve, 100); });
+      await pageD.rerender();
+    }
+    check(
+      '⑩.18 扫完之后 ⇒ 轮询自动把新数字刷出来并落盘（不用再点一次「统计」）',
+      pageD.posts.length >= 1 && pageD.posts[0]?.windowDays === 5,
+      '1 份（windowDays=5）',
+      `${pageD.posts.length} 份`,
+    );
+  } finally {
+    pageD.dispose();
+  }
+
   finish('verify-ui-consistency');
 }
 
 try {
-  runAssertions();
+  await runAssertions();
 } catch (err) {
   console.log('');
   console.log('[FAIL] 自检自己崩了 —— 下面是崩的原因（这也算红，不算通过）：');
