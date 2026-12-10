@@ -2,7 +2,9 @@
 
 [中文](docs/README.zh.md) | **English**
 
-Current version: 0.1.0
+Current version: 0.1.1
+
+Requires DeepSeek Harness 0.2.2 or newer. Before answering any web request the plugin asks the host one question — "is this request allowed through?" — and that admission gate only exists from 0.2.2. On an older host the routes refuse every request (refuse rather than let through). The declared range is 0.2.2 up to, but not including, 0.3.0 — the authoritative value is `engines.dsh` in `package.json`.
 
 > In one sentence: **hide the tools you rarely use from the model's view to save tokens, and pull any of them back with a single call when you need it.**
 
