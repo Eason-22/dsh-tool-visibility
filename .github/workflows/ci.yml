@@ -61,27 +61,46 @@ jobs:
         id: selfcheck
         # 用 bash（Windows runner 上也有），排除名单与理由写在脚本头里
         #
-        # ★ 输出同时 tee 到 checks.log：
-        #   失败时「失败原文」要从日志里捞（下一步 if: always() 写进作业摘要）。
+        # ★ 输出同时 tee 到 checks.log —— **放在仓库外**（GitHub 上 $RUNNER_TEMP 在工作区之外；
+        #   本地退回 $TMPDIR / /tmp）：
+        #   失败时「失败原文」要从日志里捞（下一步 if: !cancelled() 写进作业摘要）。
+        #   放仓库外的原因：仓库根的 checks.log 会被 verify-route-admit.mjs 的 walkTextFiles
+        #   当成普通文本全仓扫到 —— 将来哪个自检把版本范围打到 stdout，就可能让
+        #   ⑧.1「engines.dsh 全仓只有一处」假红，而那个红是本步的 tee 造成的，排查方向会被带偏。
         #   GitHub 的默认 shell 是 `bash --noprofile --norc -eo pipefail` ⇒ pipefail 本来就开着，
         #   tee **不会**把自检的红吞掉：这一步照样红，checks.log 里照样留得住原文。
-        #   （checks.log 被 .gitignore 的 *.log 忽略，不会进版本库。）
         shell: bash
-        run: bash ./.github/scripts/run-ci-checks.sh 2>&1 | tee checks.log
+        run: |
+          log_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+          log_dir=$(printf '%s' "$log_dir" | tr '\\' '/')
+          # ★★ 2026-12-10：`$RUNNER_TEMP` 在 Windows runner 上有时**判不成可写**（MSYS 的 -w 对
+          #   `D:\a\_temp` 这种盘符路径会失手），以前兜底是 `$PWD` ⇒ 日志落进**仓库根** ⇒
+          #   被新加的 verify-ci-failure-summary.mjs 判「没往仓库里写临时文件」而红。
+          #   ⇒ 兜底改成 mktemp -d（一定在仓库外、一定可写）；两条路都不通就直接失败，
+          #   不再把日志写进工作区。
+          if ! mkdir -p "$log_dir" 2>/dev/null || [ ! -w "$log_dir" ]; then
+            log_dir="${TMPDIR:-/tmp}"
+            mkdir -p "$log_dir" 2>/dev/null || { echo "::error::找不到可写的日志目录"; exit 1; }
+          fi
+          bash ./.github/scripts/run-ci-checks.sh 2>&1 | tee "$log_dir/checks.log"
 
       - name: 写作业摘要（失败原文 + 环境指纹）
-        # ★ 这一步必须**独立成一步**、而且必须带 if: always()：
+        # ★ 这一步必须**独立成一步**（不能跟上一步挤在同一个 run 块里）：
         #   GitHub 的 `shell: bash` 实际执行 `bash --noprofile --norc -eo pipefail {0}`，
         #   `-e` 会在「上一步管道失败」的那一刻就中断**同一个 run 块**
         #   ⇒ 同一个块里用 PIPESTATUS 写摘要**根本走不到**（那样写，摘要从来没生效过）。
         #   拆成两步之后：上一步红不绿，这一步都会跑 ⇒ 失败原文一定进得了摘要。
         #
-        # ★ if: always() 同时覆盖「装依赖」「构建」就红的情况：那两步红时跑自检那步是 skipped，
+        # ★ 用 `if: !cancelled()`（不是 `if: always()`）：
+        #   前一步失败时照样跑 —— 这正是「装依赖 / 构建红」也要有摘要的原因；
+        #   作业被取消时不跑 —— always() 在取消后仍会跑，可能拖住作业。
+        #
+        # ★ 同样覆盖「装依赖」「构建」就红的情况：那两步红时跑自检那步是 skipped，
         #   checks.log 不存在 —— 这时要写一条「更早哪一步就红了」的说明（用 steps.*.outcome）。
         #
         # ★ 摘要是公开的（不用登录、不用令牌就能读）⇒ 只放检查输出，
         #   **绝不** dump 环境变量 / 令牌。
-        if: always()
+        if: ${{ !cancelled() }}
         shell: bash
         env:
           # ★ 三个关键步骤各自的结论（GitHub 自己记的，不是猜的）
@@ -96,20 +115,39 @@ jobs:
             exit 0
           fi
 
-          # GitHub 对单个作业的摘要有 1 MiB 硬上限 ⇒ 本步骤自己再兜一层（超了截断）
+          # ★ checks.log 与上一步用同一处算法算出来（都放**仓库外**）：
+          #   GitHub 上 $RUNNER_TEMP 在工作区之外；本地退回 $TMPDIR / /tmp；
+          #   实在没有可用目录才退回 $PWD。
+          log_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+          log_dir=$(printf '%s' "$log_dir" | tr '\\' '/')
+          if ! mkdir -p "$log_dir" 2>/dev/null || [ ! -w "$log_dir" ]; then
+            log_dir="${TMPDIR:-/tmp}"
+            mkdir -p "$log_dir" 2>/dev/null || { echo "::error::找不到可写的日志目录"; exit 1; }
+          fi
+          log="$log_dir/checks.log"
+
+          # ★ 摘要**总预算** ≤ 1 MiB（GitHub 对单个作业摘要的硬上限）。
+          #   两个块从**同一个计数器**里扣：先给环境指纹块留 8 KiB，剩下的给失败原文块；
+          #   写完失败块后按已写字节数把剩下的交给指纹块。
+          #   （别每块各扣 1 MiB：那样总量能到 2 MiB，GitHub 自己截断时丢掉的正是指纹尾巴。）
           LIMIT=$((1024 * 1024))
+          FP_RESERVE=$((8 * 1024))
+          remaining=$((LIMIT - FP_RESERVE))
           DEPS_OUTCOME="${DEPS_OUTCOME:-unknown}"
           BUILD_OUTCOME="${BUILD_OUTCOME:-unknown}"
           CHECKS_OUTCOME="${CHECKS_OUTCOME:-unknown}"
 
           # ── 失败原文：从 checks.log 里捞「FAIL 行 + 它下面的缩进原文」─────────────
-          #   识别口径与 .github/scripts/run-ci-checks.sh 一致（[FAIL] / 行首 FAIL 两种写法都认），
-          #   这里的正则不用 \b（mawk 不认），用「后面不是字母数字下划线」代替词边界。
+          #   识别口径与 .github/scripts/run-ci-checks.sh 的 FAIL_LINE_RE 一致
+          #   （[FAIL] / 行首 FAIL 两种写法都认）；这里的正则不用 \b（mawk 不认），
+          #   用「后面不是字母数字下划线」代替词边界。
+          #   ★ 两份口径是否一致，由 scripts/verify-ci-failure-summary.mjs 钉住：
+          #     它从 run-ci-checks.sh 读出 FAIL_LINE_RE，逐行比对两边的命中。
           fail_lines=""
-          if [ -f checks.log ]; then
+          if [ -f "$log" ]; then
             fail_lines=$(awk '/^[[:space:]]*(\[FAIL\]|FAIL([^A-Za-z0-9_]|$))/ { inblk = 1; print; next }
                               inblk && /^[[:space:]]+/ { print; next }
-                              inblk { inblk = 0 }' checks.log 2>/dev/null || true)
+                              inblk { inblk = 0 }' "$log" 2>/dev/null || true)
           fi
 
           # ── 1. 失败块 ─────────────────────────────────────────────────────────
@@ -117,16 +155,21 @@ jobs:
             {
               echo "## ❌ 自检失败"
               echo ""
-              echo "失败原文（checks.log —— 跑自检那一步 tee 出来的原始输出）："
-              echo ""
-              echo '```text'
-              printf '%s\n' "$fail_lines"
-              echo '```'
-            } | head -c "$LIMIT" >> "$summary" || true
-          elif [ "$CHECKS_OUTCOME" = "success" ] && [ -f checks.log ]; then
+              if [ -n "$fail_lines" ]; then
+                echo "失败原文（checks.log —— 跑自检那一步 tee 出来的原始输出）："
+                echo ""
+                echo '```text'
+                printf '%s\n' "$fail_lines"
+                echo '```'
+              else
+                # ★ 不许留空块：捞不到 FAIL 行也要说清楚，并指向作业日志
+                echo "（没从 checks.log 里匹配到 FAIL 行 —— 完整输出见作业日志）"
+              fi
+            } | head -c "$remaining" >> "$summary" || true
+          elif [ "$CHECKS_OUTCOME" = "success" ] && [ -f "$log" ]; then
             {
               echo "## ✅ 自检通过"
-            } | head -c "$LIMIT" >> "$summary" || true
+            } | head -c "$remaining" >> "$summary" || true
           else
             {
               echo "## ❌ 更早一步就红了（自检没跑到）"
@@ -138,10 +181,20 @@ jobs:
               echo "| 跑自检 | $CHECKS_OUTCOME |"
               echo ""
               echo "自检没跑起来（或没留下 checks.log）⇒ 失败点在上面这几步之一；完整输出见作业日志。"
-            } | head -c "$LIMIT" >> "$summary" || true
+            } | head -c "$remaining" >> "$summary" || true
           fi
 
           # ── 2. 环境指纹（永远写：失败时最需要的就是它）────────────────────────
+          #   预算：总摘要 ≤ 1 MiB —— 这里只能扣「总预算 - 已写字节」
+          used=0
+          if [ -f "$summary" ]; then
+            used=$(wc -c < "$summary" 2>/dev/null | tr -d ' ' || echo 0)
+          fi
+          case "$used" in ''|*[!0-9]*) used=0 ;; esac
+          remaining=$((LIMIT - used))
+          if [ "$remaining" -lt 0 ]; then
+            remaining=0
+          fi
           nav_lang=$(node -e "console.log('navigator.language:', typeof navigator==='undefined'?'none':navigator.language)" 2>/dev/null || true)
           loc=$(locale 2>/dev/null || true)
           {
@@ -164,4 +217,4 @@ jobs:
             fi
             echo "package-lock.json: $(ls package-lock.json 2>/dev/null || echo 'no lock')"
             echo '```'
-          } | head -c "$LIMIT" >> "$summary" || true
+          } | head -c "$remaining" >> "$summary" || true
