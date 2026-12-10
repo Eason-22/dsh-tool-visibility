@@ -38,6 +38,13 @@
  *   ⑮ 全量是唯一路径：库里那笔错的数字被冲掉、窗口内文件**全读**、同一天连扫不翻倍、
  *      删会话数字回落、删除再以新 id 恢复只算一次、扫描中途抛错不落盘。
  *
+ * ★ 最新的（t19：多帧 zstd 的根因）：
+ *   ⑳ 会话日志是**几十/上万帧拼起来**的，旧 Node 的 zstd 解压**只解第一帧还不报错**
+ *      ⇒ 宿主里统计永远 callsCounted=0 而自检永远绿。两处（stats-daily 异步版 /
+ *      tool-scan 同步版）都改成「按帧结构切分 → 逐帧解压 → 拼接」：
+ *      3 帧合成文件必须解出全部原文、切帧数 = 3、帧与帧首尾相接；
+ *      单帧照常解、坏帧只跳那一帧不崩、空文件返回空、可跳过帧按长度跳过。
+ *
  * ★ 所有落盘测试都在**临时目录**里做，跑完即删；
  *   ★ 性能实测（`--perf`）**只读**真机会话目录：它用**硬链接**在临时目录里造一份
  *     镜像（内容一模一样、文件数一模一样），要追加事件的那几份改成**独立副本**再改 ——
@@ -82,6 +89,7 @@ import {
   planStartupCatchup,
   pruneStore,
   ranRetryToday,
+  readSessionCalls,
   recentDateKeys,
   scanDailyStats,
   shiftDateKey,
@@ -1671,6 +1679,178 @@ console.log('\n⑲ 自愈：上次扫出空表 ⇒ 启动补扫重试一次（�
   for (const dir of [homeH, dataDirH, dataDirS]) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/* ───────────────── ⑳ zstd 多帧：只解第一帧的根因（t19） ───────────────── */
+
+console.log('\n⑳ zstd 多帧解压（旧 Node 只解第一帧且不报错 ⇒ 逐帧解压再拼）');
+{
+  const { splitZstdFrames } = await import('../lib/stats-daily.js');
+  const toolScan = await import('../lib/tool-scan.js');
+
+  /** 造一个标准 zstd 帧（每次 zstdCompressSync 就是一帧）。 */
+  const frameOf = (text) => zlib.zstdCompressSync(Buffer.from(text, 'utf8'));
+  /** 造一个可跳过帧（magic 0x184D2A50~0x184D2A5F + 4 字节长度 + 内容）。 */
+  const skippableFrame = (payload) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32LE(0x184d2a50, 0);
+    head.writeUInt32LE(payload.length, 4);
+    return Buffer.concat([head, payload]);
+  };
+
+  // ① 3 帧拼接：每帧各放几条 tool/call（落在窗口内），必须**全解出来**。
+  const home = makeTempDir('mf-home');
+  const dataDir = makeTempDir('mf-data');
+  const log = makeLogger();
+  const lines1 = [];
+  for (let i = 0; i < 3; i += 1) lines1.push(toolCall(YESTERDAY_BASE + i * 1000, 'ops_bash'));
+  const lines2 = [];
+  for (let i = 0; i < 2; i += 1) lines2.push(toolCall(YESTERDAY_BASE + 60_000 + i * 1000, 'ops_grep'));
+  const lines3 = [toolCall(DAY2_BASE, 'ops_read'), otherEvent(YESTERDAY_BASE + 120_000)];
+  const part1 = `${lines1.join('\n')}\n`;
+  const part2 = `${lines2.join('\n')}\n`;
+  const part3 = `${lines3.join('\n')}\n`;
+  const threeFrames = Buffer.concat([frameOf(part1), frameOf(part2), frameOf(part3)]);
+  const threePath = path.join(home, 'sessions', 'proj', 'sess-mf', 'session.v4.jsonl.zstd');
+  fs.mkdirSync(path.dirname(threePath), { recursive: true });
+  fs.writeFileSync(threePath, threeFrames);
+
+  const split3 = splitZstdFrames(threeFrames);
+  check(
+    '⑳-a 3 帧拼接的文件被切成**正好 3 帧**（不是 1 帧、也没有把帧切坏）',
+    split3.frames.length === 3 && split3.trailing === 0,
+    '3 帧、尾部 0 字节',
+    `${split3.frames.length} 帧、尾部 ${split3.trailing} 字节`,
+  );
+  check(
+    '⑳-b 切出来的 3 段**首尾相接、正好覆盖整个文件**（按结构走，不是猜字节切）',
+    split3.frames[0][0] === 0
+      && split3.frames.every(([, end], i) => i === split3.frames.length - 1 || end === split3.frames[i + 1][0])
+      && split3.frames[split3.frames.length - 1][1] === threeFrames.length,
+    '第一帧从 0 开始、最后一帧到文件尾、中间无缝无重叠',
+    JSON.stringify(split3.frames),
+  );
+
+  // ★ 生产路径（readSessionCalls）必须解出**全部 3 帧**的调用：3 + 2 + 1 = 6 次。
+  const mfResult = await readSessionCalls({ file: threePath, mtime: NOW, key: 'proj/sess-mf' }, null);
+  check(
+    '⑳-c 3 帧的调用**一个不少**（3 + 2 + 1 = 6 次；只解第一帧的话只有 3 次）',
+    mfResult.failed === false && mfResult.calls === 6,
+    'calls=6',
+    `calls=${mfResult.calls} / failed=${mfResult.failed}`,
+  );
+  check(
+    '⑳-d 三帧分别落到正确的日期（昨天 5 次、前天 1 次）',
+    (mfResult.counts.get(YESTERDAY)?.get('ops_bash') || 0) === 3
+      && (mfResult.counts.get(YESTERDAY)?.get('ops_grep') || 0) === 2
+      && (mfResult.counts.get(DAY2)?.get('ops_read') || 0) === 1,
+    '昨天 {ops_bash:3, ops_grep:2} / 前天 {ops_read:1}',
+    JSON.stringify(Object.fromEntries([...mfResult.counts].map(([d, m]) => [d, Object.fromEntries(m)]))),
+  );
+  // ★ 同一份数据再走一遍**统计扫描**（端到端）：按天表里昨天 5 次、前天 1 次。
+  const mfScan = await scanDailyStats({ dataDir, dshHome: home, log });
+  const mfStore = loadStore(dataDir, log);
+  check(
+    '⑳-e 统计扫描端到端：按天表记下 6 次（3 帧全读到，旧实现只会记 3 次）',
+    mfScan.callsCounted === 6
+      && mfStore.days[YESTERDAY]?.calls === 5
+      && mfStore.days[DAY2]?.calls === 1,
+    'callsCounted=6 / 昨天 5 / 前天 1',
+    `callsCounted=${mfScan.callsCounted} / 昨天 ${mfStore.days[YESTERDAY]?.calls} / 前天 ${mfStore.days[DAY2]?.calls}`,
+  );
+
+  // ② lib/tool-scan.js 的**同步**版也必须解多帧（两处都修）。
+  const syncText = toolScan.zstdDecompressAllFramesSync(threeFrames).toString('utf8');
+  check(
+    '⑳-f lib/tool-scan.js 的同步版也解出**全部 3 帧**（两处都修了）',
+    syncText === part1 + part2 + part3,
+    '三帧原文逐字拼接',
+    `${syncText.length} 字节 vs 期望 ${(part1 + part2 + part3).length} 字节`,
+  );
+  check(
+    '⑳-g 同步版切帧数同样是 3',
+    toolScan.splitZstdFrames(threeFrames).frames.length === 3,
+    3,
+    toolScan.splitZstdFrames(threeFrames).frames.length,
+  );
+
+  // ③ 单帧文件：照常解（别把简单情况改坏）。
+  const oneFrame = frameOf(`${lines1.join('\n')}\n`);
+  const onePath = path.join(home, 'sessions', 'proj', 'sess-one', 'session.v4.jsonl.zstd');
+  fs.mkdirSync(path.dirname(onePath), { recursive: true });
+  fs.writeFileSync(onePath, oneFrame);
+  const oneResult = await readSessionCalls({ file: onePath, mtime: NOW, key: 'proj/sess-one' }, null);
+  check(
+    '⑳-h **单帧**文件照常解（3 次调用；帧数 = 1）',
+    oneResult.calls === 3 && splitZstdFrames(oneFrame).frames.length === 1,
+    'calls=3 / frames=1',
+    `calls=${oneResult.calls} / frames=${splitZstdFrames(oneFrame).frames.length}`,
+  );
+
+  // ④ 坏帧：第 2 帧的块数据被改坏（结构还在、解压会失败）⇒ 只跳过那一帧，不崩。
+  const badFrames = Buffer.concat([frameOf(part1), frameOf(part2)]);
+  const splitBad = splitZstdFrames(badFrames);
+  const secondStart = splitBad.frames[1][0];
+  // 从第 2 帧的帧头往后 9 字节处开始涂（避开帧头，只毁块数据；块头结构不变）。
+  for (let i = 9; i < 24 && secondStart + i < badFrames.length; i += 1) {
+    badFrames[secondStart + i] = 0xff;
+  }
+  const badPath = path.join(home, 'sessions', 'proj', 'sess-bad', 'session.v4.jsonl.zstd');
+  fs.mkdirSync(path.dirname(badPath), { recursive: true });
+  fs.writeFileSync(badPath, badFrames);
+  let badThrew = null;
+  let badResult = null;
+  try {
+    badResult = await readSessionCalls({ file: badPath, mtime: NOW, key: 'proj/sess-bad' }, null);
+  } catch (error) {
+    badThrew = String(error);
+  }
+  check(
+    '⑳-i **坏帧**只跳过那一帧、不崩（第 1 帧的 3 次照常读到）',
+    badThrew === null && badResult && badResult.failed === false && badResult.calls === 3,
+    '不抛错 / calls=3（坏的那帧被跳过）',
+    badThrew ? `抛出：${badThrew}` : `calls=${badResult && badResult.calls}`,
+  );
+  let setupThrow = null;
+  let syncBad = null;
+  try {
+    syncBad = toolScan.zstdDecompressAllFramesSync(badFrames).toString('utf8');
+  } catch (error) {
+    setupThrow = String(error);
+  }
+  check(
+    '⑳-j 同步版遇到坏帧同样只跳那一帧、不崩（结果 = 第 1 帧原文）',
+    setupThrow === null && syncBad === part1,
+    '不抛错、结果就是第 1 帧原文',
+    setupThrow ? `抛出：${setupThrow}` : `${syncBad && syncBad.length} 字节`,
+  );
+
+  // ⑤ 空文件：返回空（不是抛错）。
+  const emptyPath = path.join(home, 'sessions', 'proj', 'sess-empty', 'session.v4.jsonl.zstd');
+  fs.mkdirSync(path.dirname(emptyPath), { recursive: true });
+  fs.writeFileSync(emptyPath, Buffer.alloc(0));
+  const emptyResult = await readSessionCalls({ file: emptyPath, mtime: NOW, key: 'proj/sess-empty' }, null);
+  check(
+    '⑳-k **空文件**返回空、不抛错（0 帧 / 0 次调用 / failed=false）',
+    splitZstdFrames(Buffer.alloc(0)).frames.length === 0
+      && emptyResult.failed === false
+      && emptyResult.calls === 0,
+    '0 帧 / calls=0 / failed=false',
+    `frames=${splitZstdFrames(Buffer.alloc(0)).frames.length} / calls=${emptyResult.calls} / failed=${emptyResult.failed}`,
+  );
+
+  // ⑥ 可跳过帧：夹在两帧中间，必须整段跳过（不算成帧、也不污染解压结果）。
+  const withSkip = Buffer.concat([frameOf(part1), skippableFrame(Buffer.from('随便什么字节\u0000\u0001', 'utf8')), frameOf(part2)]);
+  const splitSkip = splitZstdFrames(withSkip);
+  const skipText = toolScan.zstdDecompressAllFramesSync(withSkip).toString('utf8');
+  check(
+    '⑳-l **可跳过帧**（magic 0x184D2A50~5F）按长度整段跳过：只认 2 个标准帧、解出两帧原文',
+    splitSkip.frames.length === 2 && splitSkip.trailing === 0 && skipText === part1 + part2,
+    '2 帧 / 尾部 0 / 原文 = 第 1 帧 + 第 2 帧',
+    `${splitSkip.frames.length} 帧 / 尾部 ${splitSkip.trailing} / ${skipText.length} 字节`,
+  );
+
+  for (const dir of [home, dataDir]) fs.rmSync(dir, { recursive: true, force: true });
 }
 
 /* ───────────────── 性能实测（--perf，只读真机目录） ───────────────── */
