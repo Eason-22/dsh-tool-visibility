@@ -38,12 +38,16 @@
  *   ⑮ 全量是唯一路径：库里那笔错的数字被冲掉、窗口内文件**全读**、同一天连扫不翻倍、
  *      删会话数字回落、删除再以新 id 恢复只算一次、扫描中途抛错不落盘。
  *
- * ★ 最新的（t19：多帧 zstd 的根因）：
- *   ⑳ 会话日志是**几十/上万帧拼起来**的，旧 Node 的 zstd 解压**只解第一帧还不报错**
+ * ★ 最新的（t19：多帧 zstd 的根因 + 并发上限）：
+ *   ⑳ 会话日志是**上万帧拼起来**的，旧运行时的 zstd 解压**只解第一帧还不报错**
  *      ⇒ 宿主里统计永远 callsCounted=0 而自检永远绿。两处（stats-daily 异步版 /
- *      tool-scan 同步版）都改成「按帧结构切分 → 逐帧解压 → 拼接」：
- *      3 帧合成文件必须解出全部原文、切帧数 = 3、帧与帧首尾相接；
- *      单帧照常解、坏帧只跳那一帧不崩、空文件返回空、可跳过帧按长度跳过。
+ *      tool-scan 同步版）都改成「**按帧结构切分 → 逐帧解压 → 逐帧解析**」：
+ *      解出一帧就计数、马上丢弃（不拼整份内容，内存峰值几帧 × 117KB），
+ *      并且**同时在飞的解压任务硬上限 4**（一次性全帧并发会把 libuv 线程池压垮、
+ *      真机上把宿主原生崩了）；单文件帧数/耗时超限就放弃该文件并记日志；
+ *      运行时连 zstd 都没有时降级：记一条 warn、跳过文件、插件照常可用。
+ *      断言：3 帧文件切出 3 帧且解出全部原文、单帧/坏帧/空文件/可跳过帧、
+ *      并发峰值 ≤ 4、超限标 too-many-frames、无 zstd 时降级不崩。
  *
  * ★ 所有落盘测试都在**临时目录**里做，跑完即删；
  *   ★ 性能实测（`--perf`）**只读**真机会话目录：它用**硬链接**在临时目录里造一份
@@ -67,7 +71,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   DEFAULT_WINDOW_DAYS,
@@ -1683,9 +1687,9 @@ console.log('\n⑲ 自愈：上次扫出空表 ⇒ 启动补扫重试一次（�
 
 /* ───────────────── ⑳ zstd 多帧：只解第一帧的根因（t19） ───────────────── */
 
-console.log('\n⑳ zstd 多帧解压（旧 Node 只解第一帧且不报错 ⇒ 逐帧解压再拼）');
+console.log('\n⑳ zstd 多帧解压（旧运行时只解第一帧且不报错 ⇒ 逐帧解压、逐帧解析、并发上限 4）');
 {
-  const { splitZstdFrames } = await import('../lib/stats-daily.js');
+  const { splitZstdFrames, canDecompressZstd } = await import('../lib/stats-daily.js');
   const toolScan = await import('../lib/tool-scan.js');
 
   /** 造一个标准 zstd 帧（每次 zstdCompressSync 就是一帧）。 */
@@ -1698,7 +1702,6 @@ console.log('\n⑳ zstd 多帧解压（旧 Node 只解第一帧且不报错 ⇒ 
     return Buffer.concat([head, payload]);
   };
 
-  // ① 3 帧拼接：每帧各放几条 tool/call（落在窗口内），必须**全解出来**。
   const home = makeTempDir('mf-home');
   const dataDir = makeTempDir('mf-data');
   const log = makeLogger();
@@ -1735,9 +1738,9 @@ console.log('\n⑳ zstd 多帧解压（旧 Node 只解第一帧且不报错 ⇒ 
   const mfResult = await readSessionCalls({ file: threePath, mtime: NOW, key: 'proj/sess-mf' }, null);
   check(
     '⑳-c 3 帧的调用**一个不少**（3 + 2 + 1 = 6 次；只解第一帧的话只有 3 次）',
-    mfResult.failed === false && mfResult.calls === 6,
-    'calls=6',
-    `calls=${mfResult.calls} / failed=${mfResult.failed}`,
+    mfResult.failed === false && mfResult.calls === 6 && mfResult.frames === 3,
+    'calls=6 / frames=3',
+    `calls=${mfResult.calls} / frames=${mfResult.frames} / failed=${mfResult.failed}`,
   );
   check(
     '⑳-d 三帧分别落到正确的日期（昨天 5 次、前天 1 次）',
@@ -1747,7 +1750,6 @@ console.log('\n⑳ zstd 多帧解压（旧 Node 只解第一帧且不报错 ⇒ 
     '昨天 {ops_bash:3, ops_grep:2} / 前天 {ops_read:1}',
     JSON.stringify(Object.fromEntries([...mfResult.counts].map(([d, m]) => [d, Object.fromEntries(m)]))),
   );
-  // ★ 同一份数据再走一遍**统计扫描**（端到端）：按天表里昨天 5 次、前天 1 次。
   const mfScan = await scanDailyStats({ dataDir, dshHome: home, log });
   const mfStore = loadStore(dataDir, log);
   check(
@@ -1760,12 +1762,13 @@ console.log('\n⑳ zstd 多帧解压（旧 Node 只解第一帧且不报错 ⇒ 
   );
 
   // ② lib/tool-scan.js 的**同步**版也必须解多帧（两处都修）。
-  const syncText = toolScan.zstdDecompressAllFramesSync(threeFrames).toString('utf8');
+  const syncParts = [];
+  const handled = toolScan.forEachZstdFrameTextSync(threeFrames, (text) => syncParts.push(text));
   check(
     '⑳-f lib/tool-scan.js 的同步版也解出**全部 3 帧**（两处都修了）',
-    syncText === part1 + part2 + part3,
+    handled === true && syncParts.join('') === part1 + part2 + part3,
     '三帧原文逐字拼接',
-    `${syncText.length} 字节 vs 期望 ${(part1 + part2 + part3).length} 字节`,
+    `${syncParts.join('').length} 字节 vs 期望 ${(part1 + part2 + part3).length} 字节`,
   );
   check(
     '⑳-g 同步版切帧数同样是 3',
@@ -1774,7 +1777,7 @@ console.log('\n⑳ zstd 多帧解压（旧 Node 只解第一帧且不报错 ⇒ 
     toolScan.splitZstdFrames(threeFrames).frames.length,
   );
 
-  // ③ 单帧文件：照常解（别把简单情况改坏）。
+  // ③ 单帧文件：照常解。
   const oneFrame = frameOf(`${lines1.join('\n')}\n`);
   const onePath = path.join(home, 'sessions', 'proj', 'sess-one', 'session.v4.jsonl.zstd');
   fs.mkdirSync(path.dirname(onePath), { recursive: true });
@@ -1791,7 +1794,6 @@ console.log('\n⑳ zstd 多帧解压（旧 Node 只解第一帧且不报错 ⇒ 
   const badFrames = Buffer.concat([frameOf(part1), frameOf(part2)]);
   const splitBad = splitZstdFrames(badFrames);
   const secondStart = splitBad.frames[1][0];
-  // 从第 2 帧的帧头往后 9 字节处开始涂（避开帧头，只毁块数据；块头结构不变）。
   for (let i = 9; i < 24 && secondStart + i < badFrames.length; i += 1) {
     badFrames[secondStart + i] = 0xff;
   }
@@ -1811,18 +1813,18 @@ console.log('\n⑳ zstd 多帧解压（旧 Node 只解第一帧且不报错 ⇒ 
     '不抛错 / calls=3（坏的那帧被跳过）',
     badThrew ? `抛出：${badThrew}` : `calls=${badResult && badResult.calls}`,
   );
-  let setupThrow = null;
-  let syncBad = null;
+  let syncBadThrew = null;
+  const syncBadParts = [];
   try {
-    syncBad = toolScan.zstdDecompressAllFramesSync(badFrames).toString('utf8');
+    toolScan.forEachZstdFrameTextSync(badFrames, (text) => syncBadParts.push(text));
   } catch (error) {
-    setupThrow = String(error);
+    syncBadThrew = String(error);
   }
   check(
     '⑳-j 同步版遇到坏帧同样只跳那一帧、不崩（结果 = 第 1 帧原文）',
-    setupThrow === null && syncBad === part1,
+    syncBadThrew === null && syncBadParts.join('') === part1,
     '不抛错、结果就是第 1 帧原文',
-    setupThrow ? `抛出：${setupThrow}` : `${syncBad && syncBad.length} 字节`,
+    syncBadThrew ? `抛出：${syncBadThrew}` : `${syncBadParts.join('').length} 字节`,
   );
 
   // ⑤ 空文件：返回空（不是抛错）。
@@ -1839,18 +1841,115 @@ console.log('\n⑳ zstd 多帧解压（旧 Node 只解第一帧且不报错 ⇒ 
     `frames=${splitZstdFrames(Buffer.alloc(0)).frames.length} / calls=${emptyResult.calls} / failed=${emptyResult.failed}`,
   );
 
-  // ⑥ 可跳过帧：夹在两帧中间，必须整段跳过（不算成帧、也不污染解压结果）。
+  // ⑥ 可跳过帧：夹在两帧中间，必须整段跳过。
   const withSkip = Buffer.concat([frameOf(part1), skippableFrame(Buffer.from('随便什么字节\u0000\u0001', 'utf8')), frameOf(part2)]);
   const splitSkip = splitZstdFrames(withSkip);
-  const skipText = toolScan.zstdDecompressAllFramesSync(withSkip).toString('utf8');
+  const skipParts = [];
+  toolScan.forEachZstdFrameTextSync(withSkip, (text) => skipParts.push(text));
   check(
     '⑳-l **可跳过帧**（magic 0x184D2A50~5F）按长度整段跳过：只认 2 个标准帧、解出两帧原文',
-    splitSkip.frames.length === 2 && splitSkip.trailing === 0 && skipText === part1 + part2,
+    splitSkip.frames.length === 2 && splitSkip.trailing === 0 && skipParts.join('') === part1 + part2,
     '2 帧 / 尾部 0 / 原文 = 第 1 帧 + 第 2 帧',
-    `${splitSkip.frames.length} 帧 / 尾部 ${splitSkip.trailing} / ${skipText.length} 字节`,
+    `${splitSkip.frames.length} 帧 / 尾部 ${splitSkip.trailing} / ${skipParts.join('').length} 字节`,
   );
 
-  for (const dir of [home, dataDir]) fs.rmSync(dir, { recursive: true, force: true });
+  // ⑦ 并发硬上限：把 zlib.zstdDecompress 包一层数「同时在飞的解压数」，峰值不许超过 4。
+  const manyLines = [];
+  for (let i = 0; i < 40; i += 1) manyLines.push(toolCall(YESTERDAY_BASE + i * 1000, 'ops_bash'));
+  const manyFrames = Buffer.concat(manyLines.map((line) => frameOf(`${line}\n`)));
+  const manyPath = path.join(home, 'sessions', 'proj', 'sess-many', 'session.v4.jsonl.zstd');
+  fs.mkdirSync(path.dirname(manyPath), { recursive: true });
+  fs.writeFileSync(manyPath, manyFrames);
+  const realDecompress = zlib.zstdDecompress;
+  let inFlight = 0;
+  let peakInFlight = 0;
+  zlib.zstdDecompress = (buf, cb) => {
+    inFlight += 1;
+    if (inFlight > peakInFlight) peakInFlight = inFlight;
+    return realDecompress(buf, (error, out) => { inFlight -= 1; cb(error, out); });
+  };
+  let manyResult = null;
+  let manyThrew = null;
+  try {
+    manyResult = await readSessionCalls({ many: true, file: manyPath, mtime: NOW, key: 'proj/sess-many' }, null);
+  } catch (error) {
+    manyThrew = String(error);
+  } finally {
+    zlib.zstdDecompress = realDecompress;
+  }
+  check(
+    '⑳-m **并发硬上限 4**：40 帧全部解完（40 次调用），同时在飞的解压任务峰值 ≤ 4',
+    manyThrew === null
+      && manyResult && manyResult.calls === 40
+      && peakInFlight >= 1 && peakInFlight <= 4,
+    'calls=40 / 峰值并发在 1~4 之间',
+    manyThrew ? `抛出：${manyThrew}` : `calls=${manyResult && manyResult.calls} / 峰值并发=${peakInFlight}`,
+  );
+
+  // ⑧ 单文件保险：帧数超上限 ⇒ 放弃该文件（reason=too-many-frames），不抛错。
+  const cappedResult = await readSessionCalls(
+    { file: manyPath, mtime: NOW, key: 'proj/sess-many' },
+    null,
+    { maxFrames: 5 },
+  );
+  check(
+    '⑳-n **单文件保险**：帧数超上限 ⇒ 放弃该文件并标 too-many-frames（不抛错、不半途而废）',
+    cappedResult.failed === true && cappedResult.reason === 'too-many-frames',
+    'failed=true / reason=too-many-frames',
+    `failed=${cappedResult.failed} / reason=${cappedResult.reason}`,
+  );
+
+  // ⑨ 能力探测与降级：运行时连 zlib.zstdDecompress 都没有 ⇒ 记日志、跳过文件、
+  //    扫描不崩、模块照常可用（设置页那条路不会因为缺 zstd 而加载失败）。
+  const degHome = makeTempDir('deg-home');
+  const degData = makeTempDir('deg-data');
+  const degPath = path.join(degHome, 'sessions', 'proj', 'sess-deg', 'session.v4.jsonl.zstd');
+  fs.mkdirSync(path.dirname(degPath), { recursive: true });
+  fs.writeFileSync(degPath, threeFrames);
+  const degScript = path.join(degHome, 'deg-probe.mjs');
+  fs.writeFileSync(degScript, [
+    "import fs from 'node:fs';",
+    "import zlib from 'node:zlib';",
+    "for (const key of ['zstdDecompress', 'zstdDecompressSync']) {",
+    "  try { Object.defineProperty(zlib, key, { value: undefined, configurable: true, writable: true }); } catch {}",
+    '}',
+    `const mod = await import(${JSON.stringify(pathToFileURL(path.resolve('lib/stats-daily.js')).href)});`,
+    'const warns = [];',
+    'const log = { info: () => {}, warn: (m) => warns.push(String(m)) };',
+    'let threw = null;',
+    'let result = null;',
+    'try {',
+    `  result = await mod.scanDailyStats({ dataDir: ${JSON.stringify(degData)}, dshHome: ${JSON.stringify(degHome)}, log });`,
+    '} catch (error) { threw = String(error); }',
+    'console.log(JSON.stringify({',
+    '  canZstd: mod.canDecompressZstd(),',
+    '  threw,',
+    '  readErrors: result && result.readErrors,',
+    '  callsCounted: result && result.callsCounted,',
+    '  warnCount: warns.length,',
+    '  warnHasZstd: warns.some((m) => m.includes("zstd")),',
+    '  moduleUsable: typeof mod.getScanProgress === "function" && mod.getScanProgress().inProgress === false,',
+    '}));',
+  ].join('\n'));
+  const degRun = spawnSync(process.execPath, [degScript], { encoding: 'utf8', timeout: 120000 });
+  let degOut = null;
+  try { degOut = JSON.parse((degRun.stdout || '').trim().split('\n').pop()); } catch { degOut = null; }
+  check(
+    '⑳-o **能力降级**：运行时没有 zlib zstd ⇒ 不抛错、该文件记读错误、记一条 warn、模块仍可用（设置页不会因此挂）',
+    !!degOut
+      && degOut.canZstd === false
+      && degOut.threw === null
+      && degOut.readErrors === 1
+      && degOut.callsCounted === 0
+      && degOut.warnHasZstd === true
+      && degOut.moduleUsable === true,
+    'canZstd=false / 不抛错 / readErrors=1 / warn 里有 zstd / 模块可用',
+    degRun.status !== 0
+      ? `子进程退出码 ${degRun.status}：${(degRun.stderr || '').slice(0, 200)}`
+      : JSON.stringify(degOut),
+  );
+
+  for (const dir of [home, dataDir, degHome, degData]) fs.rmSync(dir, { recursive: true, force: true });
 }
 
 /* ───────────────── 性能实测（--perf，只读真机目录） ───────────────── */
