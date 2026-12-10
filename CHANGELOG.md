@@ -46,14 +46,14 @@
 **⑩ 宿主版本声明补上了**
 `package.json` 现在写明支持宿主 `0.2.2` 与 `0.2.3` 两条线（`engines.dsh`）。`0.2.3` 起宿主自己给所有网页接口加了统一登录校验、同时把老闸换成新闸，所以在那条线上这道口子由宿主自己守着，插件再叠一道。
 
-**这一版没验到的 —— 请连同上面的结论一起读**
+**这一版没验到的（还有需要打折看的）—— 请连同上面的结论一起读**
 
-1. **桌面端本轮没测。** 统计相关的实测全部在**托管 web 端（WSL）**上做；桌面端那份鉴权记录只验了接口层的两个方向，设置页界面没有逐项点过（尝试自动化点桌面端时被一个对话框挡住，没有去关它）。
+1. **桌面端已由用户在界面上逐项点过（6 项：统计出数 / 改下拉框不动 / 点统计才变 / 常驻页次数跟随 / 空表提示 / 页面无异常），用户确认「没有问题」。本次是人工点击、无自动化探针** —— 没有截图、没有节点原文，读数以用户口述为准；有可复算读数的部分在托管 web 端（WSL）那份记录里。见 [`docs/measurements/2026-12-10-web端实测.md`](./docs/measurements/2026-12-10-web端实测.md) 末尾「附：桌面端实测（用户本人逐项点过）」一节。
 2. **`0.2.3` 线宿主从未在真机上跑过。** 本机装的是 `0.2.2-rc.5`；`0.2.3` 的兼容只来自读宿主源码 + 用假宿主模拟。如果你在 `0.2.3` 上使用，请第一时间打开设置页确认正常。
 3. **整条 `run-all-checks.mjs` 在 WSL 里只过 39/51。** 那 12 条失败是**环境**不是代码：它们要宿主侧的依赖（如 `schemastery`），WSL 里没有。Windows 宿主上那份是 51/51；与宿主无关的那部分（统计自检）在 Linux 上是 137/137。
 4. **这些数字不可横向比较。** 1,270 / 1,244 / 103 是**那台实例上这 91 个会话文件**的账，机器不同、会话不同就对不上；本版比的是「同一台机器上，旧实现 vs 新实现 / 改之前 vs 改之后」。
 
-原始读数见两份记录：[`docs/measurements/2026-12-10-网页接口鉴权门锁.md`](./docs/measurements/2026-12-10-网页接口鉴权门锁.md)、[`docs/measurements/2026-12-10-web端实测.md`](./docs/measurements/2026-12-10-web端实测.md)。
+原始读数见三份记录：[`docs/measurements/2026-12-10-网页接口鉴权门锁.md`](./docs/measurements/2026-12-10-网页接口鉴权门锁.md)、[`docs/measurements/2026-12-10-web端实测.md`](./docs/measurements/2026-12-10-web端实测.md)（含截图与节点原文）、[`docs/measurements/2026-12-10-web端实测.md`](./docs/measurements/2026-12-10-web端实测.md) 末尾「附：桌面端实测」（桌面端：用户人工逐项点过）。
 
 ### English
 
@@ -93,14 +93,14 @@ The rename removes the misleading hint of daily incrementality. The old `stats-d
 **10. The host version declaration is now present.**
 `package.json` declares support for both the `0.2.2` and the `0.2.3` host lines (`engines.dsh`). Starting with `0.2.3` the host applies its own unified login check to every web route and replaced the old gate with a new one, so on that line the host guards this endpoint itself and the plugin adds a second check on top.
 
-**What this release did not verify — please read this together with the conclusions above**
+**What this release did not verify (and what to discount) — please read this together with the conclusions above**
 
-1. **The desktop app was not tested this round.** All statistics measurements were done on the **managed web instance (WSL)**. The desktop measurement record only covered the HTTP layer in both directions; the settings UI was not clicked through item by item (an automated attempt was blocked by a dialog belonging to a window in use, and it was not dismissed).
+1. **The desktop app has been clicked through item by item by the user (6 items: statistics produce numbers / changing the dropdown leaves digits alone / pressing "Run" is what changes them / the resident tab's counts follow the run / the empty-table message / no page errors), and the user confirmed "no problems". This was a manual click-through with no automated probe** — no screenshots and no node excerpts; the readings rest on the user's word. The reproducibly-measured side lives in the managed web (WSL) record. See the section "附：桌面端实测（用户本人逐项点过）" at the end of `docs/measurements/2026-12-10-web端实测.md`.
 2. **No `0.2.3` host has ever run this on a real machine.** This machine has `0.2.2-rc.5`; `0.2.3` compatibility comes only from reading the host source and from a simulated host. If you are on `0.2.3`, please open the settings page first and confirm it works.
 3. **The full `run-all-checks.mjs` only passes 39/51 inside WSL.** Those 12 failures are **environmental, not code**: they need host-side dependencies (such as `schemastery`) that are absent in WSL. On the Windows host the reading is 51/51, and the part that needs no host (the statistics self-check) is 137/137 on Linux.
 4. **These numbers are not comparable across machines.** 1,270 / 1,244 / 103 are the accounts of **those 91 session files on that one instance**; a different machine with different sessions will not match. What this release compares is "old implementation vs new implementation, before vs after" on the same machine.
 
-Raw readings: [`docs/measurements/2026-12-10-网页接口鉴权门锁.md`](./docs/measurements/2026-12-10-网页接口鉴权门锁.md) and [`docs/measurements/2026-12-10-web端实测.md`](./docs/measurements/2026-12-10-web端实测.md).
+Raw readings in three records: [`docs/measurements/2026-12-10-网页接口鉴权门锁.md`](./docs/measurements/2026-12-10-网页接口鉴权门锁.md), [`docs/measurements/2026-12-10-web端实测.md`](./docs/measurements/2026-12-10-web端实测.md) (with screenshots and node excerpts), and the "附：桌面端实测" section at the end of [`docs/measurements/2026-12-10-web端实测.md`](./docs/measurements/2026-12-10-web端实测.md) (desktop: clicked through manually by the user).
 
 ## 0.1.0 - 2026-12-09
 
