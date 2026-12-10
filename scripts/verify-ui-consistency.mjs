@@ -1028,7 +1028,14 @@ async function mountStatsPage(options = {}) {
       },
     },
     effect(fn) { try { fn(); } catch { /* 注册失败不许连累页面 */ } },
-    locale: { register() {}, bind: () => '' },
+    // ★★ 2026-12-10（t35）：**把页面语言钉死成中文**。
+    //   不钉的话语言是「按环境推断」的：pageCopy → resolveLanguageTag 会去看
+    //   `navigator.language`，而 **Node 21+ 自带 navigator**（值来自系统 locale）。
+    //   ⇒ 同一份代码：维护者机器（zh-CN）页面是中文、GitHub runner（en-US）页面是英文，
+    //     而 ⑩ 段那几条断言比的是中文原文 ⇒ 本地全绿、CI 必红
+    //     （实测：WSL/Linux en-US 上 ⑩.1/⑩.2/⑩.9/⑩.12/⑩.15/⑩.16 六条红）。
+    //   ★ 钉住语言只是让断言**确定**，不改变被测行为（语言分支由 ⑨.4/⑨.5 单独覆盖）。
+    locale: { register() {}, bind: () => '', getLocale: () => ({ locale: 'zh-CN' }) },
     configForms: { get: () => null },
     get: () => undefined,
   };
