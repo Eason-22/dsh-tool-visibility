@@ -16,6 +16,20 @@ set -uo pipefail
 
 cd "$(dirname "$0")/../.." || exit 1
 
+# ★★ 2026-12-10（t34）：先清掉 `npm install` 自己生成的 lock 文件。
+#   为什么：npm 7+ 的 `npm install` **会自己生成** package-lock.json（本仓从不提交 lock），
+#   而 lock 里会抄一份 `packages[""].engines.dsh` ⇒ 在「engines.dsh 全仓只有一处」那条自检
+#   （verify-route-admit ⑧.1）眼里就成了**第二个来源** ⇒ CI 两个 runner 都在「跑自检」红，
+#   而维护者本地（不跑 npm install 就直接跑自检）全绿。
+#   实测（8d8c02a 的干净快照）：Node 22.24 + `npm install` ⇒ 39/40（红 ⑧.1）；
+#   同一份快照去掉这个 lock ⇒ 40/40。与 Node 版本无关（Node 24 上同样红）。
+#   ★ 只删**没被 git 跟踪**的 lock：万一有人真的把 lock 提交进仓库，不许在这里悄悄抹掉
+#     —— 那种情况要让它照旧红出来（那才是真的「第二个来源」）。
+if [ -f package-lock.json ] && ! git ls-files --error-unmatch package-lock.json >/dev/null 2>&1; then
+  echo "清理 CI 自己生成的 package-lock.json（npm install 的副产物；本仓不提交 lock）"
+  rm -f package-lock.json
+fi
+
 # 需要真实 DSH 宿主才能取证的自检（CI 里跳过，理由见上）
 #
 # 2026-12-09 补：分别在 Windows（空 DSH_HOME）与 WSL Linux 上各跑了一遍 CI 脚本，
