@@ -1,8 +1,9 @@
 # dsh-tool-visibility 的 CI
 #
-# 这份文件回答一个问题：**别人凭什么相信这个插件测过？**（push / PR 自动跑一遍自检）
+# 这份文件回答两个问题：**别人凭什么相信这个插件测过？**（push / PR 自动跑一遍自检）
+# **CI 红了，别人看得到吗？**（失败原文 + 环境指纹进 GitHub 作业摘要 —— 不用登录、不用令牌就能读）
 #
-# 写之前先查过的五件事（少查一件，CI 必挂）：
+# 写之前先查过的六件事（少查一件，CI 必挂）：
 #   1. 有没有 lock 文件？—— **没有**（本仓没有 package-lock.json）⇒ 必须 `npm install --no-audit --no-fund`，
 #      **不许用 `npm ci`**（npm ci 没有 lock 文件会直接报错退出）。
 #   2. 有没有 build 步骤？—— 有：`scripts/build-settings-client.mjs` 产出 `lib/client.js`（浏览器半侧）。
@@ -12,6 +13,9 @@
 #      只要有一处把「本地格式化出来的时间」写成期望值，本地怎么跑都绿、CI 每次红。
 #   5. 换行符钉死了吗？—— 仓库根有 `.gitattributes`（`* text=auto eol=lf`，二进制显式标 binary）。
 #      Windows runner 默认 core.autocrlf=true，会把文本转成 CRLF，让「读源码做精确切分」的自检只红在 Windows。
+#   6. 失败了别人看得到吗？—— **作业摘要**（GitHub job summary）是公开的：不用登录、不用令牌就能读。
+#      「装依赖 / 构建 / 跑自检」任一步红，失败原文 + 环境指纹都得进摘要
+#      （见最后两步的注释；口径由 scripts/verify-ci-failure-summary.mjs 钉住）。
 
 name: CI
 
@@ -44,14 +48,120 @@ jobs:
           node-version: ${{ matrix.node-version }}
 
       - name: 装依赖
+        id: deps
         # ★ 本仓没有 lock 文件 ⇒ 只能用 npm install（npm ci 需要 lock 文件）
         run: npm install --no-audit --no-fund
 
       - name: 构建浏览器半侧产物
+        id: build
         # ★ 自检读 lib/client.js（构建产物）—— 构建必须排在跑自检之前
         run: node scripts/build-settings-client.mjs
 
       - name: 跑自检
+        id: selfcheck
         # 用 bash（Windows runner 上也有），排除名单与理由写在脚本头里
+        #
+        # ★ 输出同时 tee 到 checks.log：
+        #   失败时「失败原文」要从日志里捞（下一步 if: always() 写进作业摘要）。
+        #   GitHub 的默认 shell 是 `bash --noprofile --norc -eo pipefail` ⇒ pipefail 本来就开着，
+        #   tee **不会**把自检的红吞掉：这一步照样红，checks.log 里照样留得住原文。
+        #   （checks.log 被 .gitignore 的 *.log 忽略，不会进版本库。）
         shell: bash
-        run: bash ./.github/scripts/run-ci-checks.sh
+        run: bash ./.github/scripts/run-ci-checks.sh 2>&1 | tee checks.log
+
+      - name: 写作业摘要（失败原文 + 环境指纹）
+        # ★ 这一步必须**独立成一步**、而且必须带 if: always()：
+        #   GitHub 的 `shell: bash` 实际执行 `bash --noprofile --norc -eo pipefail {0}`，
+        #   `-e` 会在「上一步管道失败」的那一刻就中断**同一个 run 块**
+        #   ⇒ 同一个块里用 PIPESTATUS 写摘要**根本走不到**（那样写，摘要从来没生效过）。
+        #   拆成两步之后：上一步红不绿，这一步都会跑 ⇒ 失败原文一定进得了摘要。
+        #
+        # ★ if: always() 同时覆盖「装依赖」「构建」就红的情况：那两步红时跑自检那步是 skipped，
+        #   checks.log 不存在 —— 这时要写一条「更早哪一步就红了」的说明（用 steps.*.outcome）。
+        #
+        # ★ 摘要是公开的（不用登录、不用令牌就能读）⇒ 只放检查输出，
+        #   **绝不** dump 环境变量 / 令牌。
+        if: always()
+        shell: bash
+        env:
+          # ★ 三个关键步骤各自的结论（GitHub 自己记的，不是猜的）
+          DEPS_OUTCOME: ${{ steps.deps.outcome }}
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          CHECKS_OUTCOME: ${{ steps.selfcheck.outcome }}
+        run: |
+          set -uo pipefail
+          summary="${GITHUB_STEP_SUMMARY:-}"
+          if [ -z "$summary" ]; then
+            echo "GITHUB_STEP_SUMMARY 没设 —— 跳过写摘要" >&2
+            exit 0
+          fi
+
+          # GitHub 对单个作业的摘要有 1 MiB 硬上限 ⇒ 本步骤自己再兜一层（超了截断）
+          LIMIT=$((1024 * 1024))
+          DEPS_OUTCOME="${DEPS_OUTCOME:-unknown}"
+          BUILD_OUTCOME="${BUILD_OUTCOME:-unknown}"
+          CHECKS_OUTCOME="${CHECKS_OUTCOME:-unknown}"
+
+          # ── 失败原文：从 checks.log 里捞「FAIL 行 + 它下面的缩进原文」─────────────
+          #   识别口径与 .github/scripts/run-ci-checks.sh 一致（[FAIL] / 行首 FAIL 两种写法都认），
+          #   这里的正则不用 \b（mawk 不认），用「后面不是字母数字下划线」代替词边界。
+          fail_lines=""
+          if [ -f checks.log ]; then
+            fail_lines=$(awk '/^[[:space:]]*(\[FAIL\]|FAIL([^A-Za-z0-9_]|$))/ { inblk = 1; print; next }
+                              inblk && /^[[:space:]]+/ { print; next }
+                              inblk { inblk = 0 }' checks.log 2>/dev/null || true)
+          fi
+
+          # ── 1. 失败块 ─────────────────────────────────────────────────────────
+          if [ "$CHECKS_OUTCOME" = "failure" ] || [ -n "$fail_lines" ]; then
+            {
+              echo "## ❌ 自检失败"
+              echo ""
+              echo "失败原文（checks.log —— 跑自检那一步 tee 出来的原始输出）："
+              echo ""
+              echo '```text'
+              printf '%s\n' "$fail_lines"
+              echo '```'
+            } | head -c "$LIMIT" >> "$summary" || true
+          elif [ "$CHECKS_OUTCOME" = "success" ] && [ -f checks.log ]; then
+            {
+              echo "## ✅ 自检通过"
+            } | head -c "$LIMIT" >> "$summary" || true
+          else
+            {
+              echo "## ❌ 更早一步就红了（自检没跑到）"
+              echo ""
+              echo "| 步骤 | 结论 |"
+              echo "| --- | --- |"
+              echo "| 装依赖 | $DEPS_OUTCOME |"
+              echo "| 构建浏览器半侧产物 | $BUILD_OUTCOME |"
+              echo "| 跑自检 | $CHECKS_OUTCOME |"
+              echo ""
+              echo "自检没跑起来（或没留下 checks.log）⇒ 失败点在上面这几步之一；完整输出见作业日志。"
+            } | head -c "$LIMIT" >> "$summary" || true
+          fi
+
+          # ── 2. 环境指纹（永远写：失败时最需要的就是它）────────────────────────
+          nav_lang=$(node -e "console.log('navigator.language:', typeof navigator==='undefined'?'none':navigator.language)" 2>/dev/null || true)
+          loc=$(locale 2>/dev/null || true)
+          {
+            echo "## 🧪 环境指纹"
+            echo ""
+            echo '```text'
+            echo "node -v: $(node -v 2>/dev/null || echo 'node 不可用')"
+            echo "npm -v: $(npm -v 2>/dev/null || echo 'npm 不可用')"
+            echo "uname -a: $(uname -a 2>/dev/null || echo 'uname 不可用')"
+            echo "pwd: $(pwd 2>/dev/null || echo 'pwd 不可用')"
+            echo "git rev-parse HEAD: $(git rev-parse HEAD 2>/dev/null || echo '取不到（不是 git 仓？）')"
+            echo "git status --short:"
+            git status --short 2>/dev/null | head -50 || true
+            echo "${nav_lang:-navigator.language: none}"
+            echo "locale:"
+            if [ -n "$loc" ]; then
+              printf '%s\n' "$loc"
+            else
+              echo "（locale 不可用）"
+            fi
+            echo "package-lock.json: $(ls package-lock.json 2>/dev/null || echo 'no lock')"
+            echo '```'
+          } | head -c "$LIMIT" >> "$summary" || true

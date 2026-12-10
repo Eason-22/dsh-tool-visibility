@@ -2,7 +2,7 @@
 
 **中文** | [English](../README.md)
 
-当前版本：0.1.1
+当前版本：0.1.2
 
 需要 DeepSeek Harness 0.2.2 或更新版本。插件每次处理网页请求之前，都要先问宿主一句「这道请求允不允许过」，而那道准入闸是 0.2.2 才有的；装在更老的宿主上，接口会一律拒绝（宁可拒绝，不可放行）。声明的范围是 0.2.2 起、不到 0.3.0 —— 权威值是 `package.json` 里的 `engines.dsh`。
 
@@ -227,7 +227,7 @@ tool_visibility_invoke({ tool: "cua_driver_native__click", arguments: { x: 100, 
 
 ## 自检
 
-`scripts/` 下现在有 **51 条**自检（50 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），一条命令跑完：
+`scripts/` 下现在有 **52 条**自检（51 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），一条命令跑完：
 
 ```bash
 node scripts/run-all-checks.mjs            # 跑全部，逐条报过/挂，末尾给总数
@@ -236,12 +236,13 @@ node scripts/run-all-checks.mjs --verbose  # 顺带把每条的输出也打出�
 
 任一脚本退出码非 0 即未通过。**规矩：`verify-host-link` 不通过时不许声称「改完生效了」**——那说明宿主跑的是另一份副本。
 
-要单跑某一条（下面 51 条是 `ls scripts/verify-*` 的真实清单，与仓库里实际存在的文件一一对应）：
+要单跑某一条（下面 52 条是 `ls scripts/verify-*` 的真实清单，与仓库里实际存在的文件一一对应）：
 
 ```bash
 node scripts/verify-artifact-freshness.mjs        # 产物 lib/client.js 里烘的包判定表过期了要能被发现
 node scripts/verify-boot.mjs                      # 启动自检：这个插件能不能被宿主加载起来
 node scripts/verify-catalog-scope.mjs             # 清单只列「本会话工具池」里的工具
+node scripts/verify-ci-failure-summary.mjs        # CI 失败时，失败原文 + 环境指纹必须进 GitHub 作业摘要（一步 tee 落日志，另一条 always() 步骤读它写摘要）
 node scripts/verify-client-load.cjs               # 浏览器半侧产物 lib/client.js 能加载
 node scripts/verify-config-schema.mjs             # 守住「插件必须向宿主声明 Config」这个坑
 node scripts/verify-default-all-resident.mjs      # 出厂默认必须是「全部工具都常驻」，并能自动发现窄名单
@@ -260,6 +261,7 @@ node scripts/verify-ownership-live.mjs            # 「映射死链」自检（�
 node scripts/verify-ownership-scope.mjs           # 归属表必须用「宿主全量工具表」（取数口径）
 node scripts/verify-package-existence.mjs         # 设置页「包存在性判据」
 node scripts/verify-package-names.mjs             # 每个插件包都有中文名（表 → description → 包名，三档降级）
+node scripts/verify-package-origin.mjs            # 归属识别也认「插件用导出的字符串数组声明工具名」这种写法；三条筛选缺一不认（宁可少认不可乱认）
 node scripts/verify-packages.mjs                  # 按插件包常驻 + 主代理隐藏名单的纯逻辑
 node scripts/verify-phase-removal.mjs             # 旧「阶段门控」机制一个痕迹都不许留
 node scripts/verify-policy.mjs                    # 判定层纯逻辑：谁该常驻、谁该按需，判得对不对
@@ -270,6 +272,8 @@ node scripts/verify-protect.mjs                   # 保护名单的诊断拆解�
 node scripts/verify-proxy-channel.mjs             # 「代理通道」的回归守卫（代理不许把自己堵死）
 node scripts/verify-realtime-restrict.mjs         # 运行中启停插件时，收窄判据跟得上
 node scripts/verify-removed-tools.mjs             # 已删工具（tool_search / tool_visibility_search / tool_visibility_inspect）真的不在注册
+node scripts/verify-rename-inference.mjs          # 改名沿用旧状态：同包 1 出 1 进算改名（新名继承旧状态），拿不准的一律不猜
+node scripts/verify-resident-consistency.mjs      # 设置页与判定层逐工具对齐（0 分歧）
 node scripts/verify-route-admit.mjs               # 宿主准入层（门锁）：没会话的请求被拒且一个字都不写；拿不到闸回 503；删掉门锁必红
 node scripts/verify-route-guard.mjs              # 宿主侧路由的「工具名单校验」自检
 node scripts/verify-save-fallback.mjs             # 本地退路 config.json 能存也能读回来
@@ -277,6 +281,7 @@ node scripts/verify-save-guard.mjs                # 保存闸自检
 node scripts/verify-save-reason.mjs               # 保存失败时 reason 说清断在哪一环
 node scripts/verify-settings-count.mjs            # 设置页「计数」：包行显示的工具数对不对
 node scripts/verify-settings-groups.mjs           # 设置页按前缀分组、组可展开逐个取消、名单来自宿主工具表
+node scripts/verify-settings-newtool-ui.mjs       # 设置页：「新工具默认」开关（默认常驻）、归属缺失提示只在独立组出现、「可能改过名」徽标只在 ambiguous 非空时出现
 node scripts/verify-settings-route.mjs            # 宿主侧设置路由真注册到 webServer
 node scripts/verify-stats-filter-ui.mjs            # 排行榜：「已移除」徽标 + 「所有工具 / 当前生效工具」筛选
 node scripts/verify-stats-source.mjs               # 统计必须来自磁盘上那份快照（不是产物里烘死的旧快照）；结果落盘后重开能读回

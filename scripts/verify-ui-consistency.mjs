@@ -1034,7 +1034,9 @@ async function mountStatsPage(options = {}) {
     //   ⇒ 同一份代码：维护者机器（zh-CN）页面是中文、GitHub runner（en-US）页面是英文，
     //     而 ⑩ 段那几条断言比的是中文原文 ⇒ 本地全绿、CI 必红
     //     （实测：WSL/Linux en-US 上 ⑩.1/⑩.2/⑩.9/⑩.12/⑩.15/⑩.16 六条红）。
-    //   ★ 钉住语言只是让断言**确定**，不改变被测行为（语言分支由 ⑨.4/⑨.5 单独覆盖）。
+    //   ★ 钉住语言只是让断言**确定**，不改变被测行为（语言分支由 ⑨.4/⑨.5 单独覆盖；
+    //     ⑨.10 钉的是「钉住之后就不再读 navigator.language」这条：浏览器语言伪造成
+    //     en-US 时，页面文案仍按这里给的 zh-CN）。
     locale: { register() {}, bind: () => '', getLocale: () => ({ locale: 'zh-CN' }) },
     configForms: { get: () => null },
     get: () => undefined,
@@ -2076,6 +2078,65 @@ async function runAssertions() {
     `英文在=${enHtml.includes(PAGE_COPY_EN.listTitle)}, 中文泄漏=${
       enHtml.includes(PAGE_COPY.listTitle) || enHtml.includes(PAGE_COPY.searchPlaceholder)}, 键名泄漏=${
       ['residentAria', 'groupResidentAria', 'categoryHostBuiltin'].filter((key) => enHtml.includes(key)).join(',') || '无'}`,
+  );
+
+  /* ── ⑨.10 浏览器语言不许决定页面语言（本地全绿 / CI 必红的根因） ── */
+  //   ★ 2026-12-10（t2）：Node 21+ **自带 navigator**（值来自系统 locale）
+  //     ⇒ 维护者机（zh-CN）页面是中文、GitHub runner（en-US）页面是英文
+  //     ⇒ 同一份断言本地全绿、CI 必红。假宿主给了 locale 服务（zh-CN）之后，
+  //     页面语言**只**听 locale 服务的（不读 navigator）—— 这条把它钉死。
+  //   ★ navigator 在 Node 上是全局只读 getter ⇒ 用 defineProperty **局部**伪造，
+  //     跑完在 finally 里**原样恢复**（不许给后面的断言留残留，也不许永久改全局）。
+  const navDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let navOriginal = '(拿不到)';
+  try {
+    navOriginal = String(globalThis.navigator?.language ?? '(拿不到)');
+  } catch {
+    // 拿不到就记着（下面那条断言照样会因为「没伪造成功」而红，不许假装通过）。
+  }
+  let navNote = '覆盖失败（这个 Node 上 navigator 改不动）';
+  let langUnderEnUS = '';
+  let zhTitleUnderEnUS = '';
+  let treeHasZhListTitle = false;
+  let treeHasEnListTitle = false;
+  try {
+    try {
+      Object.defineProperty(globalThis, 'navigator', {
+        value: { language: 'en-US' },
+        configurable: true,
+        writable: true,
+      });
+      navNote = `已伪造成 en-US（原本 ${navOriginal}）`;
+    } catch {
+      navNote = `覆盖失败（这个 Node 上 navigator 改不动；原本 ${navOriginal}）`;
+    }
+    // ★ 假 navigator 在场时读的语言与文案 —— 必须还是宿主语言服务给的那份（zh-CN）。
+    langUnderEnUS = resolveLanguageTag(zhCtx);
+    zhTitleUnderEnUS = pageCopy(zhCtx).title;
+    // ★ 再把**页面本身**挂起来看一眼（真跑一遍组件，不是看源码字面量）。
+    const pageEnUS = await mountStatsPage({ daily: dailySpread() });
+    try {
+      const treeText = textOf(pageEnUS.tree());
+      treeHasZhListTitle = treeText.includes(PAGE_COPY.listTitle);
+      treeHasEnListTitle = treeText.includes(PAGE_COPY_EN.listTitle);
+    } finally {
+      pageEnUS.dispose();
+    }
+  } finally {
+    // ★ 原样恢复（不许把全局 navigator 永久改掉影响别的断言）。
+    if (navDescriptor) Object.defineProperty(globalThis, 'navigator', navDescriptor);
+    else delete globalThis.navigator;
+  }
+  check(
+    '⑨.10 浏览器语言伪造成 en-US ⇒ 页面文案仍按宿主语言服务给的 zh-CN（不读 navigator）',
+    navNote.startsWith('已伪造')
+      && langUnderEnUS === 'zh'
+      && zhTitleUnderEnUS === PAGE_COPY.title
+      && treeHasZhListTitle
+      && !treeHasEnListTitle,
+    `页面是中文「${PAGE_COPY.listTitle}」，没有英文「${PAGE_COPY_EN.listTitle}」`,
+    `${navNote}；语言=${JSON.stringify(langUnderEnUS)}；pageCopy.title=${JSON.stringify(zhTitleUnderEnUS)}`
+      + `；页面里有中文=${treeHasZhListTitle}、有英文=${treeHasEnListTitle}`,
   );
 
   /* ═══════════════ ⑩ 改天数下拉框**不许**自动统计（D-20261210-8854） ═══════════════ */

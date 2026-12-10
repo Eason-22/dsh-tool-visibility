@@ -6,6 +6,24 @@
 
 本版新节的写法是硬规矩：**先写完整中文段落，再写完整英文段落**（不要一句中文一句英文混排），两段说同一件事、数字一致。
 
+## 0.1.2 - 2026-12-10
+
+### 中文
+
+**这一版只做一件事：把 0.1.1 的代码补发到 npm。代码与 0.1.1 完全相同 —— 没有新功能，也没有任何行为变化。** GitHub 上 v0.1.1 那个 Release 里的就是这份代码。
+
+为什么会有这一版：0.1.1 的 GitHub Release 建成功了，但发布流水里「跑自检」那一步在干净的 CI 机器上必然红（全量自检里有 11 条必须有真实 DSH 宿主才能取证），红在测试这步 ⇒ 后面的 npm 发布被跳过 ⇒ **npm 上一直停在 0.1.0，v0.1.1 没发出去**。本版把发布流水的测试步骤改成与 CI 用**同一个脚本、同一行**，再以 0.1.2 这个新版本号重新发一次（不回头改已经发出去的版本号）。
+
+所以：**想要 0.1.1 那些修复，请装 0.1.2。** 已经拿过 GitHub 上 v0.1.1 源码包的人不用重装 —— 代码一样。
+
+### English
+
+**This release does exactly one thing: get the 0.1.1 code onto npm. The code is identical to 0.1.1 — no new features, no behaviour changes.** What you find in the v0.1.1 GitHub Release is this code.
+
+Why this release exists: the v0.1.1 GitHub Release was created successfully, but the "run the checks" step of the release pipeline always fails on a clean CI machine (11 of the full self-check suite need a real DSH host), so the pipeline went red at the test step and the npm publish step was skipped — **npm stayed at 0.1.0 and v0.1.1 was never published**. This release points the release pipeline's test step at the **same script, on the same line** as CI, and publishes the code again under a new version number, 0.1.2 (a version number that has already shipped is never rewritten).
+
+So: **if you want the 0.1.1 fixes, install 0.1.2.** If you already took the v0.1.1 source from GitHub, there is nothing to reinstall — the code is the same.
+
 ## 0.1.1 - 2026-12-10
 
 ### 中文

@@ -2,7 +2,7 @@
 
 [中文](docs/README.zh.md) | **English**
 
-Current version: 0.1.1
+Current version: 0.1.2
 
 Requires DeepSeek Harness 0.2.2 or newer. Before answering any web request the plugin asks the host one question — "is this request allowed through?" — and that admission gate only exists from 0.2.2. On an older host the routes refuse every request (refuse rather than let through). The declared range is 0.2.2 up to, but not including, 0.3.0 — the authoritative value is `engines.dsh` in `package.json`.
 
@@ -232,7 +232,7 @@ Apart from these three, every other tool is yours to tick or untick freely.
 
 ## Self-checks
 
-There are now **51** self-checks under `scripts/` (50 `verify-*.mjs` + 1 `verify-client-load.cjs`), and one command runs them all:
+There are now **52** self-checks under `scripts/` (51 `verify-*.mjs` + 1 `verify-client-load.cjs`), and one command runs them all:
 
 ```bash
 node scripts/run-all-checks.mjs            # run them all, report pass/fail per script, print the total at the end
@@ -241,12 +241,13 @@ node scripts/run-all-checks.mjs --verbose  # also print each script's output
 
 Any script with a non-zero exit code means it did not pass. **The rule: when `verify-host-link` does not pass, you may not claim "the change took effect"** — that means the host is running a different copy.
 
-To run one on its own (the 51 below are the real contents of `ls scripts/verify-*`, one for one with the files in the repository):
+To run one on its own (the 52 below are the real contents of `ls scripts/verify-*`, one for one with the files in the repository):
 
 ```bash
 node scripts/verify-artifact-freshness.mjs        # the package verdict table baked into the artifact lib/client.js must be detected when stale
 node scripts/verify-boot.mjs                      # boot self-check: can the host load this plugin
 node scripts/verify-catalog-scope.mjs             # the catalog only lists tools from "this session's tool pool"
+node scripts/verify-ci-failure-summary.mjs        # when CI fails, the failure text + environment fingerprint must reach the GitHub job summary (one step tees the log, an always() step writes it)
 node scripts/verify-client-load.cjs               # the browser-side artifact lib/client.js loads
 node scripts/verify-config-schema.mjs             # guards the trap "the plugin must declare a Config to the host"
 node scripts/verify-default-all-resident.mjs      # the factory default must be "all tools resident", and the narrow list must be discoverable
@@ -265,6 +266,7 @@ node scripts/verify-ownership-live.mjs            # "dead mapping" self-check (g
 node scripts/verify-ownership-scope.mjs           # the ownership table must use the host's full tool table (reading rule)
 node scripts/verify-package-existence.mjs         # the settings page's "package existence" criterion
 node scripts/verify-package-names.mjs             # every plugin package has a Chinese name (table → description → package name, three-tier fallback)
+node scripts/verify-package-origin.mjs            # ownership detection also recognises tools a plugin exports as a string array; three filters must all hold (rather miss than misattribute)
 node scripts/verify-packages.mjs                  # pure logic for per-package residency + the main agent's hidden list
 node scripts/verify-phase-removal.mjs             # not a single trace of the old "phase gating" mechanism may remain
 node scripts/verify-policy.mjs                    # policy layer pure logic: who stays resident, who is on demand — is it decided correctly

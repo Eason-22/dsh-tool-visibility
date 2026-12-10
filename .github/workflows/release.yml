@@ -38,8 +38,13 @@ jobs:
         # 自检里有读产物文件做断言的检查，不先构建会红
         run: node scripts/build-settings-client.mjs
 
-      - name: Run the full check suite
-        run: npm test
+      - name: 跑自检
+        # ★★ 2026-12-10（t36）：这里以前跑的是 `npm test`（全量 52 条自检），
+        #   而全量自检里有一批**必须真实 DSH 宿主**才能取证（见 run-ci-checks.sh 头的 HOST_ONLY 名单），
+        #   干净的 runner 上一定红 ⇒ Release 流水红在测试这步 ⇒ 后面的 npm publish 被跳过
+        #   ⇒ v0.1.1 的 GitHub Release 成功了、npm 上却还是 0.1.0。
+        #   ⇒ 现在与 CI 用**同一个脚本、同一行**（两处必须逐字相同，改一处就要改另一处）。
+        run: bash ./.github/scripts/run-ci-checks.sh
 
       - name: Tag must match package.json
         env:
