@@ -10,31 +10,97 @@
 
 ### 中文
 
-这一版修一个安全问题：**设置页背后的那个网页接口，之前没有接上宿主的登录校验**。任何能访问到宿主端口的人，即使没有登录 DSH，也能读到你的完整设置，还能直接改配置。
+这一版修两类问题：**设置页背后的网页接口没接宿主的登录校验**（安全），以及**统计面板在真机上永远显示 0 次调用**（统计）。顺带把统计里几条互相打架的数据路径收成一条，并把「按天统计」改名为「工具调用统计」。
 
-这不是理论风险。修复前在真机上用一个**不带任何凭据**的请求打过去，拿到的是 `HTTP 200` 和 33,443 字节的完整设置内容。修复后用同一条命令再打：`HTTP 401`、187 字节、回包里只有一个错误码和一句中文说明，**一个设置字段都没有**；已经登录的正常使用完全不受影响（同样的请求仍是 `200`、33,078 字节，与修复前一致）。
+**① 设置页和统计页的两个网页接口，现在都要过宿主那道准入闸**
+以前这两个接口没有接上宿主的登录校验：任何能访问到宿主端口的人，即使没有登录 DSH，也能读到你的完整设置，还能直接改配置。修复前在真机上用一个**不带任何凭据**的请求打过去，拿到的是 `HTTP 200` 和 33443 字节的完整设置内容；修复后用同一条命令再打：`HTTP 401`、187 字节、回包里只有一个错误码和一句中文说明，**一个设置字段都没有**。已经登录的正常使用不受影响（同样的请求仍是 `200`、33,078 字节，与修复前一致）。
 
-**怎么修的**：不自己造第二套登录，而是去问宿主自己那道准入闸。宿主有两代闸，本版两代都认；两代都没有时一律拒绝——宁可拒绝，不可放行。
+修法是**去问宿主自己那道准入闸** —— 不另造第二套登录。宿主有两代闸，本版两代都认；两代都没有时一律拒绝：宁可拒绝，不可放行。
 
-**关于宿主版本**：本插件现在声明同时支持宿主 `0.2.2` 与 `0.2.3` 两条线。`0.2.3` 起宿主自己给所有网页接口加了统一的登录校验，同时把老闸换成了新闸，所以在那条线上这道口子由宿主自己守着，插件再叠一道。
+**② 统计终于真的出数了：根因是宿主运行时只解多帧日志的第一帧**
+会话日志是**上万帧拼起来**的，而宿主的那个 Node 只解第一帧、**还不报错**。以前整份日志丢给运行时解一次，于是只读到最前面那一帧 ⇒ 真机上统计永远是 0，而自检在命令行 Node 上（它能解多帧）全是绿的 —— 这就是这个 bug 藏了这么久的原因。
 
-**这次没验到的**：`0.2.3` 线的兼容只来自读宿主源码 + 用模拟宿主验证，**没有在任何真实的 `0.2.3` 宿主上跑过**（本机是 `0.2.2-rc.5`）。如果你在 `0.2.3` 上使用，请第一时间打开设置页确认正常。这条同样写在实测记录的「限制」段里。
+本版改成**按帧结构切分 → 逐帧解压 → 逐帧解析**：解出一帧就计数、马上丢弃，不把整份内容拼在内存里。同一台托管 web 实例、同样 91 个会话文件：**旧实现扫出 0 次调用，本版扫出 1,270 次**。
 
-原始读数见 [`docs/measurements/2026-12-10-网页接口鉴权门锁.md`](./docs/measurements/2026-12-10-网页接口鉴权门锁.md)。
+**③ 解压方式重建：同时在飞的解压任务有固定上限**
+上一版把上万帧一次性压进线程池，实机上把宿主**原生崩了**。本版的帧级并发是个**固定常量**（调用方放大不了），另外还有单文件帧数上限与大文件内存保险；某一帧坏掉只跳过那一帧，不连累整份文件。
+
+**④ 统计只有一个数据源：那张按天表**
+以前统计有两条数据路径（采集快照兜底 + 构建期烘进产物的快照），两条都可能盖掉另一条，于是「明明有数据却显示 0」。本版把旧的两条**整个删掉**，统计只读那张按天表；表是空的就是空的，不再退回任何旧数据。
+
+**⑤ 全量扫描是唯一路径**
+清掉了旧的「按天增量扫描」残留（书签 / 水位线 / 强制全量开关）。每次扫描都从零重建、读窗口内全部会话文件 —— 数字不会因为「以为没变化」而停在旧值上。
+
+**⑥ 常驻勾选页每个包的「次调用」，跟着你上次点「统计」的那份榜走**
+以前它只读整张表的累加值、而且只在打开页面时算一次 ⇒ 点统计后统计面板变了、勾选页的数字却一成不变；也不跟你选的窗口。现在两边同一口径：改窗口不点统计，它不动；点一次「统计」，它才跟着变。
+
+**⑦ 改天数下拉框不再自动统计**
+以前改下拉框会就地重算并落盘，等于「统计」按钮对这件事形同虚设。现在改下拉框**只记住天数**：页面上的数字和「上次统计」时间停在**你上次点「统计」那一刻**，直到你再点一次。实测：窗口从 5 天改成 10 天、不点统计 ⇒ 次调用 1,244 → 1,244、快照时间一字未变；再点「统计」⇒ 变成 1,270。
+
+**⑧ 统计表是空的时候，页面直说这是插件的问题**
+以前空表被写成「还没扫到数据，每天 0 点自动扫…」，把人引到一个并不存在的正常流程上。现在它如实说：**这张表不该是空的，这是插件的漏洞**，请把提示连同日志反馈给我们。
+
+**⑨「按天统计」改名为「工具调用统计」，旧数据文件只读迁移**
+改名是为了不再暗示「按天增量」。旧文件 `stats-daily.json` 会被**只读**读进来当数据用，不写、不删；下次扫描写新文件 `tool-usage-stats.json`。实测：改动前后旧文件 sha256 一致（`68f737f0…`），一个字节都没动。
+
+**⑩ 宿主版本声明补上了**
+`package.json` 现在写明支持宿主 `0.2.2` 与 `0.2.3` 两条线（`engines.dsh`）。`0.2.3` 起宿主自己给所有网页接口加了统一登录校验、同时把老闸换成新闸，所以在那条线上这道口子由宿主自己守着，插件再叠一道。
+
+**这一版没验到的 —— 请连同上面的结论一起读**
+
+1. **桌面端本轮没测。** 统计相关的实测全部在**托管 web 端（WSL）**上做；桌面端那份鉴权记录只验了接口层的两个方向，设置页界面没有逐项点过（尝试自动化点桌面端时被一个对话框挡住，没有去关它）。
+2. **`0.2.3` 线宿主从未在真机上跑过。** 本机装的是 `0.2.2-rc.5`；`0.2.3` 的兼容只来自读宿主源码 + 用假宿主模拟。如果你在 `0.2.3` 上使用，请第一时间打开设置页确认正常。
+3. **整条 `run-all-checks.mjs` 在 WSL 里只过 39/51。** 那 12 条失败是**环境**不是代码：它们要宿主侧的依赖（如 `schemastery`），WSL 里没有。Windows 宿主上那份是 51/51；与宿主无关的那部分（统计自检）在 Linux 上是 137/137。
+4. **这些数字不可横向比较。** 1,270 / 1,244 / 103 是**那台实例上这 91 个会话文件**的账，机器不同、会话不同就对不上；本版比的是「同一台机器上，旧实现 vs 新实现 / 改之前 vs 改之后」。
+
+原始读数见两份记录：[`docs/measurements/2026-12-10-网页接口鉴权门锁.md`](./docs/measurements/2026-12-10-网页接口鉴权门锁.md)、[`docs/measurements/2026-12-10-web端实测.md`](./docs/measurements/2026-12-10-web端实测.md)。
 
 ### English
 
-This release fixes a security issue: **the HTTP route behind the settings page was not wired into the host's login check**. Anyone who could reach the host's port could read your full settings — and change them — without being logged in.
+This release fixes two classes of problems: **the HTTP routes behind the settings page were not wired into the host's login check** (security), and **the statistics panel always showed 0 calls on a real installation** (statistics). Along the way the statistics code's competing data paths were collapsed into one, and "daily statistics" was renamed to "tool-call statistics".
 
-This was not a theoretical risk. Before the fix, a request carrying no credentials at all returned `HTTP 200` with 33,443 bytes of complete settings on a real machine. After the fix, the same command returns `HTTP 401`, 187 bytes, and a body containing only an error code and one sentence — **no settings field at all**. Logged-in use is unaffected: the same request still returns `200` with 33,078 bytes, identical to before.
+**1. Both web routes — settings and statistics — now go through the host's admission gate.**
+Neither route was wired into the host's login check: anyone who could reach the host's port could read your full settings, and change them, without being logged in. Before the fix, a request carrying **no credentials at all** returned `HTTP 200` with 33443 bytes of complete settings on a real machine. After the fix the same command returns `HTTP 401`, 187 bytes, and a body containing only an error code and one sentence — **no settings field at all**. Logged-in use is unaffected: the same request still returns `200` with 33,078 bytes, identical to before.
 
-**How it was fixed**: rather than inventing a second login, the route now asks the host's own admission gate. The host has two generations of that gate and this release understands both; when neither is present, the route refuses everything — refuse rather than let through.
+The fix **asks the host's own admission gate** rather than inventing a second login. The host has two generations of that gate and this release understands both; when neither is present the route refuses everything — refuse rather than let through.
 
-**About host versions**: the plugin now declares support for both the `0.2.2` and the `0.2.3` host lines. Starting with `0.2.3` the host applies its own unified login check to every web route and replaced the old gate with a new one, so on that line the host guards this endpoint itself and the plugin adds a second check on top.
+**2. Statistics now really produce numbers: the root cause was the host runtime decompressing only the first frame of a multi-frame log.**
+Session logs are **tens of thousands of frames concatenated together**, and the host's Node decompresses only the first frame — **without reporting any error**. The old code handed the whole log to the runtime once, so only the leading frame was read ⇒ statistics were forever 0 on a real installation, while the self-check stayed green on command-line Node (which *can* decompress multiple frames). That is why the bug survived so long.
 
-**What was not verified**: compatibility with the `0.2.3` line comes only from reading the host source and from a simulated host — **it has never run on a real `0.2.3` host** (this machine runs `0.2.2-rc.5`). If you are on `0.2.3`, please open the settings page first and confirm it works. The same caveat is recorded in the limitations section of the measurement record.
+The new code **splits by frame structure → decompresses frame by frame → parses frame by frame**: each frame is counted as it arrives and then dropped, so the whole log is never assembled in memory. On the same managed web instance over the same 91 session files: **the old implementation counted 0 calls, this release counts 1,270**.
 
-Raw readings: [`docs/measurements/2026-12-10-网页接口鉴权门锁.md`](./docs/measurements/2026-12-10-网页接口鉴权门锁.md).
+**3. The decompression path was rebuilt, with a fixed cap on concurrent frames.**
+The previous release pushed tens of thousands of frames into the thread pool at once and **crashed the host natively** on a real machine. Frame-level concurrency is now a **fixed constant** (callers cannot raise it), with a per-file frame cap and a large-file memory guard; a corrupt frame is skipped on its own without taking the rest of the file down.
+
+**4. Statistics now have exactly one data source: the per-day table.**
+There used to be two data paths (a collected-snapshot fallback plus a build-time snapshot baked into the bundle), and either could shadow the other — which is how "there is data but it shows 0" happened. Both old paths were **deleted outright**; statistics read the per-day table only. If the table is empty, it is empty — nothing falls back to older data.
+
+**5. A full scan is the only path.**
+The leftovers of the old "daily incremental scan" (bookmarks, a watermark, a force-full switch) were removed. Every scan rebuilds from scratch and reads every session file in the window, so numbers cannot get stuck on an old value because "nothing looked changed".
+
+**6. The per-package call count on the resident tab now follows the board from your last "Run".**
+It used to read a whole-table total, computed once when the page opened — so after running statistics the panel changed while the resident tab stayed frozen, and it ignored the window you picked. Both now share one definition: changing the window without pressing "Run" leaves it untouched; pressing "Run" moves it.
+
+**7. Changing the day dropdown no longer runs statistics by itself.**
+It used to recompute and save on the spot, which made the "Run" button meaningless for that action. Now the dropdown **only remembers the number of days**: the figures on screen and the "last run" timestamp stay at **the moment you last pressed "Run"** until you press it again. Measured: switching the window from 5 days to 10 days without pressing "Run" ⇒ calls stayed 1,244 → 1,244 and the snapshot time did not change by a single character; pressing "Run" ⇒ 1,270.
+
+**8. When the statistics table is empty, the page now says plainly that this is the plugin's bug.**
+The old copy described an empty table as "not scanned yet, it scans automatically at midnight…", pointing people at a normal flow that does not exist. It now states outright: **this table should never be empty — it is a bug in the plugin**, and asks you to send us the message together with the logs.
+
+**9. "Daily statistics" was renamed to "tool-call statistics", and the old data file is migrated read-only.**
+The rename removes the misleading hint of daily incrementality. The old `stats-daily.json` is **read** as a data source and is never written to or deleted; the next scan writes the new `tool-usage-stats.json`. Measured: the old file's sha256 is identical before and after (`68f737f0…`) — not one byte changed.
+
+**10. The host version declaration is now present.**
+`package.json` declares support for both the `0.2.2` and the `0.2.3` host lines (`engines.dsh`). Starting with `0.2.3` the host applies its own unified login check to every web route and replaced the old gate with a new one, so on that line the host guards this endpoint itself and the plugin adds a second check on top.
+
+**What this release did not verify — please read this together with the conclusions above**
+
+1. **The desktop app was not tested this round.** All statistics measurements were done on the **managed web instance (WSL)**. The desktop measurement record only covered the HTTP layer in both directions; the settings UI was not clicked through item by item (an automated attempt was blocked by a dialog belonging to a window in use, and it was not dismissed).
+2. **No `0.2.3` host has ever run this on a real machine.** This machine has `0.2.2-rc.5`; `0.2.3` compatibility comes only from reading the host source and from a simulated host. If you are on `0.2.3`, please open the settings page first and confirm it works.
+3. **The full `run-all-checks.mjs` only passes 39/51 inside WSL.** Those 12 failures are **environmental, not code**: they need host-side dependencies (such as `schemastery`) that are absent in WSL. On the Windows host the reading is 51/51, and the part that needs no host (the statistics self-check) is 137/137 on Linux.
+4. **These numbers are not comparable across machines.** 1,270 / 1,244 / 103 are the accounts of **those 91 session files on that one instance**; a different machine with different sessions will not match. What this release compares is "old implementation vs new implementation, before vs after" on the same machine.
+
+Raw readings: [`docs/measurements/2026-12-10-网页接口鉴权门锁.md`](./docs/measurements/2026-12-10-网页接口鉴权门锁.md) and [`docs/measurements/2026-12-10-web端实测.md`](./docs/measurements/2026-12-10-web端实测.md).
 
 ## 0.1.0 - 2026-12-09
 
