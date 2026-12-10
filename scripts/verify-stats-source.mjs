@@ -3,9 +3,9 @@
  * scripts/verify-stats-source.mjs —— 设置页的统计**数据源**对不对（task-34）。
  *
  * 这条验证证明什么（任务单 task-34 的四条，一条不少）：
- *   ① 统计路由返回里带了**此刻磁盘上**那份快照的 generatedAt，
- *      且**等于** policy.json 的 generatedAt（不是构建时烘死在产物里的那个旧时间）；
- *   ② 磁盘快照里**没有**的工具（早已卸载的插件留下的那些）**不会**出现在页面统计里；
+ *   ① 统计路由返回里**没有** snapshot 键（采集快照那个死字段：2026-12-10 t18 收掉，
+ *      前端在 t14 就已经不读它了）；
+ *   ② 磁盘快照（policy.json）里**没有**的工具也不会出现在页面统计里（统计只认按天表）；
  *   ③ 统计结果落盘后，**新开一次页面**能读到上次结果 + 统计时间；
  *   ④ 落盘文件**不存在 / 是坏 JSON** 时，页面退回「还没统计过」且**不抛错**。
  *
@@ -48,7 +48,6 @@ import {
   STATS_SNAPSHOT_FILE,
   collectAllNames,
   createStatsRouteHandler,
-  learnedToStatsSnapshot,
   pickScanProgress,
   readStatsResult,
   writeStatsResult,
@@ -151,8 +150,15 @@ function policyPayload({ generatedAt, windowDays = 7, totalSessions = 10, tools 
   return { generatedAt, windowDays, totalSessions, totalCalls: 0, tools };
 }
 
-/* ───────────────────────── ① 数据源：路由返回的是磁盘上那份 ───────────────────────── */
+/* ────────── ① 统计路由 GET：死字段 snapshot 已收掉（2026-12-10 t18） ────────── */
 
+// ★★★ 2026-12-10（t18，用户拍板）：统计只认按天表（t14）之后，路由 GET 里的 `snapshot`
+//   （采集快照：policy.json 转成的页面形状）**一个消费者都没有了** ⇒ 这一单把它收掉。
+//   ⇒ 这一段原来钉的是「路由返回的就是磁盘上那份 snapshot」，现在钉的是**它已经不在了**：
+//   ① 返回体里没有 snapshot 键；
+//   ② 就算磁盘上有一份 policy.json（夹具照写 3 个工具），也不会被塞回返回体；
+//   ③ stats / daily / scan 三个活字段照旧在（收死字段不许连累活字段）。
+//   ★ 这比原来的断言**更严**：原来只要求「内容等于磁盘那份」，现在要求「这个键根本不许有」。
 const FIXTURE_GENERATED_AT = '2026-12-06T00:20:55.519Z';
 const FIXTURE_TOOLS = {
   ops_bash: { calls: 20739, sessions: 482, bytes: 2770 },
@@ -179,64 +185,46 @@ check(
 );
 
 check(
-  '①-b 路由返回的快照 generatedAt **等于磁盘 policy.json 的 generatedAt**',
-  gotA.body?.snapshot?.generatedAt === FIXTURE_GENERATED_AT,
-  FIXTURE_GENERATED_AT,
-  String(gotA.body?.snapshot?.generatedAt),
+  '①-b 返回体里**没有** snapshot 键（采集快照那个死字段已收）',
+  !('snapshot' in (gotA.body || {})),
+  '没有 snapshot 键',
+  Object.keys(gotA.body || {}).join(','),
 );
 
 check(
-  '①-c 路由返回的快照**不是**构建时烘死在产物里的那个旧时间（11-30）',
-  gotA.body?.snapshot?.generatedAt !== '2026-11-30T14:32:55.497Z',
-  '不是 2026-11-30T14:32:55.497Z',
-  String(gotA.body?.snapshot?.generatedAt),
+  '①-c 就算磁盘上有一份 policy.json（夹具写了 3 个工具），也不会被塞回返回体',
+  !JSON.stringify(gotA.body || {}).includes('ops_bash'),
+  '返回体里搜不到 policy.json 的工具名',
+  JSON.stringify(gotA.body || {}).includes('ops_bash') ? '混进来了（不对）' : '没有',
 );
 
 check(
-  '①-d 路由返回的快照带着磁盘上那份的**全部工具**（一个不少）',
-  Object.keys(gotA.body?.snapshot?.merged || {}).sort().join(',')
-    === Object.keys(FIXTURE_TOOLS).sort().join(','),
-  Object.keys(FIXTURE_TOOLS).sort().join(','),
-  Object.keys(gotA.body?.snapshot?.merged || {}).sort().join(','),
+  '①-d 收掉 snapshot 不许连累活字段：ok / stats / daily / scan 四个键都在',
+  gotA.body?.ok === true
+    && 'stats' in (gotA.body || {})
+    && 'daily' in (gotA.body || {})
+    && 'scan' in (gotA.body || {}),
+  'ok + stats + daily + scan',
+  Object.keys(gotA.body || {}).join(','),
 );
 
-// ★ 真机数据（**只读**）：真机上跑一遍，证据是「真磁盘那份」的 generatedAt。
-const realPolicyPath = path.join(
-  process.env.DSH_HOME?.trim() || path.join(os.homedir(), '.dsh'),
-  'storages', 'dsh-tool-visibility', 'policy.json',
+// ★ 2026-12-10（t18）：再加两条**源码级**的，防止「测试夹具上过了、实现里又接回来」。
+const INDEX_SOURCE = fs.readFileSync(path.join(REPO, 'lib', 'index.js'), 'utf8');
+const SETTINGS_SOURCE = fs.readFileSync(path.join(REPO, 'lib', 'settings-page.js'), 'utf8');
+check(
+  '①-e 全仓实现里**没有** learnedToStatsSnapshot 了（谁想把它接回来，这条先红）',
+  !INDEX_SOURCE.includes('export function learnedToStatsSnapshot')
+    && !SETTINGS_SOURCE.includes('learnedToStatsSnapshot'),
+  '两个文件里都搜不到',
+  INDEX_SOURCE.includes('export function learnedToStatsSnapshot') ? 'lib/index.js 里还在' : '不在',
 );
-let realPolicy = null;
-try {
-  realPolicy = JSON.parse(fs.readFileSync(realPolicyPath, 'utf8'));
-} catch {
-  realPolicy = null;
-}
-if (realPolicy && typeof realPolicy.generatedAt === 'string' && realPolicy.generatedAt) {
-  const tmpReal = makeTempDir('real');
-  const logReal = makeLogger();
-  // ★ 只**读**真机那份；这里复制一份到临时目录，路由从临时目录读（真机那份一个字都不碰）。
-  fs.writeFileSync(path.join(tmpReal, 'policy.json'), JSON.stringify(realPolicy), 'utf8');
-  const gotReal = await callRoute(
-    createStatsRouteHandler({ dataDir: tmpReal, log: logReal }),
-    { method: 'GET' },
-  );
-  check(
-    '①-e 真机 policy.json 的 generatedAt 原样出现在路由返回里',
-    gotReal.body?.snapshot?.generatedAt === realPolicy.generatedAt,
-    realPolicy.generatedAt,
-    String(gotReal.body?.snapshot?.generatedAt),
-  );
-  check(
-    '①-f 真机 policy.json 里的工具一个不少地出现在路由返回的快照里',
-    Object.keys(gotReal.body?.snapshot?.merged || {}).length
-      === Object.keys(realPolicy.tools || {}).length,
-    `${Object.keys(realPolicy.tools || {}).length} 个`,
-    `${Object.keys(gotReal.body?.snapshot?.merged || {}).length} 个`,
-  );
-} else {
-  console.log('  [过] ①-e/①-f 真机 policy.json 不存在 —— 跳过真机对照（夹具断言已覆盖）');
-  total += 2;
-}
+check(
+  '①-f 路由源码里 GET 的返回体不含 snapshot 键（不是只在夹具上碰巧没有）',
+  !INDEX_SOURCE.includes('ok: true, snapshot')
+    && INDEX_SOURCE.includes('return send(200, { ok: true, stats, daily, scan });'),
+  'return send(200, { ok: true, stats, daily, scan });',
+  INDEX_SOURCE.includes('ok: true, snapshot') ? '源码里还写着 ok: true, snapshot' : '源码里没有',
+);
 
 /* ─────────────── ② 统计只认按天表：采集快照不再当数据源 ─────────────── */
 
@@ -438,10 +426,10 @@ check(
   `ok:${gotC?.body?.ok} + stats:${JSON.stringify(gotC?.body?.stats)}`,
 );
 check(
-  '④-c 落盘文件不存在时，快照**照常**给得出去（页面不白屏）',
-  gotC?.body?.snapshot?.generatedAt === FIXTURE_GENERATED_AT,
-  FIXTURE_GENERATED_AT,
-  String(gotC?.body?.snapshot?.generatedAt),
+  '④-c 落盘文件不存在时，snapshot 键**同样不存在**（收干净的字段不会在别的分支漏回来）',
+  gotC?.body?.ok === true && !('snapshot' in (gotC?.body || {})),
+  'ok:true + 没有 snapshot 键',
+  `ok:${gotC?.body?.ok} snapshot:${'snapshot' in (gotC?.body || {})}`,
 );
 
 const tmpD = makeTempDir('broken');
@@ -672,13 +660,13 @@ check(
 );
 
 check(
-  '⑨-h 加了 scan 之后，**其余字段原样不动**（ok / snapshot / stats / daily 都还在）',
+  '⑨-h 加了 scan 之后，**其余字段原样不动**（ok / stats / daily 都在，snapshot 仍然没有）',
   gotScan.body?.ok === true
-    && gotScan.body?.snapshot?.generatedAt === FIXTURE_GENERATED_AT
+    && !('snapshot' in (gotScan.body || {}))
     && 'stats' in (gotScan.body || {})
     && 'daily' in (gotScan.body || {}),
-  'ok:true + snapshot 还是夹具那份 + stats/daily 两个老字段都在',
-  `ok:${gotScan.body?.ok} snapshot:${gotScan.body?.snapshot?.generatedAt}`
+  'ok:true + 没有 snapshot + stats/daily 两个字段都在',
+  `ok:${gotScan.body?.ok} snapshot:${'snapshot' in (gotScan.body || {})}`
     + ` stats:${'stats' in (gotScan.body || {})} daily:${'daily' in (gotScan.body || {})}`,
 );
 

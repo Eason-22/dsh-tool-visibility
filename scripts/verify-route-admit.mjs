@@ -28,6 +28,8 @@
  */
 
 import { registerSettingsRoute } from '../lib/settings-route.js';
+// ★ 统计路由（第二条裸 webServer 路由）也接了同一套门锁 —— 这里直接验它。
+import { createStatsRouteHandler } from '../lib/index.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -564,6 +566,10 @@ console.log('⑨ 新锁（宿主第二代授权层：connection.admit）：门�
 
 // admit 说 { rejection: 401 } ⇒ 401
 const new401 = makeHost({ lock: 'new', gate: () => ({ rejection: 401 }) });
+// ★ 与 ②.0 对称：证明这个假宿主**没有老锁**，下面这些读数只可能来自新锁（否则断言空转）。
+check('⑨.0 ★ 假宿主的 connection 上**只有新锁** admit（没有老的 requestRejection）',
+  Object.keys(new401.connection).join(',') === 'admit',
+  `connection 上的字段：${Object.keys(new401.connection).join(',')}`);
 const new401Out = await postWithReq(mount(new401));
 check('⑨.1 admit 说 {rejection:401} ⇒ 答复 401', new401Out.res.statusCode === 401,
   `${new401Out.res.statusCode} ${new401Out.res.body}`);
@@ -651,8 +657,135 @@ for (const code of [400, 401, 403, 500, 599]) {
     `${res.statusCode} ${res.body}`);
 }
 
+/* ═══════════════ ⑪ 统计路由（第二条裸 webServer 路由）也有门锁 ═══════════ */
+
+console.log('');
+console.log('⑪ 统计路由 /dsh-tool-visibility/stats：没会话就被拒，有会话就照旧');
+
+/** 统计路由的假宿主 + 临时数据目录。 */
+function makeStatsHost({ gate = () => undefined, lock = 'old', withConnection = true, gateOld, gateNew } = {}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolvis-stats-'));
+  const host = makeHost({ gate, lock, withConnection, gateOld, gateNew });
+  const handler = createStatsRouteHandler({ dataDir, ctx: host.ctx, log: { warn: () => {}, info: () => {} } });
+  return { ...host, dataDir, handler };
+}
+
+/** 统计路由的 GET（回包只取状态码与 body 字符串）。 */
+async function statsGet(handler) {
+  const req = makeReq({ method: 'GET', headers: {} });
+  const res = makeRes();
+  handler(req, res);
+  await tick();
+  return res;
+}
+
+/** 统计路由的 POST（带 body）。 */
+async function statsPost(handler, payload) {
+  const req = makeReq({ method: 'POST', headers: { 'content-type': 'application/json' } });
+  const res = makeRes();
+  handler(req, res);
+  req.feed(JSON.stringify(payload));
+  await tick();
+  return res;
+}
+
+// ① 没有会话（老锁 401）⇒ GET / POST 都被拒，且一个统计字节都不给
+const statsNoSession = makeStatsHost({ gate: () => 401 });
+const statsGetRes = await statsGet(statsNoSession.handler);
+check('⑪.1 统计路由没会话时 GET 被拒（401 原样）', statsGetRes.statusCode === 401,
+  `${statsGetRes.statusCode} ${statsGetRes.body}`);
+check('⑪.2 回包是最小拒绝 JSON，**不含任何统计数据**',
+  statsGetRes.json().ok === false
+  && !['snapshot', 'stats', 'daily', 'scan'].some((k) => k in (statsGetRes.json() || {})),
+  statsGetRes.body);
+const statsPostRes = await statsPost(statsNoSession.handler, { result: { top: [{ name: 'x', calls: 1 }] } });
+check('⑪.3 统计路由没会话时 POST 也被拒（401 原样）', statsPostRes.statusCode === 401,
+  `${statsPostRes.statusCode} ${statsPostRes.body}`);
+check('⑪.4 ★ 一个字都没写盘（数据目录里没有落盘文件）',
+  fs.readdirSync(statsNoSession.dataDir).length === 0,
+  JSON.stringify(fs.readdirSync(statsNoSession.dataDir)));
+
+// ② 老锁给 403（来源不可信）⇒ 统计路由同样原样回 403
+const statsOld403 = makeStatsHost({ lock: 'old', gate: () => 403 });
+const statsOld403Res = await statsGet(statsOld403.handler);
+check('⑪.1b ★ 老锁给 403 ⇒ 统计路由 GET 原样回 403（不是 200）',
+  statsOld403Res.statusCode === 403, `${statsOld403Res.statusCode} ${statsOld403Res.body}`);
+const statsOld403Post = await statsPost(statsOld403.handler, { result: { top: [{ name: 'x', calls: 1 }] } });
+check('⑪.1c ★ 老锁给 403 ⇒ 统计路由 POST 也回 403，且零写盘',
+  statsOld403Post.statusCode === 403 && fs.readdirSync(statsOld403.dataDir).length === 0,
+  `${statsOld403Post.statusCode} 文件数=${fs.readdirSync(statsOld403.dataDir).length}`);
+
+// ③ 新锁（admit 说 {rejection:403}）⇒ 同样被拒
+const statsNewLock = makeStatsHost({ lock: 'new', gate: () => ({ rejection: 403 }) });
+const statsNewRes = await statsGet(statsNewLock.handler);
+check('⑪.5 新锁（admit）说 {rejection:403} ⇒ 统计路由也回 403', statsNewRes.statusCode === 403,
+  `${statsNewRes.statusCode} ${statsNewRes.body}`);
+
+// ③b 两把锁同时存在 ⇒ 老锁优先（统计路由与设置路由同一套判定）
+const statsBoth = makeStatsHost({ lock: 'both', gateOld: () => 401, gateNew: () => ({ rejection: 403 }) });
+const statsBothRes = await statsGet(statsBoth.handler);
+check('⑪.5b ★ 两把锁都在时统计路由也走老锁优先（回 401，不是新锁的 403）',
+  statsBothRes.statusCode === 401, `${statsBothRes.statusCode} ${statsBothRes.body}`);
+
+// ③ 两把锁都没有 ⇒ 503
+const statsNoLock = makeStatsHost({ lock: 'none' });
+const statsNoLockRes = await statsGet(statsNoLock.handler);
+check('⑪.6 两把锁都没有 ⇒ 统计路由 503 no-host-gate',
+  statsNoLockRes.statusCode === 503 && statsNoLockRes.json().error === 'no-host-gate',
+  `${statsNoLockRes.statusCode} ${statsNoLockRes.body}`);
+const statsNoLockPost = await statsPost(statsNoLock.handler, { result: { top: [{ name: 'x', calls: 1 }] } });
+check('⑪.6b ★ 两把锁都没有时 POST 也 503，且一个字都没写盘（数据目录文件数 0）',
+  statsNoLockPost.statusCode === 503 && fs.readdirSync(statsNoLock.dataDir).length === 0,
+  `${statsNoLockPost.statusCode} 文件数=${fs.readdirSync(statsNoLock.dataDir).length}`);
+
+// ④ fail-closed：闸返回非数字真值 ⇒ 拒绝
+const statsWeird = makeStatsHost({ gate: () => 'not-a-code' });
+const statsWeirdRes = await statsGet(statsWeird.handler);
+check('⑪.7 ★ fail-closed：闸返回非数字真值 ⇒ 统计路由也拒绝（403），不许当放行',
+  statsWeirdRes.statusCode === 403, `${statsWeirdRes.statusCode} ${statsWeirdRes.body}`);
+
+// ⑤ 有会话 ⇒ 行为与现在完全一致：GET 四个键、POST 落盘
+const statsOk = makeStatsHost({ gate: () => undefined });
+const statsOkGet = await statsGet(statsOk.handler);
+const statsOkBody = statsOkGet.json();
+check('⑪.8 有会话时统计路由 GET 200',
+  statsOkGet.statusCode === 200, `${statsOkGet.statusCode} ${statsOkGet.body}`);
+// ★ 2026-12-10（t18，用户拍板）：统计路由 GET 的 snapshot 键（采集快照）已收掉
+//   （页面从 t14 起只认按天表，那个键没有任何消费者）⇒ 活字段是 stats / daily / scan 三个，
+//   snapshot 反而**必须不在**。这条一起钉住「收死字段」这个动作。
+check('⑪.9 ★ 回包结构：stats / daily / scan 三个活字段都在，死字段 snapshot 已收',
+  ['stats', 'daily', 'scan'].every((k) => k in (statsOkBody || {}))
+    && !('snapshot' in (statsOkBody || {})),
+  JSON.stringify(Object.keys(statsOkBody || {})));
+const statsOkPost = await statsPost(statsOk.handler, {
+  result: { top: [{ name: 'ops_bash', calls: 7 }], generatedAt: '2026-12-10T00:00:00.000Z' },
+});
+check('⑪.10 有会话时统计路由 POST 200（saved:true）',
+  statsOkPost.statusCode === 200 && statsOkPost.json().ok === true && statsOkPost.json().saved === true,
+  `${statsOkPost.statusCode} ${statsOkPost.body}`);
+check('⑪.11 ★ 有会话时 POST 真的落盘了（stats-snapshot.json 存在）',
+  fs.existsSync(path.join(statsOk.dataDir, 'stats-snapshot.json')),
+  JSON.stringify(fs.readdirSync(statsOk.dataDir)));
+
+// ⑥ 门锁是**复用**的：lib/index.js 从 './settings-route.js' 导入 resolveHostGate（没复制第二份）
+const indexSrc = fs.readFileSync(path.join(REPO, 'lib', 'index.js'), 'utf8');
+check('⑪.12 ★ 门锁是复用设置路由那一份（index.js 从 ./settings-route.js 导入 resolveHostGate）',
+  /import\s*\{[^}]*resolveHostGate[^}]*\}\s*from\s*'\.\/settings-route\.js'/.test(indexSrc),
+  'lib/index.js 里没有从 ./settings-route.js 导入 resolveHostGate');
+const settingsRouteSrc = fs.readFileSync(path.join(REPO, 'lib', 'settings-route.js'), 'utf8');
+check('⑪.13 ★ resolveHostGate 的实现只有一份（在 settings-route.js 里）',
+  (settingsRouteSrc.match(/export function resolveHostGate/g) || []).length === 1
+  && !/function resolveHostGate\s*\(/.test(indexSrc),
+  'settings-route.js 与 index.js 之间出现了第二份 resolveHostGate 实现');
+
+// 清理临时数据目录
+for (const dir of [statsNoSession.dataDir, statsNewLock.dataDir, statsNoLock.dataDir,
+  statsWeird.dataDir, statsOk.dataDir]) {
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 console.log('');
 console.log(failures === 0
-  ? '结论：PASS（有会话走通 / 没会话被拒且一个字没写 / 没闸回 503 / 删掉门锁必红 / 版本范围只有一个来源 / 写死版本必被抓住 / 全仓只有一个来源 / 新锁 admit 同样生效 / fail-closed 只有 undefined-null 放行，九段全对）'
+  ? '结论：PASS（有会话走通 / 没会话被拒且一个字没写 / 没闸回 503 / 删掉门锁必红 / 版本范围只有一个来源 / 写死版本必被抓住 / 全仓只有一个来源 / 新锁 admit 同样生效 / fail-closed 只有 undefined-null 放行 / 统计路由也有门锁，十段全对）'
   : `结论：FAIL（${failures} 条断言没过）`);
 process.exit(failures === 0 ? 0 : 1);

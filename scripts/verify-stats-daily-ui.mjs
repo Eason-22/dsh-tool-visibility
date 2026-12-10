@@ -427,13 +427,15 @@ check(
   countStatsNotes(htmlPartial),
 );
 
-/* ─────────────── ⑥ 按天表是唯一数据源：空表如实说，不退回旧数据 ─────────────── */
+/* ────────── ⑥ 按天表是唯一数据源：表空是异常（插件漏洞），不退回旧数据 ────────── */
 
 // ★★★ 2026-12-10（t14，用户拍板）：以前这里是「没有 daily ⇒ 退回汇总快照那一套」
 //   （下拉框停用 + 「按天筛不了」说明）。**那套已经删掉** —— 汇总快照这条数据路径
 //   不存在了，那些分支走不到。现在测的是新口径：
 //   ① 天数下拉框**永远可用**（只有一条路，没什么可停用的）；
-//   ② 按天表空 ⇒ 页面如实说「还没扫到数据（每天过 0 点自动扫）」，**不显示一排 0**；
+//   ② 按天表空 ⇒ **异常口径**（这是插件漏洞；t18 改：不许再说「还没扫到数据，每天过 0 点
+//      自动扫，扫完再点统计就有了」—— 用户明确否掉了把一个不该出现的状态当正常流程），
+//      但**仍然不显示一排误导性的 0**（不画指标区）；
 //   ③ 旧模型的词条（汇总 / 采集快照 / 按天筛不了）**一个字都不许再出现**。
 const EMPTY_DAILY = {
   windowDays: 5,
@@ -472,13 +474,45 @@ check(
   '<select id="dt-stats-days" …>（没有 disabled）',
   selectNoDaily || '（没找到那个下拉框）',
 );
+// ★★★ 2026-12-10（t18，用户拍板）：**按天表为空不该存在**（首次安装第一时间就扫、每天过 0 点
+//   也扫）⇒ 文案改成**异常口径**（这是插件漏洞），不许再写成「还没扫到数据…自动扫…就有了」
+//   那种把它当正常流程的说法。用户原话：「这个没道理，不存在这种场景……就是我们插件的漏洞」。
 check(
-  '⑥-b 按天表空时，页面**如实说「还没扫到数据（每天过 0 点自动扫）」**（给出下一步）',
-  htmlNoDaily.includes(PAGE_COPY.statsNoDailyYet)
-    && PAGE_COPY.statsNoDailyYet.includes('还没扫到数据')
-    && PAGE_COPY.statsNoDailyYet.includes('0 点'),
-  PAGE_COPY.statsNoDailyYet,
-  htmlNoDaily.includes(PAGE_COPY.statsNoDailyYet) ? '在' : '不在',
+  '⑥-b 按天表空时，文案是**异常口径**（插件漏洞），不再是「还没扫到数据」那种正常流程说法',
+  htmlNoDaily.includes(PAGE_COPY.statsEmptyAnomaly)
+    && PAGE_COPY.statsEmptyAnomaly.includes('不该出现')
+    && PAGE_COPY.statsEmptyAnomaly.includes('漏洞')
+    && PAGE_COPY.statsEmptyAnomaly.includes('反馈')
+    && !statsPaneHtml(htmlNoDaily).includes('还没扫到数据'),
+  PAGE_COPY.statsEmptyAnomaly,
+  htmlNoDaily.includes(PAGE_COPY.statsEmptyAnomaly) ? '在' : '不在',
+);
+check(
+  '⑥-b-2 旧口径那两个词条**已从词条表里删掉**（中英都不许留）',
+  !('statsNoDailyYet' in PAGE_COPY) && !('statsNoDailyShort' in PAGE_COPY)
+    && !('statsNoDailyYet' in PAGE_COPY_EN) && !('statsNoDailyShort' in PAGE_COPY_EN),
+  'statsNoDailyYet / statsNoDailyShort 中英四个都不在',
+  ['statsNoDailyYet', 'statsNoDailyShort']
+    .filter((k) => (k in PAGE_COPY) || (k in PAGE_COPY_EN)).join(',') || '都不在',
+);
+// ★ 判据看**表**，不看用户点没点过「统计」：表空就是不正常，一次没点过也一样。
+const htmlNoDailyNotAttempted = renderPage({
+  statsDaily: EMPTY_DAILY,
+  statsDays: 5,
+});
+check(
+  '⑥-b-3 **一次都没点过统计**时，空表也走异常口径（表空本身就是异常，与点没点过无关）',
+  htmlNoDailyNotAttempted.includes(PAGE_COPY.statsEmptyAnomaly)
+    && !htmlNoDailyNotAttempted.includes(PAGE_COPY.statsNeverRun),
+  '异常口径在，且不再说「还没有统计过」',
+  htmlNoDailyNotAttempted.includes(PAGE_COPY.statsEmptyAnomaly) ? '异常口径在' : '没走异常口径',
+);
+check(
+  '⑥-b-4 **还没拿到表**（宿主还没回 / 页面刚挂载）时不算异常：不许把「还不知道」喊成「插件漏洞」',
+  !renderPage({ statsDaily: null, statsDays: 5 }).includes(PAGE_COPY.statsEmptyAnomaly)
+    && renderPage({ statsDaily: null, statsDays: 5 }).includes(PAGE_COPY.statsNeverRun),
+  '没表 ⇒ 说「还没有统计过」（中性），不说异常',
+  renderPage({ statsDaily: null, statsDays: 5 }).includes(PAGE_COPY.statsEmptyAnomaly) ? '喊了异常（不对）' : '没喊异常',
 );
 check(
   '⑥-c 按天表空时**绝不显示一排误导性的 0**：指标区（次调用合计 / 工具数）整个不画',
@@ -503,11 +537,11 @@ check(
     + ` / 词条残留=${['statsAggregateNote', 'statsAggregateDaysLabel', 'statsCoverageNote', 'statsNoResult'].filter((k) => k in PAGE_COPY).join(',') || '无'}`,
 );
 check(
-  '⑥-h 点过统计但表还空着时，按钮右侧**不许**说「还没统计过」（用户明明点了）',
+  '⑥-h 表空时，按钮右侧写的是**异常短句**（不是「还没统计过」，也不是旧的「还没扫到数据」）',
   !statsPaneHtml(htmlNoDaily).includes(PAGE_COPY.statsNotRunYet)
-    && statsPaneHtml(htmlNoDaily).includes(PAGE_COPY.statsNoDailyShort),
-  `按钮右侧写「${PAGE_COPY.statsNoDailyShort}」`,
-  statsPaneHtml(htmlNoDaily).includes(PAGE_COPY.statsNoDailyShort) ? '写的是新的那句' : '还是「还没统计过」',
+    && statsPaneHtml(htmlNoDaily).includes(PAGE_COPY.statsEmptyAnomalyShort),
+  `按钮右侧写「${PAGE_COPY.statsEmptyAnomalyShort}」`,
+  statsPaneHtml(htmlNoDaily).includes(PAGE_COPY.statsEmptyAnomalyShort) ? '写的是异常短句' : '不是异常短句',
 );
 
 check(
@@ -634,9 +668,13 @@ check(
   `${gotNone.body?.daily?.days?.length} 天`,
 );
 check(
-  '⑦-f 原有字段一个字不变（snapshot / stats 还在）',
-  'snapshot' in (got3.body || {}) && 'stats' in (got3.body || {}),
-  'snapshot + stats 都在',
+  // ★ 2026-12-10（t18）：路由 GET 的 snapshot 键已收（死字段），「原有字段」变成 stats/daily/scan。
+  '⑦-f 活字段一个不少（stats / daily / scan 都在），死字段 snapshot 已收',
+  'stats' in (got3.body || {})
+    && 'daily' in (got3.body || {})
+    && 'scan' in (got3.body || {})
+    && !('snapshot' in (got3.body || {})),
+  'stats + daily + scan 都在，snapshot 不在',
   Object.keys(got3.body || {}).join(','),
 );
 const routeDates = (got3.body?.daily?.days || []).map((d) => d?.date);
@@ -661,8 +699,8 @@ check(
     && emptyDays.length === 5
     && emptyDays.every((d) => d.calls === 0 && d.sessions === 0 && Object.keys(d.tools || {}).length === 0)
     && gotEmpty.body?.daily?.calls === 0
-    && 'snapshot' in (gotEmpty.body || {}),
-  '200 + 每天都是 0 + snapshot 还在',
+    && !('snapshot' in (gotEmpty.body || {})),
+  '200 + 每天都是 0 + 没有 snapshot 键',
   `${gotEmpty.status} + ${emptyDays.length} 天 + calls=${gotEmpty.body?.daily?.calls}`,
 );
 fs.rmSync(tmpDir, { recursive: true, force: true });
