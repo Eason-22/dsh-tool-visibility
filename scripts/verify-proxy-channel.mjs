@@ -1130,6 +1130,396 @@ check(
     : '（拿不到判据函数）',
 );
 
+/* ═══════════════ ⑨ 判据的新鲜度：缓存过期 ⇒ 死锁（2026-12-12） ═══════════════
+ *
+ * 用户报障（D-20261212-1419）：某工具被收起（原生调不到），代理调它又被拒
+ * 「现在看得见，必须原生调用」⇒ **两条路都堵死**。
+ *
+ * 根因：闸门读的那份可见集是**按 agent 缓存的**，而缓存**从不比对输入**。
+ *   算完之后配置/工具表一变（真机上两次计算相隔 25ms、结果不同），闸门还在拿老的那份
+ *   ⇒ 说「看得见」（拒绝代理），可原生那条路已经按最新 deny 收起了。
+ *
+ * 修法：快照连**输入签名**（工具表 + 配置）一起存，读之前比对；不一致 ⇒ 现算。
+ *   口径一个字没改：「看得见 ⇒ 必须原生调用，不许走代理」。
+ *
+ * 这一段守两件事：
+ *   · 死锁能被**复现**（拿过期快照判 ⇒ 代理被拒），修好后**解开**（闸门自己现算）；
+ *   · **守门人**：随机造「算完缓存后改配置」的状态，当前被收起的工具**一个都不许**
+ *     被闸门说成「看得见」（不写死任何工具名，判据从状态现算）。
+ */
+
+printSection('⑨ 判据新鲜度：缓存过期 ⇒ 死锁；守门人 + 变异自证（2026-12-12）');
+
+{
+  // ★ 用**独立的一份模块实例**驱动判据：不和前面几段用过的槽位/缓存串味。
+  const freshNs = await import(`../lib/index.js?gate-freshness=${Date.now()}`);
+
+  /** 造一个最小 runtime —— 只放判定真的会读的字段。 */
+  const makeGateRuntime = (cfg = {}) => ({
+    config: {
+      narrow: true,
+      hiddenTools: cfg.hiddenTools ? [...cfg.hiddenTools] : [],
+      defaultNewToolResident: true,
+      packageOverrides: {},
+    },
+    configSource: null,
+    diagnose: {},
+    restrictedAgents: new Map(),
+    restrictDisposers: [],
+    log: { warn() {}, info() {}, debug() {} },
+  });
+  /** 造一个会话作用域：`tools.view(agent)` 是唯一事实来源（与宿主一致）。 */
+  const makeGateAgent = (names) => {
+    const agent = { id: 'gate-probe' };
+    agent.ctx = {
+      tools: {
+        view: () => ({
+          restrictableNames: names.slice(),
+          knownNames: names.slice(),
+          visible: new Map(names.map((name) => [name, { name }])),
+        }),
+      },
+    };
+    return agent;
+  };
+
+  // ── ⑨-a ~ ⑨-f：死锁复现 + 修复 ──
+  const NAMES = ['probe_alpha', 'probe_beta', 'probe_gamma'];
+  const runtime = makeGateRuntime();
+  const agent = makeGateAgent(NAMES);
+
+  const cachedVisible = freshNs.visibleToolNamesForAgent(runtime, agent);
+  check(
+    '⑨-a 收窄层算过之后，三个工具都「看得见」（这份会被缓存下来）',
+    cachedVisible instanceof Set && NAMES.every((name) => cachedVisible.has(name)),
+    '三个都在',
+    cachedVisible instanceof Set ? [...cachedVisible].sort().join(',') : String(cachedVisible),
+  );
+
+  // ★ 输入变了、而收窄层还没重算 —— 真机上那 25ms 的窗口。
+  runtime.config.hiddenTools = ['probe_beta'];
+
+  const stale = freshNs.peekResidentView(runtime, agent);
+  check(
+    '⑨-b 过期快照确实存在：缓存里仍写着 probe_beta「看得见」（这就是死锁的燃料）',
+    !!stale && stale.view?.visible instanceof Set && stale.view.visible.has('probe_beta'),
+    '缓存里 probe_beta = 看得见',
+    stale?.view?.visible instanceof Set ? `含 probe_beta=${stale.view.visible.has('probe_beta')}` : '没有快照',
+  );
+
+  // 原生那条路被挡：按最新配置算出来的 deny 里有它。
+  // ★ 用**另一份** runtime 来算，绝不能在受测的那份上重算（重算会刷新缓存，⑨-e 就恒绿了）。
+  const denyNow = freshNs.computeDenyList(makeGateRuntime({ hiddenTools: ['probe_beta'] }), agent.ctx, agent);
+  check(
+    '⑨-c 原生那条路被挡住：最新 deny 里有 probe_beta',
+    !denyNow.error && Array.isArray(denyNow.deny) && denyNow.deny.includes('probe_beta'),
+    'deny 含 probe_beta',
+    denyNow.error ? `算出错：${denyNow.error}` : JSON.stringify(denyNow.deny),
+  );
+
+  // ★★ 死锁复现（= 修复前的行为）：把过期快照喂给闸门 ⇒ 代理被拒。
+  freshNs.setProxyVisibleToolNames(cachedVisible);
+  check(
+    '⑨-d **死锁复现**：拿过期快照判 ⇒ 代理拒绝 probe_beta（「看得见，必须原生调用」），而原生也调不到',
+    freshNs.isToolVisibleToProxy('probe_beta') === true,
+    '代理被拒（true）',
+    String(freshNs.isToolVisibleToProxy('probe_beta')),
+  );
+
+  // ★★ 修复后：闸门自己拿「按当前输入算的那一份」。
+  const freshVisible = freshNs.visibleToolNamesForAgent(runtime, agent);
+  freshNs.setProxyVisibleToolNames(freshVisible);
+  check(
+    '⑨-e 修复后：闸门不再拿过期快照 —— probe_beta 不再被以「看得见」为由拒绝（死锁解开）',
+    freshVisible instanceof Set && !freshVisible.has('probe_beta') && freshNs.isToolVisibleToProxy('probe_beta') === false,
+    'fresh 不含 probe_beta 且闸门放行',
+    freshVisible instanceof Set
+      ? `fresh=${[...freshVisible].sort().join(',')}｜判「看得见」=${freshNs.isToolVisibleToProxy('probe_beta')}`
+      : String(freshVisible),
+  );
+
+  check(
+    '⑨-f 口径没放宽：常驻的 probe_alpha / probe_gamma 依旧「看得见」⇒ 走代理**仍然**被拦',
+    freshNs.isToolVisibleToProxy('probe_alpha') === true && freshNs.isToolVisibleToProxy('probe_gamma') === true,
+    '两个都被拦（true）',
+    `alpha=${freshNs.isToolVisibleToProxy('probe_alpha')}｜gamma=${freshNs.isToolVisibleToProxy('probe_gamma')}`,
+  );
+
+  // ── ⑨-g：守门人（属性测试，不写死工具名）──
+  let seed = 20261212;
+  const rand = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const POOL = Array.from({ length: 14 }, (_, i) => `gate_probe_${i}`);
+  let checkedTools = 0;
+  const offenders = [];
+  for (let round = 0; round < 25; round += 1) {
+    const names = POOL.filter(() => rand() < 0.5);
+    if (names.length < 3) continue;
+    const hidden = POOL.filter(() => rand() < 0.45).filter((name) => names.includes(name));
+
+    const rt = makeGateRuntime();
+    const ag = makeGateAgent(names);
+    freshNs.visibleToolNamesForAgent(rt, ag);          // 先把缓存写上
+    rt.config.hiddenTools = hidden;                    // 紧接着改输入（收窄层没重算）
+
+    const gateSet = freshNs.visibleToolNamesForAgent(rt, ag);   // 闸门此刻的答案
+
+    // 用另一份 runtime/agent 算「当前真的被收起的是谁」，避免刷新同一个缓存
+    const refAgent = makeGateAgent(names);
+    const states = freshNs.computeToolStates(makeGateRuntime({ hiddenTools: hidden }), refAgent.ctx, refAgent);
+    if (states.error) continue;
+    for (const name of states.hidden) {
+      checkedTools += 1;
+      if (!(gateSet instanceof Set) || gateSet.has(name)) offenders.push(`第${round}轮 ${name}`);
+    }
+  }
+  check(
+    '⑨-g 守门人：随机 25 轮「算完缓存后改配置」——被收起的工具**一个都没有**被闸门说成「看得见」',
+    checkedTools > 0 && offenders.length === 0,
+    '检查数 > 0 且 0 个冒犯者',
+    `检查了 ${checkedTools} 个，冒犯者 ${offenders.length} 个${offenders.length ? '：' + offenders.slice(0, 5).join('、') : ''}`,
+  );
+
+  // ── ⑨-h：缓存仍然有效（输入没变别白重算）＋ 输入一变就重算 ──
+  const cNames = ['cache_a', 'cache_b'];
+  const cRuntime = makeGateRuntime();
+  const cAgent = makeGateAgent(cNames);
+  const first = freshNs.visibleToolNamesForAgent(cRuntime, cAgent);
+  const second = freshNs.visibleToolNamesForAgent(cRuntime, cAgent);
+  check(
+    '⑨-h 输入没变 ⇒ 读到的是**同一份**（缓存没有退化成每步重算）',
+    first instanceof Set && first === second,
+    '同一个 Set 实例',
+    first === second ? '同一个实例' : '不是同一个（缓存没命中）',
+  );
+  cRuntime.config.hiddenTools = ['cache_a'];
+  const afterCfg = freshNs.visibleToolNamesForAgent(cRuntime, cAgent);
+  check(
+    '⑨-i 配置变 ⇒ 缓存失效并重算（不再是旧的那一份）',
+    afterCfg instanceof Set && afterCfg !== first && !afterCfg.has('cache_a'),
+    '新 Set 且不含 cache_a',
+    afterCfg instanceof Set ? `同实例=${afterCfg === first}｜含 cache_a=${afterCfg.has('cache_a')}` : String(afterCfg),
+  );
+  const widenedAgent = makeGateAgent([...cNames, 'cache_c']);
+  const afterTable = freshNs.visibleToolNamesForAgent(cRuntime, widenedAgent);
+  check(
+    '⑨-j 工具表变 ⇒ 缓存失效并重算（新出现的工具按当前配置判定）',
+    afterTable instanceof Set && afterTable.has('cache_c'),
+    '含新工具 cache_c',
+    afterTable instanceof Set ? [...afterTable].sort().join(',') : String(afterTable),
+  );
+
+  // ── ⑨-k：快照里带 deny 指纹（诊断/自证，不参与判定）──
+  const fpRuntime = makeGateRuntime({ hiddenTools: ['fp_a'] });
+  const fpAgent = makeGateAgent(['fp_a', 'fp_b']);
+  freshNs.computeDenyList(fpRuntime, fpAgent.ctx, fpAgent);
+  const snapshot = freshNs.peekResidentView(fpRuntime, fpAgent);
+  check(
+    '⑨-k 快照里存了输入签名与 deny 指纹（两者都非空 ⇒ 排障能对上「这份快照算出了什么」）',
+    !!snapshot && String(snapshot.sig || '').length > 0 && String(snapshot.denySig || '').length > 0,
+    'sig / denySig 都非空',
+    snapshot ? `sig=${String(snapshot.sig).slice(0, 20)}…｜denySig=${String(snapshot.denySig).slice(0, 20)}…` : '没有快照',
+  );
+
+  // ── ⑨-l / ⑨-m：反向验证（把修复改坏 ⇒ ⑨-g 与 ⑨-e 必须变红）──
+  if (process.env.PROXY_GATE_SKIP_MUTANTS === '1') {
+    console.log('     （这是变异副本里跑的，跳过反向验证，避免递归）');
+  } else {
+    const mutantRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gate-mutants-'));
+    try {
+      fs.cpSync(path.join(REPO_ROOT, 'lib'), path.join(mutantRoot, 'lib'), { recursive: true });
+      fs.mkdirSync(path.join(mutantRoot, 'scripts'), { recursive: true });
+      const copyPath = path.join(mutantRoot, 'scripts', SCRIPT_NAME);
+      fs.copyFileSync(SCRIPT_PATH, copyPath);
+
+      const implPath = path.join(mutantRoot, 'lib', 'index.js');
+      const originalImpl = fs.readFileSync(implPath, 'utf8');
+      const NEEDLE = '  if (entry.sig !== current) {';
+      const mutatedImpl = originalImpl.replace(NEEDLE, '  if (false) {');
+      check(
+        '⑨-l 变异点存在（读缓存时比签名那一行）—— 实现形状变了要同步改这条自测',
+        mutatedImpl !== originalImpl,
+        '找得到变异点',
+        mutatedImpl === originalImpl ? '没找到变异点' : '找到了',
+      );
+
+      fs.writeFileSync(implPath, mutatedImpl);
+      const res = spawnSync(process.execPath, [copyPath], {
+        encoding: 'utf8',
+        env: { ...process.env, PROXY_GATE_SKIP_MUTANTS: '1' },
+        timeout: 240000,
+      });
+      const out = `${res.stdout || ''}\n${res.stderr || ''}`;
+      const guardLine = out.split('\n').find((line) => line.includes('⑨-g 守门人')) || '';
+      const lockLine = out.split('\n').find((line) => line.includes('⑨-e 修复后')) || '';
+      check(
+        '⑨-m 把「比签名」拿掉 ⇒ ⑨-g 守门人与 ⑨-e 都**变红**（证明它们不是恒绿）',
+        guardLine.includes('[FAIL]') && lockLine.includes('[FAIL]'),
+        '⑨-g 与 ⑨-e 都变红',
+        `⑨-g=${guardLine.includes('[FAIL]') ? '红' : '绿/没找到'}｜⑨-e=${lockLine.includes('[FAIL]') ? '红' : '绿/没找到'}`,
+      );
+    } finally {
+      fs.rmSync(mutantRoot, { recursive: true, force: true });
+    }
+  }
+}
+
+/* ═══════════════ ⑩ 缓存签名必须覆盖**所有**影响可见集的配置项（2026-12-12，t22） ═══════════════
+ *
+ * t20 的签名只覆盖了 3 个配置字段（hiddenTools / defaultNewToolResident / packageOverrides），
+ * 但 computeVisibleSets 还读 packageResident、narrow、mainAgentReadOnly、mainAgentHidden。
+ * ⇒ 用户改这几个开关时签名不变 ⇒ 缓存仍被信任 ⇒ 闸门拿旧可见集 ⇒ **死锁原样复现**。
+ *
+ * 这一段逐项证明「改了它 ⇒ 旧缓存被判过期（readResidentView 返回 null）」，
+ * 并做反向验证：把新纳入的某一项从签名里删掉 ⇒ 对应断言必须变红。
+ */
+
+printSection('⑩ 缓存签名覆盖所有影响可见集的配置项（逐项：改了就必须判过期）');
+
+{
+  const freshNs = await import(`../lib/index.js?cfg-signature=${Date.now()}`);
+
+  /** 造 runtime：配置项全给默认值，测试里只动一项。 */
+  const makeCfgRuntime = (over = {}) => ({
+    config: {
+      narrow: true,
+      packageResident: true,
+      mainAgentReadOnly: true,
+      mainAgentHidden: [],
+      hiddenTools: [],
+      defaultNewToolResident: true,
+      packageOverrides: {},
+      ...over,
+    },
+    configSource: null,
+    diagnose: {},
+    restrictedAgents: new Map(),
+    restrictDisposers: [],
+    log: { warn() {}, info() {}, debug() {} },
+  });
+  const makeCfgAgent = (names) => {
+    const agent = { id: 'cfg-probe' };
+    agent.ctx = {
+      tools: {
+        view: () => ({
+          restrictableNames: names.slice(),
+          knownNames: names.slice(),
+          visible: new Map(names.map((name) => [name, { name }])),
+        }),
+      },
+    };
+    return agent;
+  };
+  const NAMES = ['cfg_a', 'cfg_b', 'cfg_c'];
+
+  /** 先算一次把缓存写上，再改这一项，最后看缓存是否被判过期。 */
+  const expiresAfterChanging = (mutate) => {
+    const rt = makeCfgRuntime();
+    const ag = makeCfgAgent(NAMES);
+    freshNs.visibleToolNamesForAgent(rt, ag);        // 写缓存
+    const hitBefore = freshNs.readResidentView(rt, ag) !== null;
+    mutate(rt);
+    const expired = freshNs.readResidentView(rt, ag) === null;
+    return { hitBefore, expired };
+  };
+
+  // ⑩-a 基线：什么都没改 ⇒ 缓存必须仍然命中（证明判据不是「永远判过期」）
+  const baseline = expiresAfterChanging(() => {});
+  check(
+    '⑩-a 基线：算一次之后读缓存**命中**，且什么都没改时**不判过期**',
+    baseline.hitBefore === true && baseline.expired === false,
+    '先命中、后仍命中',
+    `先命中=${baseline.hitBefore}｜未改时判过期=${baseline.expired}`,
+  );
+
+  // ⑩-b ~ ⑩-e：t22 新纳入的 4 项
+  const cases = [
+    ['packageResident', (rt) => { rt.config.packageResident = false; }, '按包常驻整条失效'],
+    ['narrow', (rt) => { rt.config.narrow = false; }, '逃生口：一个都不收'],
+    ['mainAgentReadOnly', (rt) => { rt.config.mainAgentReadOnly = false; }, '主代理不再强制收起 edit/write'],
+    ['mainAgentHidden', (rt) => { rt.config.mainAgentHidden = ['cfg_a']; }, '主代理收起名单变了'],
+  ];
+  for (const [field, mutate, why] of cases) {
+    const r = expiresAfterChanging(mutate);
+    check(
+      `⑩ 改 ${field}（${why}）⇒ 旧缓存必须被判过期`,
+      r.hitBefore === true && r.expired === true,
+      '先命中、改完读到 null',
+      `先命中=${r.hitBefore}｜改完判过期=${r.expired}`,
+    );
+  }
+
+  // ⑩-f 老三项回归：t20 已有的三项也必须继续失效
+  const legacyCases = [
+    ['hiddenTools', (rt) => { rt.config.hiddenTools = ['cfg_a']; }],
+    ['defaultNewToolResident', (rt) => { rt.config.defaultNewToolResident = false; }],
+    ['packageOverrides', (rt) => { rt.config.packageOverrides = { dsh_ops: 'dsh-ops' }; }],
+  ];
+  for (const [field, mutate] of legacyCases) {
+    const r = expiresAfterChanging(mutate);
+    check(
+      `⑩-f 回归：改 ${field} 仍然判过期（t20 那三项不许被精简掉）`,
+      r.hitBefore === true && r.expired === true,
+      '先命中、改完读到 null',
+      `先命中=${r.hitBefore}｜改完判过期=${r.expired}`,
+    );
+  }
+
+  // ⑩-g 工具表变也必须失效（与 ⑨-j 同一件事，这里再钉一次「表也算输入」）
+  {
+    const rt = makeCfgRuntime();
+    const ag = makeCfgAgent(NAMES);
+    freshNs.visibleToolNamesForAgent(rt, ag);
+    const widened = makeCfgAgent([...NAMES, 'cfg_d']);
+    check(
+      '⑩-g 工具表多了一个工具 ⇒ 旧 agent 的缓存不受影响，新 agent 现算含新工具',
+      freshNs.readResidentView(rt, ag) !== null && freshNs.visibleToolNamesForAgent(rt, widened)?.has('cfg_d') === true,
+      '旧 agent 仍命中、新 agent 含 cfg_d',
+      `旧命中=${freshNs.readResidentView(rt, ag) !== null}`,
+    );
+  }
+
+  // ⑩-h 反向验证：把新纳入的 narrow 那一项从签名里删掉 ⇒ 上面那条 narrow 断言必须变红
+  if (process.env.PROXY_GATE_SKIP_MUTANTS === '1') {
+    console.log('     （这是变异副本里跑的，跳过反向验证，避免递归）');
+  } else {
+    const mutantRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-cfg-sig-mutants-'));
+    try {
+      fs.cpSync(path.join(REPO_ROOT, 'lib'), path.join(mutantRoot, 'lib'), { recursive: true });
+      fs.mkdirSync(path.join(mutantRoot, 'scripts'), { recursive: true });
+      const copyPath = path.join(mutantRoot, 'scripts', SCRIPT_NAME);
+      fs.copyFileSync(SCRIPT_PATH, copyPath);
+
+      const implPath = path.join(mutantRoot, 'lib', 'index.js');
+      const originalImpl = fs.readFileSync(implPath, 'utf8');
+      const NEEDLE = "    // narrow：默认 false（不收）；只有明确的 true 才真的收窄。\n    'n:' + (config.narrow === true ? '1' : '0'),\n";
+      const mutatedImpl = originalImpl.replace(NEEDLE, '');
+      check(
+        '⑩-h 变异点存在（签名里的 narrow 那一行）—— 实现形状变了要同步改这条自测',
+        mutatedImpl !== originalImpl,
+        '找得到变异点',
+        mutatedImpl === originalImpl ? '没找到变异点' : '找到了',
+      );
+
+      fs.writeFileSync(implPath, mutatedImpl);
+      const res = spawnSync(process.execPath, [copyPath], {
+        encoding: 'utf8',
+        env: { ...process.env, PROXY_GATE_SKIP_MUTANTS: '1' },
+        timeout: 240000,
+      });
+      const out = `${res.stdout || ''}\n${res.stderr || ''}`;
+      const narrowLine = out.split('\n').find((line) => line.includes('⑩ 改 narrow')) || '';
+      check(
+        '⑩-i 把 narrow 从签名里删掉 ⇒ 「改 narrow ⇒ 判过期」那条**变红**（证明它咬得住）',
+        narrowLine.includes('[FAIL]'),
+        '改 narrow 那条变红',
+        narrowLine.trim() || '（没找到那条断言）',
+      );
+    } finally {
+      fs.rmSync(mutantRoot, { recursive: true, force: true });
+    }
+  }
+}
+
 /* ═══════════════ 收口 ═══════════════ */
 
 finish('verify-proxy-channel');

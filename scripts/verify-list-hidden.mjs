@@ -55,6 +55,9 @@ import {
   filterPoolByPackage,
   matchRow,
   tokenizeForSearch,
+  apply,
+  computeToolStates,
+  visibilityCounts,
 } from '../lib/index.js';
 
 /* ═══════════════ 假数据集（照真机抄的；答案写死在断言里） ═══════════════ */
@@ -886,6 +889,161 @@ check('抽掉全局视图 ⇒ 退回「（无描述）」占位（证明上一�
   const detail = buildListDetail(POOL_NO_GLOBAL, 'create_worktree', 20);
   const hit = detail.tools.find((tool) => tool.name === HIDDEN_WORKTREE);
   return Boolean(hit) && hit.purpose === '（无描述）' && hit.params === '无参数';
+});
+
+/* ═══════════════ ⑥-c 三份可见性数字必须同一套口径（2026-12-12 t21） ═══════════════ */
+
+console.log('');
+console.log('六-c、三份可见性数字同一套口径（现算清单 / runtime 诊断 / 收窄记录）');
+
+/**
+ * 合成一份「三态齐全」的宿主（**全部合成名字**，绝不碰真实工具名）：
+ *   · zz_alpha / zz_beta / zz_gamma  → 常驻（不在收起名单里）
+ *   · zz_hidden1 / zz_hidden2        → 已收起（收起名单点名）
+ *   · zz_own                          → 收不掉（在 knownNames 里、但不在 restrictableNames 里）
+ * 于是常驻 3 + 收起 2 + 收不掉 1 = 总数 6 —— 三个数字都非零，等式才有区分力。
+ */
+const COUNTS_HOST = ['zz_alpha', 'zz_beta', 'zz_gamma', 'zz_hidden1', 'zz_hidden2', 'zz_own'];
+const COUNTS_RESTRICTABLE = ['zz_alpha', 'zz_beta', 'zz_gamma', 'zz_hidden1', 'zz_hidden2'];
+const COUNTS_HIDDEN_CFG = ['zz_hidden1', 'zz_hidden2'];
+
+const makeCountsView = () => ({
+  visible: new Map([['zz_alpha', {}], ['zz_beta', {}], ['zz_gamma', {}]]),
+  registrations: new Map(),
+  knownNames: new Set(COUNTS_HOST),
+  restrictableNames: new Set(COUNTS_RESTRICTABLE),
+});
+
+const COUNTS_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tv-counts-'));
+const countsHandlers = new Map();
+const registeredTools = new Map();
+const countsCtx = {
+  on(event, handler) { countsHandlers.set(event, handler); return () => {}; },
+  effect(fn) { const result = fn(); return typeof result === 'function' ? result : () => {}; },
+  tools: {
+    register(definition) {
+      if (definition && typeof definition.name === 'string') registeredTools.set(definition.name, definition);
+      return () => {};
+    },
+    schemas() { return []; },
+  },
+  logger: { warn() {}, info() {}, log() {} },
+  get(name) {
+    if (name === 'systemPrompt') return { section() { return () => {}; }, tools() { return () => {}; } };
+    return undefined;
+  },
+};
+
+apply(countsCtx, {
+  narrow: true,
+  packageResident: true,
+  hiddenTools: COUNTS_HIDDEN_CFG,
+  mainAgentReadOnly: false,
+  dataDir: COUNTS_DATA_DIR,
+});
+
+const countsAgent = {
+  id: 'zz-counts-agent',
+  session: { header: { delegationDepth: 0 } },
+  ctx: {
+    tools: {
+      view: makeCountsView,
+      restrict: () => () => {},
+      schemas: () => [],
+      register: () => () => {},
+    },
+  },
+};
+
+const onCreatedCounts = countsHandlers.get('agent/created');
+if (typeof onCreatedCounts === 'function') onCreatedCounts({ agent: countsAgent });
+
+/** 读插件写下的 runtime.json 诊断（收窄那一跳刚写完）。 */
+function readCountsDiagnose() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(COUNTS_DATA_DIR, 'runtime.json'), 'utf8')).diagnose ?? null;
+  } catch { return null; }
+}
+
+const countsDiag = readCountsDiagnose();
+const pbCounts = countsDiag?.protectBreakdown?.counts ?? null;
+const lrCounts = countsDiag?.lastRestrict?.counts ?? null;
+// 现算那一份：同一份配置再算一次三态（清单工具走的就是这条）。
+const countsRuntime = {
+  config: {
+    narrow: true,
+    packageResident: true,
+    hiddenTools: COUNTS_HIDDEN_CFG,
+    mainAgentReadOnly: false,
+    defaultNewToolResident: true,
+  },
+  diagnose: {},
+  log: { warn() {} },
+};
+const liveStates = computeToolStates(countsRuntime, countsAgent.ctx, countsAgent);
+const liveCounts = visibilityCounts(liveStates);
+
+/** 只取四个「四舍五入后必须一致」的数（extraVisible 只对「看得见」有意义，单列）。 */
+function coreCounts(counts) {
+  if (!counts) return null;
+  return { total: counts.total, resident: counts.resident, hidden: counts.hidden, unrestrictable: counts.unrestrictable };
+}
+
+check('三份数字都存在（诊断 / 收窄记录 / 现算）', () => {
+  return Boolean(pbCounts) && Boolean(lrCounts) && Boolean(liveCounts);
+});
+
+check('收窄记录与 runtime 诊断：总数/常驻/收起/收不掉 完全一致', () => {
+  return JSON.stringify(coreCounts(pbCounts)) === JSON.stringify(coreCounts(lrCounts));
+});
+
+check('现算清单与 runtime 诊断：总数/常驻/收起/收不掉 完全一致', () => {
+  return JSON.stringify(coreCounts(pbCounts)) === JSON.stringify(coreCounts(liveCounts));
+});
+
+check('三份都满足 常驻 + 收起 + 收不掉 = 总数（等式成立，且三类都非零）', () => {
+  return [pbCounts, lrCounts, liveCounts].every((counts) => Boolean(counts)
+    && counts.resident + counts.hidden + counts.unrestrictable === counts.total
+    && counts.resident > 0 && counts.hidden > 0 && counts.unrestrictable > 0);
+});
+
+check('protectBreakdown 的旧字段都从 counts 推导（不是另算一套）', () => {
+  const pb = countsDiag?.protectBreakdown;
+  if (!pb || !pbCounts) return false;
+  return pb.total === pbCounts.total
+    && pb.visibleCount === pbCounts.resident + pbCounts.unrestrictable
+    && pb.collectibleCount === pbCounts.hidden;
+});
+
+check('lastRestrict 的旧字段都从 counts 推导（不是另算一套）', () => {
+  const last = countsDiag?.lastRestrict;
+  if (!last || !lrCounts) return false;
+  return last.total === lrCounts.total
+    && last.denyCount === lrCounts.hidden
+    && last.keptCount === lrCounts.resident + lrCounts.unrestrictable;
+});
+
+check('diagnose 的 denyCount / keptCount 也是同一套数字', () => {
+  return Boolean(countsDiag) && countsDiag.denyCount === pbCounts.hidden
+    && countsDiag.keptCount === pbCounts.resident + pbCounts.unrestrictable;
+});
+
+/** 清单工具是 async 的 ⇒ 先顶层 await 拿到输出，断言里只做同步判断。 */
+const listToolForCounts = registeredTools.get('tool_visibility_list');
+const listPayloadForCounts = (listToolForCounts && typeof listToolForCounts.execute === 'function')
+  ? await listToolForCounts.execute({}, { agent: countsAgent })
+  : null;
+
+check('清单工具自己输出的三态数字与诊断一致（读同一份 counts，不再按行数一遍）', () => {
+  const payload = listPayloadForCounts;
+  if (!payload || payload.mode !== 'overview') return false;
+  const note = typeof payload.note === 'string' ? payload.note : '';
+  const matched = note.match(/常驻 (\d+) 个[\s\S]*?已收起 (\d+) 个[\s\S]*?收不掉 (\d+) 个/);
+  if (!matched) return false;
+  return Number(matched[1]) === pbCounts.resident
+    && Number(matched[2]) === pbCounts.hidden
+    && Number(matched[3]) === pbCounts.unrestrictable
+    && payload.total === pbCounts.total;
 });
 
 /* ═══════════════ ⑧ 回归：字面命中结果一个都不许被带偏 ═══════════════ */

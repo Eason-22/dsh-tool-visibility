@@ -28,6 +28,10 @@
 
 **⑦ 长描述截断不再切到半个单词。** 以前按字符数硬截，实测出现过 `… the repository and the branc…`（`branch` 被切成 `branc`）；现在按词边界截断。
 
+**⑧ 修掉一个「工具谁也调不到」的死锁。** 被收起的工具本该走代理调用，但闸门有时会认为它「看得见」而拒绝代理，而原生那条路又已经把它收起来了 —— 两条路同时堵死，这个工具就彻底用不了。原因是闸门读了一份**不会过期**的缓存：算完之后你改了配置或工具表，它仍拿旧答案说「看得见」。现在缓存带上了输入签名（工具表 + 8 项会影响可见性的配置），输入一变就重新算。实测：当前被收起的 137 个工具，代理调用全部能穿透。
+
+**⑨ 同一个问题不再有三份数字。** 以前「常驻多少、收起多少」在三个地方各算一遍，对不上（实测同一时刻出现 49 / 52 / 70 三个「常驻」数，总数也有 196 与 198 两种）。排查时看哪份都像对的，反而更难查。现在只有一次判定，其余地方只读它，并且带一条等式自检：常驻 + 收起 + 收不掉 = 总数。
+
 ### English
 
 **This release fixes two defects and replaces the search engine: hidden tools have their descriptions back, proxied calls finally count against the tool that actually ran, and search is now BM25 — it works across Chinese and English, and accepts several keywords at once.**
@@ -47,6 +51,10 @@ A few tools registered per session by the host (for example `job_output`, `job_k
 **⑥ The hand-written Chinese/English synonym table is gone.** It used to be a built-in list that mapped 「密钥」 to `vault_`; it never updated itself when a new plugin brought in new tool names. Any plugin now works automatically, with no built-in vocabulary to maintain.
 
 **⑦ Long descriptions no longer cut words in half.** Truncation used to be a hard character count — measured output once read `… the repository and the branc…` (`branch` cut down to `branc`). It now cuts on word boundaries.
+
+**⑧ A deadlock where a tool could not be called at all is fixed.** A hidden tool is supposed to be reachable through the proxy, but the gate sometimes decided it "was visible" and refused the proxied call — while the native path had already hidden it. Both routes were blocked and the tool was unusable. The cause was a cache that **never expired**: after it was computed, changing the configuration or the tool table still left it answering with the old "visible". The cache now carries an input signature (the tool table plus the eight configuration values that affect visibility) and is recomputed whenever an input changes. Measured: all 137 currently hidden tools go through the proxy.
+
+**⑨ One question no longer has three different answers.** "How many are resident, how many are hidden" used to be computed in three places and disagreed (measured at one instant: 49 / 52 / 70 resident, and a total of 196 in one place and 198 in another). Every one of them looked authoritative, which made debugging harder rather than easier. There is now one decision; the others only read it, and an equation is checked: resident + hidden + unrestrictable = total.
 
 ## 0.1.2 - 2026-12-10
 

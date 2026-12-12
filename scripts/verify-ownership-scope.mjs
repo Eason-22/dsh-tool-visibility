@@ -247,8 +247,8 @@ check(
 
 const restrictableCallCount = (stripped.match(/collectRestrictableNames\(/g) || []).length;
 check(
-  'collectRestrictableNames 仍是「定义 + 1 处调用」（算工具表签名那一处，不能动）',
-  restrictableCallCount === 2,
+  'collectRestrictableNames 仍是「定义 + 2 处调用」（收窄层算工具表签名 1 处 + 缓存签名 1 处；两处读同一份口径，没另起取数）',
+  restrictableCallCount === 3,
   `实际 ${restrictableCallCount} 次`,
 );
 
