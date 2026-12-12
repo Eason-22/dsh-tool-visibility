@@ -6,6 +6,36 @@
 
 本版新节的写法是硬规矩：**先写完整中文段落，再写完整英文段落**（不要一句中文一句英文混排），两段说同一件事、数字一致。
 
+## 0.1.4 - 2026-12-13
+
+### 中文
+
+**这一版修的是宿主升级带来的断档：宿主 0.3.0 删掉了工具表的老接口，本插件在 0.3.0 上「收窄」完全没生效（等于没开）；现在两条宿主线都支持，而且这一版是最后一次在真机验证 0.2.x 线。**
+
+**① 收窄恢复。** 宿主 0.2.x 的工具表接口是 `tools.view() / schemas() / executable()`；0.3.0 把它们**全部删除**，换成 `getAll() / get()`（`restrict()` 保留，且现在接受任何名字）。插件原来只认老接口，于是在 0.3.0 上每一步都走降级分支、一个工具都没收掉，能力目录也是空的。现在改成**按接口在不在自动选线**（有 `view` 走老线，没有 `view` 有 `getAll` 走注册表线），不再靠版本号猜。
+
+**② 双线兼容。** 0.2.x 走老线（`view` + `schemas` 退避），0.3.x 走注册表线（`getAll(agent)` 取该会话可见、无参 `getAll()` 取全量目录与定义、`get(name)` 补定义）。两条线输出同一份口径（可见 / 可收 / 全量 / 定义），下游判定、清单、代理、设置页都不用分叉。
+
+**③ 能力目录在 0.3.x 上也能用。** `tool_visibility_list` 与系统提示里的「被收起的工具」段，在 0.3.x 上不再依赖已删除的 `schemas()`：被收起工具的描述与参数来自注册表目录（`getAll()`），所以清单里照样能看到「这个工具是干什么的、要传什么参数」。
+
+**④ 声明跟着改。** `engines.dsh` 从 `>=0.2.2-0 <0.3.0` 改为 `>=0.2.2-0 <0.4.0`（同时接受 0.2.2 线与 0.3.x；旧值按 semver 是**拒绝** 0.3.0-rc.1 的）；`engines.node` 从 `>=22` 抬到 `>=24.9.0`（宿主 0.2.1 起要求 Node 24.9，0.3.0 要求 24.22.3）。
+
+**⑤ 0.2.x 线的最后一次真机验证。** 0.1.4 是**最后一次**在真机验证 0.2.x 线（托管 web 实例的旧宿主）；0.1.5 起只支持 0.3.x。旧线在这版里行为逐字节不变，但之后不再随宿主升级维护。
+
+### English
+
+**This release fixes the breakage caused by the host upgrade: DSH 0.3.0 removed the old tool-table interfaces, and on 0.3.0 this plugin's narrowing did not take effect at all (equivalent to leaving it off). Both host lines are supported now, and this release is the last one verified on the 0.2.x line on a real machine.**
+
+**1. Narrowing works again.** On 0.2.x the host exposes the tool table through `tools.view() / schemas() / executable()`. 0.3.0 deletes all three and replaces them with `getAll() / get()`, keeping `restrict()` (which now accepts any name). The plugin only knew the old interfaces, so on 0.3.0 every step took the degraded branch, no tool was ever hidden, and the capability catalog was empty. The plugin now selects the line from the interfaces that exist -- `view` means the old line, otherwise `getAll` means the registry line -- instead of guessing from a version number.
+
+**2. Both lines are supported.** 0.2.x uses the old line (`view`, with a `schemas` fallback); 0.3.x uses the registry line (`getAll(agent)` for what the session currently sees, argument-less `getAll()` for the full catalog and definitions, `get(name)` to fill gaps). Both lines produce the same shape (visible / restrictable / known / definitions), so narrowing, listing, proxying, and the settings page need no branches.
+
+**3. The capability catalog works on 0.3.x.** `tool_visibility_list` and the "hidden tools" section of the system prompt no longer depend on the removed `schemas()`: descriptions and parameters come from the registry catalog (`getAll()`), so the list still tells the model what a hidden tool does and which arguments it takes.
+
+**4. The declaration follows.** `engines.dsh` changes from `>=0.2.2-0 <0.3.0` to `>=0.2.2-0 <0.4.0` (accepting both the 0.2.2 line and 0.3.x; the old range rejects 0.3.0-rc.1 under semver), and `engines.node` moves from `>=22` to `>=24.9.0` (the host requires Node 24.9 since 0.2.1 and 24.22.3 on 0.3.0).
+
+**5. The last real-machine verification of the 0.2.x line.** 0.1.4 is the last release verified against the 0.2.x line on a real machine (the old host of the hosted web instance); 0.1.5 onward supports 0.3.x only. Behaviour on the old line is byte-for-byte unchanged in this release, but it is no longer maintained with host upgrades.
+
 ## 0.1.3 - 2026-12-12
 
 ### 中文
