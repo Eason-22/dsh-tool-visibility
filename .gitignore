@@ -13,6 +13,19 @@ node_modules/
 
 # 网页实测的截图与脚本（临时产物，不提交）
 tmp-webverify/
+tmp-webverify*/
+
+# 团队编排的运行期状态（不是产品代码）
+.agent-teams/
+
+# 过程文档与临时证据脚本：留本机备查，不进版本库
+#   （实测记录 docs/measurements/ 例外 —— 那是发版留档，要提交）
+docs/prove-*.mjs
+docs/rescan.mjs
+docs/方案-*.md
+docs/证据-*.md
+docs/核查-*.md
+docs/工单-*.md
 
 # 任务临时产物（CodeKG 授权清单 / 临时验证脚本）—— 不进版本库
 scripts/.task-*

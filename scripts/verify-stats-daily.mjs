@@ -103,6 +103,9 @@ import {
   summarizeStore,
 } from '../lib/tool-usage-stats.js';
 
+// ★ 代理工具名从 lib/policy.js import（**测试里不抄第二遍字面量** —— 单一真相）。
+import { PROXY_TOOL_NAME } from '../lib/policy.js';
+
 let total = 0;
 const failures = [];
 
@@ -1224,6 +1227,14 @@ if (process.env.STATS_DAILY_SKIP_MUTANTS === '1') {
     '⑳-s **坏运行时**下同步版（lib/tool-scan.js）',
     path.join(mutantLib, 'tool-scan.js'),
   );
+  // ★ 2026-12-11（bug 1）：代理调用那条新路也要真的咬得住 ——
+  //   把「代理调用也给真实工具记一笔」拿掉 ⇒ ㉒-a 必须变红。
+  runMutant(
+    '⑯-i 去掉「代理调用也给真实工具记一笔」⇒ ㉒-a 必须变红（真实工具又不算到自己头上）',
+    '    if (name === PROXY_TOOL_NAME) {',
+    '    if (false) {',
+    '㉒-a 代理调用：代理工具与被代理的真实工具**各记一笔**',
+  );
   fs.rmSync(mutantRoot, { recursive: true, force: true });
 }
 
@@ -1417,11 +1428,16 @@ console.log('\n⑱ 每次扫描收尾都写一条结构化日志（扫了多少 
   // ④ 不许自己写日志文件、不许引入新依赖（静态核对 tool-usage-stats.js 本身）。
   const statsSource = fs.readFileSync(new URL('../lib/tool-usage-stats.js', import.meta.url), 'utf8');
   const importLines = statsSource.split('\n').filter((line) => /^import\s/.test(line.trim()));
+  // ★ 2026-12-11（bug 1）：口径**没有放宽到「可以随便引包」**——
+  //   允许的是**本插件自己的相对模块**（当前只有 './policy.js'：代理工具名的唯一出处），
+  //   其余仍然必须是 node: 内置模块；**第三方依赖（裸模块名）一条都不许有**。
+  const thirdPartyImports = importLines
+    .filter((line) => !/from\s+'node:/.test(line) && !/from\s+'\.\//.test(line));
   check(
-    '⑱-i tool-usage-stats.js 的 import **全部是 node: 内置模块**（没有引入任何新依赖）',
-    importLines.length > 0 && importLines.every((line) => /from\s+'node:/.test(line)),
-    `全部 import 都是 node: 内置（共 ${importLines.length} 条）`,
-    importLines.join(' | '),
+    '⑱-i tool-usage-stats.js 的 import 只有 node: 内置模块 + 本插件自己的相对模块（没有引入任何第三方依赖）',
+    importLines.length > 0 && thirdPartyImports.length === 0,
+    `没有第三方依赖（import 共 ${importLines.length} 条）`,
+    thirdPartyImports.length ? `第三方依赖：${thirdPartyImports.join(' | ')}` : importLines.join(' | '),
   );
   check(
     '⑱-j tool-usage-stats.js **不自己写日志文件**（没有 .log 文件名、没有 appendFile）',
@@ -2196,6 +2212,197 @@ console.log('\n㉑ 旧文件名迁移（只有旧文件时照常读、下次扫�
   );
 
   for (const dir of [home, dataDir]) fs.rmSync(dir, { recursive: true, force: true });
+}
+
+/* ───────────────── ㉒ 代理调用：代理工具与真实工具**各记一笔**（2026-12-11 bug 1） ───────────────── */
+
+console.log('\n㉒ 代理调用：代理工具与被代理的真实工具各记一笔（bug 1：两边都算）');
+{
+  /**
+   * 一条**代理调用**的 tool/call（真机形状：名字是代理工具自己，被代理的真实工具藏在 arguments 里）。
+   * @param {number} time
+   * @param {unknown} argumentsValue event.data.arguments 的值（字符串 / 对象都能试）
+   */
+  const proxyCall = (time, argumentsValue) => JSON.stringify({
+    type: 'tool/call',
+    seq: 1,
+    time,
+    data: { name: PROXY_TOOL_NAME, arguments: argumentsValue },
+  });
+  /** 代理参数（真机形状）：arguments 是 **JSON 字符串**，字符串里才有 tool / arguments。 */
+  const proxyArgs = (innerTool, innerArgs = '{"jobId":"job-1"}') =>
+    JSON.stringify({ tool: innerTool, arguments: innerArgs });
+
+  // ① 真机形状（arguments 是 JSON 字符串）⇒ 代理工具 +1、被代理的真实工具 +1。
+  {
+    const home = makeTempDir('proxy');
+    const dataDir = makeTempDir('proxy-data');
+    const log = makeLogger();
+    writeSession(home, 'proj', 'sess-proxy', [
+      toolCall(YESTERDAY_BASE, 'ops_bash'),
+      proxyCall(YESTERDAY_BASE + 1000, proxyArgs('job_output')),
+    ]);
+    const result = await scanToolUsage({ dataDir, dshHome: home, log });
+    const store = loadStore(dataDir, log);
+    const tools = store.days[YESTERDAY]?.tools || {};
+    check(
+      '㉒-a 代理调用：代理工具与被代理的真实工具**各记一笔**（真机形状：arguments 是 JSON 字符串）',
+      tools[PROXY_TOOL_NAME] === 1 && tools.job_output === 1 && store.days[YESTERDAY]?.calls === 3,
+      '代理 1 / job_output 1 / 当天合计 3 次',
+      `代理 ${tools[PROXY_TOOL_NAME]} / job_output ${tools.job_output} / 合计 ${store.days[YESTERDAY]?.calls}`,
+    );
+    check(
+      '㉒-a2 代理那笔**也算进 callsCounted**（两笔都算调用，不是一笔）',
+      result.callsCounted === 3,
+      3,
+      result.callsCounted,
+    );
+
+    // ⑦ 同一天连扫两次**不翻倍**（代理调用也一样：每次全量重算）。
+    const second = await scanToolUsage({ dataDir, dshHome: home, log });
+    const store2 = loadStore(dataDir, log);
+    const tools2 = store2.days[YESTERDAY]?.tools || {};
+    check(
+      '㉒-g 同一天连扫两次**不翻倍**（代理调用也只算一份）',
+      second.callsCounted === 3
+        && tools2[PROXY_TOOL_NAME] === 1 && tools2.job_output === 1
+        && store2.days[YESTERDAY]?.calls === 3,
+      '第二次仍是 代理 1 / job_output 1 / 合计 3',
+      `代理 ${tools2[PROXY_TOOL_NAME]} / job_output ${tools2.job_output} / 合计 ${store2.days[YESTERDAY]?.calls}`,
+    );
+
+    for (const dir of [home, dataDir]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // ② arguments 已经是**对象**（另一种形状）⇒ 同样两笔。
+  {
+    const home = makeTempDir('proxy-obj');
+    const dataDir = makeTempDir('proxy-obj-data');
+    const log = makeLogger();
+    writeSession(home, 'proj', 'sess-proxy-obj', [
+      proxyCall(YESTERDAY_BASE, { tool: 'session_event_read', arguments: { sessionId: 's-1' } }),
+    ]);
+    await scanToolUsage({ dataDir, dshHome: home, log });
+    const store = loadStore(dataDir, log);
+    const tools = store.days[YESTERDAY]?.tools || {};
+    check(
+      '㉒-b arguments 已经是**对象**时也一样两笔（两种形状都要收）',
+      tools[PROXY_TOOL_NAME] === 1 && tools.session_event_read === 1,
+      '代理 1 / session_event_read 1',
+      `代理 ${tools[PROXY_TOOL_NAME]} / session_event_read ${tools.session_event_read}`,
+    );
+    for (const dir of [home, dataDir]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // ③ arguments 是**坏 JSON** ⇒ 只有代理那一笔，且**不抛错**。
+  {
+    const home = makeTempDir('proxy-bad');
+    const dataDir = makeTempDir('proxy-bad-data');
+    const log = makeLogger();
+    writeSession(home, 'proj', 'sess-proxy-bad', [
+      proxyCall(YESTERDAY_BASE, '{"tool":"job_output",'),
+    ]);
+    let threw = null;
+    try {
+      await scanToolUsage({ dataDir, dshHome: home, log });
+    } catch (error) {
+      threw = String(error);
+    }
+    const store = loadStore(dataDir, log);
+    const tools = store.days[YESTERDAY]?.tools || {};
+    check(
+      '㉒-c arguments 是**坏 JSON** ⇒ 只有代理工具那一笔，且不抛错',
+      threw === null && tools[PROXY_TOOL_NAME] === 1 && Object.keys(tools).length === 1,
+      '不抛错；只有代理 1 笔；没有别的工具名',
+      threw ? `抛出：${threw}` : `代理 ${tools[PROXY_TOOL_NAME]}；工具名集合 ${JSON.stringify(Object.keys(tools))}`,
+    );
+    for (const dir of [home, dataDir]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // ④ arguments 里**没有 tool 字段** ⇒ 只有代理那一笔（不猜）。
+  {
+    const home = makeTempDir('proxy-notool');
+    const dataDir = makeTempDir('proxy-notool-data');
+    const log = makeLogger();
+    writeSession(home, 'proj', 'sess-proxy-notool', [
+      proxyCall(YESTERDAY_BASE, '{"arguments":"{\\"jobId\\":\\"job-1\\"}"}'),
+    ]);
+    let threw = null;
+    try {
+      await scanToolUsage({ dataDir, dshHome: home, log });
+    } catch (error) {
+      threw = String(error);
+    }
+    const store = loadStore(dataDir, log);
+    const tools = store.days[YESTERDAY]?.tools || {};
+    check(
+      '㉒-d arguments 里**没有 tool 字段** ⇒ 只有代理工具那一笔，且不抛错',
+      threw === null && tools[PROXY_TOOL_NAME] === 1 && Object.keys(tools).length === 1,
+      '不抛错；只有代理 1 笔；没有别的工具名',
+      threw ? `抛出：${threw}` : `代理 ${tools[PROXY_TOOL_NAME]}；工具名集合 ${JSON.stringify(Object.keys(tools))}`,
+    );
+    for (const dir of [home, dataDir]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // ⑤ **自指**（代理调的是代理工具自己）⇒ 只有代理那一笔（不重复计）。
+  {
+    const home = makeTempDir('proxy-self');
+    const dataDir = makeTempDir('proxy-self-data');
+    const log = makeLogger();
+    writeSession(home, 'proj', 'sess-proxy-self', [
+      proxyCall(YESTERDAY_BASE, proxyArgs(PROXY_TOOL_NAME)),
+    ]);
+    await scanToolUsage({ dataDir, dshHome: home, log });
+    const store = loadStore(dataDir, log);
+    const tools = store.days[YESTERDAY]?.tools || {};
+    check(
+      '㉒-e 代理调**代理自己**（自指）⇒ 只记一笔，不重复计',
+      tools[PROXY_TOOL_NAME] === 1 && store.days[YESTERDAY]?.calls === 1,
+      '代理 1 / 合计 1',
+      `代理 ${tools[PROXY_TOOL_NAME]} / 合计 ${store.days[YESTERDAY]?.calls}`,
+    );
+    for (const dir of [home, dataDir]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // ⑥ **回归**：不含代理调用的普通样本 ⇒ 计数与改动前**完全一致**。
+  {
+    const home = makeTempDir('plain');
+    const dataDir = makeTempDir('plain-data');
+    const log = makeLogger();
+    writeSession(home, 'proj', 'sess-plain', [
+      toolCall(YESTERDAY_BASE, 'ops_bash'),
+      toolCall(YESTERDAY_BASE + 1000, 'ops_bash'),
+      toolCall(YESTERDAY_BASE + 2000, 'ops_grep'),
+      toolCall(YESTERDAY_BASE + 3000, 'ask_user_question'),
+    ]);
+    const result = await scanToolUsage({ dataDir, dshHome: home, log });
+    const store = loadStore(dataDir, log);
+    const tools = store.days[YESTERDAY]?.tools || {};
+    check(
+      '㉒-f **回归**：不含代理调用的样本，计数与改动前完全一致（4 次 / 3 个工具名 / 一个不多）',
+      result.callsCounted === 4
+        && store.days[YESTERDAY]?.calls === 4
+        && tools.ops_bash === 2 && tools.ops_grep === 1 && tools.ask_user_question === 1
+        && Object.keys(tools).length === 3,
+      'callsCounted 4 / 当天 4 / ops_bash 2 / ops_grep 1 / ask_user_question 1（工具名正好 3 个）',
+      `callsCounted ${result.callsCounted} / 当天 ${store.days[YESTERDAY]?.calls} / ${JSON.stringify(tools)}`,
+    );
+    for (const dir of [home, dataDir]) fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // ⑦ 「代理工具名只有一份真相」：统计侧不许再抄一遍字面量。
+  const statsSrc = fs.readFileSync(new URL('../lib/tool-usage-stats.js', import.meta.url), 'utf8');
+  const policySrc = fs.readFileSync(new URL('../lib/policy.js', import.meta.url), 'utf8');
+  const literal = PROXY_TOOL_NAME;   // ★ 从常量拿，测试里**不抄第二遍字面量**
+  const policyHits = policySrc.split('\n').filter((line) => line.includes(`'${literal}'`));
+  const statsHits = statsSrc.split('\n').filter((line) => line.includes(literal));
+  check(
+    '㉒-h 代理工具名**只有一份真相**：lib/policy.js 里定义一次，lib/tool-usage-stats.js 里 0 处字面量',
+    policyHits.length === 1 && statsHits.length === 0,
+    'policy.js 1 处（定义）、tool-usage-stats.js 0 处',
+    `policy.js ${policyHits.length} 处 / tool-usage-stats.js ${statsHits.length} 处`
+      + (statsHits.length ? `：${statsHits.join(' | ')}` : ''),
+  );
 }
 
 /* ───────────────── 性能实测（--perf，只读真机目录） ───────────────── */

@@ -7,16 +7,27 @@
  *      而被收起的工具**按定义** not executable ⇒ 145 个一个都列不出来（真实事故：
  *      模型连问 5 次 list 全空，最后刨磁盘才刨到工具名）。
  *      现在是「能直接调 ∪ 被收起的」，并按「已收起 / 明面」两组给概览。
- *   ② **中英文关键词都能命中**（用户原话：「不能只要求中文就是英文，也要能命中才可以，
- *      因为不同的模型，它使用的调工具的时候的语言习惯是不一样」）：
- *      中文「截图」↔ 英文「screenshot」双向命中，且「查不到」不许返回空 —— 退回概览。
+ *   ② **关键词命中**：工具名 / 用途描述 / 插件包名 / 包中文名 四处字面匹配 + 现有近似匹配
+ *      （关键词是某词的前缀、或某词是关键词的前缀）；「查不到」不许返回空 —— 退回概览。
+ *
+ * ★ 2026-12-11（用户截图报的两个 bug）补了两组断言：
+ *   ③ **被收起的工具在明细里有用途与参数**（bug 2a）：老口径的描述来源是
+ *      `ctx.tools.schemas(agent)` —— 那是 **restrict 之后**的可见集 ⇒ 被收起的工具不在里面
+ *      ⇒ 它们的描述/参数全空（显示「（无描述）」「无参数」）。
+ *      现在第二来源是**宿主视图里的定义**（registrations 是完整注册表）⇒ 描述与参数取回来了；
+ *      **读不到定义时保持占位**（不抛错、不编描述）。
+ *
+ * ★★ 2026-12-11（用户拍板：删掉手写词表）：原来那层**手写中英同义词表**
+ *   连同「中文搜得到英文描述」的断言**整层删除** —— 手写词表只对我们自己那几个插件成立，
+ *   新插件进不来、别人装别的插件对不上。现在只做**字面匹配 + 近似匹配**，
+ *   所以「截图」不会再把英文描述里的 capture 命中，这里用**反向断言**把这条钉住。
  *
  * ★ 假数据是照着**真机**抄的（真机读数：runtime.json 的 protectBreakdown：
  *   total=188 / visible=44 / 被收起=145）：
  *   · 那族截图工具在真机里叫 `cua_driver_native__get_desktop_state`（**名字里没有 screenshot**），
  *     描述是 "Capture the full display in true screen pixels with no downscale."
- *     ⇒ 搜「screenshot」只能靠**同义词**命中 —— 这正是这张单要修的那条。
- *   · 描述是中文的官方包工具（mnemon_recall）用来考「中文 → 英文」那一路。
+ *     ⇒ 搜「screen」只能靠**描述里的字面**命中（同义词层已删）。
+ *   · 描述是中文的官方包工具（mnemon_recall）用来考「中文描述命中」那一路。
  *
  * ★ 为什么用**假数据**：真机清单每次都在变 ⇒ 自检会时红时绿、变成噪声。
  *   这里的假数据集**答案写死在断言里**：谁把这两条改坏了，这里立刻红。
@@ -40,9 +51,13 @@ import {
   fallbackCatalog,
   buildOverviewGroups,
   buildListDetail,
+  buildCapabilityCatalog,
   filterPoolByPackage,
-  keywordHints,
   matchRow,
+  tokenizeForSearch,
+  apply,
+  computeToolStates,
+  visibilityCounts,
 } from '../lib/index.js';
 
 /* ═══════════════ 假数据集（照真机抄的；答案写死在断言里） ═══════════════ */
@@ -147,22 +162,34 @@ const MUTATIONS = [
     expect: '被收起的工具出现在清单里',
   },
   {
-    name: 'M2 中文 → 英文（同义词表正向那一句）',
-    needle: '      for (const word of group.en) push(word);',
-    comment: '      /* 变异：这一行已删 */',
-    expect: '中文关键词「截图」命中截图工具',
-  },
-  {
-    name: 'M3 英文 → 中文（同义词表反向那一句）',
-    needle: '      for (const word of group.cn) push(word);',
-    comment: '      /* 变异：这一行已删 */',
-    expect: '英文关键词命中中文描述里的工具',
-  },
-  {
-    name: 'M4 查不到时的兜底（退回概览那一句）',
+    name: 'M2 查不到时的兜底（退回概览那一句）',
     needle: '  const fallback = hits.length === 0 ? buildOverviewGroups(pool, limit) : null;',
     comment: '  /* 变异：这一行已删 */',
     expect: '查不到时退回概览而不是空结果',
+  },
+  {
+    name: 'M3 用宿主定义补描述（清单条目那一句，2026-12-11 补的）',
+    needle: '      ?? catalogEntryFromDefinition(name, definitions)',
+    comment: '      /* 变异：这一行已删 */',
+    expect: '被收起的工具有真实描述（不是「（无描述）」）',
+  },
+  {
+    name: 'M4 多词拆分（按空白拆词那一句，2026-12-11 补的）',
+    needle: "  const needles = raw ? [...new Set(raw.split(/[\\s,，、;；/]+/).map((t) => t.trim()).filter(Boolean))] : [];",
+    comment: '  /* 变异：这一行已删 */',
+    expect: '多词「screenshot desktop」能命中（不再退回概览）',
+  },
+  {
+    name: 'M5 截断退到空格（那一句，2026-12-11 补的）',
+    needle: '    if (spaceAt > 0) cut = cut.slice(0, spaceAt);',
+    comment: '    /* 变异：这一行已删 */',
+    expect: '长描述截断后末尾不是半截词（第 119 字落在单词中间时退到空格）',
+  },
+  {
+    name: 'M6 BM25 词频打分（TF 那一项，2026-12-11 补的）',
+    needle: '    score += idf * ((freq * (BM25_K1 + 1)) / (freq + BM25_K1 * norm));',
+    comment: '    /* 变异：这一行已删 */',
+    expect: '同 rank 组内按 BM25 分排序：词频高的那条在前',
   },
 ];
 
@@ -278,58 +305,57 @@ check('概览的组数与工具数对得上（不是一个名字都查不到还�
   return overview.allGroups >= 2 && listed >= HIDDEN_SET.size;
 });
 
-/* ═══════════════ ② 中英文关键词都能命中 ═══════════════ */
+/* ═══════════════ ② 关键词命中（字面 + 近似；同义词层已删） ═══════════════ */
 
 const POOL = toRows(FAKE_SCHEMAS, HIDDEN_SET);
 
 console.log('');
-console.log('二、中英文关键词都能命中（双向 + 近义 + 多词）');
+console.log('二、关键词命中（工具名 / 描述 / 包名 + 近似；同义词层已删）');
 
-check('中文关键词「截图」命中截图工具（真机那族：名字里没有 screenshot）', () => {
+check('工具名命中：「click」直接命中 cua_driver_native__click', () => {
+  const detail = buildListDetail(POOL, 'click', 20);
+  return detail.tools.some((tool) => tool.name === HIDDEN_CLICK);
+});
+
+check('用途描述命中：中文关键词「截图」命中中文描述里的工具', () => {
   const detail = buildListDetail(POOL, '截图', 20);
-  return detail.tools.some((tool) => tool.name === HIDDEN_SCREENSHOT);
-});
-
-check('英文关键词「screenshot」命中同一族截图工具', () => {
-  const detail = buildListDetail(POOL, 'screenshot', 20);
-  return detail.tools.some((tool) => tool.name === HIDDEN_SCREENSHOT);
-});
-
-check('中文关键词「抓图」命中截图工具', () => {
-  const detail = buildListDetail(POOL, '抓图', 20);
-  return detail.tools.some((tool) => tool.name === HIDDEN_SCREENSHOT);
-});
-
-check('中文关键词「图片」命中图片工具', () => {
-  const detail = buildListDetail(POOL, '图片', 20);
-  return detail.tools.some((tool) => tool.name === IMG_TOOL);
-});
-
-check('英文关键词命中中文描述里的工具（英文 → 中文那一路）', () => {
-  const detail = buildListDetail(POOL, 'screenshot', 20);
   return detail.tools.some((tool) => tool.name === ZH_SCREENSHOT_TOOL);
 });
 
-check('中文关键词命中英文描述里的工具（中文 → 英文那一路）', () => {
+check('用途描述命中：中文关键词「记忆」命中中文描述里的工具', () => {
   const detail = buildListDetail(POOL, '记忆', 20);
   return detail.tools.some((tool) => tool.name === ZH_DESC_TOOL);
 });
 
-check('近义词「screen」也命中截图工具（不必字面完全相同）', () => {
+check('用途描述命中：英文关键词「screen」命中英文描述里的截图工具', () => {
   const detail = buildListDetail(POOL, 'screen', 20);
   return detail.tools.some((tool) => tool.name === HIDDEN_SCREENSHOT);
 });
 
-check('多词关键词「截图 桌面 屏幕」命中截图工具', () => {
-  const detail = buildListDetail(POOL, '截图 桌面 屏幕', 20);
+check('插件包名命中：关键词「cua」命中包 dsh-cua-driver 里的工具', () => {
+  const detail = buildListDetail(POOL, 'cua', 20);
   return detail.tools.some((tool) => tool.name === HIDDEN_SCREENSHOT);
 });
 
-check('词表是双向的：中文词换得到英文、英文词换得到中文', () => {
-  const cnHints = keywordHints('截图');
-  const enHints = keywordHints('screenshot');
-  return cnHints.includes('capture') && cnHints.includes('screenshot')
-    && enHints.some((hint) => hint.includes('截图')) && enHints.includes('capture');
+check('近似命中：「screensh」靠前缀关系命中 screenshot 那个词', () => {
+  const detail = buildListDetail(POOL, 'screensh', 20);
+  const hit = detail.tools.find((tool) => tool.name === HIDDEN_SCREENSHOT);
+  return Boolean(hit) && hit.matchedBy.includes('近似命中');
+});
+
+check('同义词层已删：中文「截图」不再靠翻译扩展命中英文描述的截图工具', () => {
+  const detail = buildListDetail(POOL, '截图', 20);
+  return !detail.tools.some((tool) => tool.name === HIDDEN_SCREENSHOT);
+});
+
+check('同义词层已删：英文「screenshot」不再靠反向翻译命中中文描述的工具', () => {
+  const detail = buildListDetail(POOL, 'screenshot', 20);
+  return !detail.tools.some((tool) => tool.name === ZH_SCREENSHOT_TOOL);
+});
+
+check('同义词层已删：中文「图片」不再靠翻译命中英文描述的 image 工具', () => {
+  const detail = buildListDetail(POOL, '图片', 20);
+  return !detail.tools.some((tool) => tool.name === IMG_TOOL);
 });
 
 check('每条命中都带「为什么命中」（模型看得懂它凭什么被选出来）', () => {
@@ -338,14 +364,145 @@ check('每条命中都带「为什么命中」（模型看得懂它凭什么被�
 });
 
 check('命中结果标得出「当前被收起」（模型知道自己该用 invoke 调）', () => {
-  const detail = buildListDetail(POOL, '截图', 20);
+  const detail = buildListDetail(POOL, 'screen', 20);
   const hit = detail.tools.find((tool) => tool.name === HIDDEN_SCREENSHOT);
   return Boolean(hit) && hit.hidden === true;
 });
 
-check('单条匹配也认（中英同义）：matchRow 直接给截图那族也不掉链子', () => {
+check('单条匹配也认：matchRow 只给两个字也不掉链子（不再有第三个参数）', () => {
   const row = POOL.find((item) => item.name === HIDDEN_SCREENSHOT);
-  return matchRow(row, 'screenshot', keywordHints('screenshot')) !== null;
+  return matchRow(row, 'screen') !== null;
+});
+
+/* ═══════════════ ②-b 多词关键词（2026-12-11：删词表后补回多词） ═══════════════ */
+
+console.log('');
+console.log('二-b、多词关键词：空格分开，任意一个词命中即算');
+
+check('多词「screenshot desktop」能命中（不再退回概览）', () => {
+  const detail = buildListDetail(POOL, 'screenshot desktop', 20);
+  return detail.mode === 'detail' && detail.tools.some((tool) => tool.name === HIDDEN_SCREENSHOT);
+});
+
+check('多词里只命中其中一个词也能出结果', () => {
+  // 第二个词根本不存在，只靠第一个词「screen」命中。
+  const detail = buildListDetail(POOL, 'screen zzz不存在的词zzz', 20);
+  return detail.mode === 'detail' && detail.tools.some((tool) => tool.name === HIDDEN_SCREENSHOT);
+});
+
+check('多词的 matchedBy 说清是哪个词命中的', () => {
+  const detail = buildListDetail(POOL, 'screenshot desktop', 20);
+  const hit = detail.tools.find((tool) => tool.name === HIDDEN_SCREENSHOT);
+  return Boolean(hit) && hit.matchedBy.includes('词「') && hit.matchedBy.includes('」');
+});
+
+check('多词命中取最小 rank（工具名命中优先于近似命中）', () => {
+  const detail = buildListDetail(POOL, 'screensh click', 20);
+  const hit = detail.tools.find((tool) => tool.name === HIDDEN_CLICK);
+  return Boolean(hit) && hit.matchedBy.startsWith('工具名命中') && hit.matchedBy.includes('click');
+});
+
+check('全词都不命中时仍然退回概览（既有行为没改坏）', () => {
+  const detail = buildListDetail(POOL, 'zzz不存在 aaa也不存在', 20);
+  return detail.mode === 'overview' && detail.fallback !== null;
+});
+
+check('单关键词行为不变（matchedBy 不带「词「…」」后缀）', () => {
+  const detail = buildListDetail(POOL, 'screen', 20);
+  const hit = detail.tools.find((tool) => tool.name === HIDDEN_SCREENSHOT);
+  return Boolean(hit) && hit.matchedBy === '用途描述命中' && !hit.matchedBy.includes('词「');
+});
+
+check('单关键词与其他词的排列组合结果一致（多词是并集，不是交集）', () => {
+  const single = buildListDetail(POOL, 'click', 20).tools.map((tool) => tool.name).sort();
+  const multi = buildListDetail(POOL, 'click zzz不存在', 20).tools.map((tool) => tool.name).sort();
+  return single.length > 0 && single.join('|') === multi.join('|');
+});
+
+/* ═══════════════ ②-c BM25 检索（2026-12-11：纯本地、零依赖） ═══════════════ */
+
+console.log('');
+console.log('二-c、BM25 检索：词中段 / 中文二元组 / 名字优先 / 多词并集');
+
+/** 一个真实感的池子（名字+描述都照真机抄，中文描述来自本插件生态）。 */
+const BM25_POOL = [
+  { name: 'job_output', description: 'Read a background job: output since the previous read for stream jobs.', package: 'dsh-ops', packageZh: '', hidden: true },
+  { name: 'job_kill', description: 'Request cancellation of a running background job.', package: 'dsh-ops', packageZh: '', hidden: true },
+  { name: 'vault_apply', description: 'Write the configuration of one plugin into the configuration of the plugin.', package: 'dsh-secret-vault', packageZh: '', hidden: true },
+  { name: 'codekg_build', description: '给代码仓建一张知识图谱：函数、调用边与文件级依赖。', package: 'dsh-codekg', packageZh: '', hidden: true },
+  { name: 'intake_elicit', description: '需求质询：把用户没说清的空缺写成问题。', package: 'dsh-intake-gate', packageZh: '', hidden: true },
+  { name: 'zz_plain', description: 'Nothing to do with any of the words above.', package: 'dsh-zz', packageZh: '', hidden: false },
+];
+
+check('BM25：搜词根 job 命中 job_output（词中段也算）', () => {
+  const detail = buildListDetail(BM25_POOL, 'job', 20);
+  return detail.mode === 'detail' && detail.tools.some((tool) => tool.name === 'job_output');
+});
+
+check('BM25：搜词根 vault 命中 vault_apply', () => {
+  const detail = buildListDetail(BM25_POOL, 'vault', 20);
+  return detail.tools.some((tool) => tool.name === 'vault_apply');
+});
+
+check('BM25 中文二元组：搜「知识库」命中描述里的「代码知识图谱」（子串匹配做不到）', () => {
+  const detail = buildListDetail(BM25_POOL, '知识库', 20);
+  const hit = detail.tools.find((tool) => tool.name === 'codekg_build');
+  if (!hit) return false;
+  // 先证明这真的不是子串匹配：整词不在描述里。
+  const description = BM25_POOL.find((row) => row.name === 'codekg_build').description;
+  return !description.includes('知识库') && hit.matchedBy.startsWith('分词命中');
+});
+
+check('中文功能词：搜「质询」命中 intake_elicit、搜「图谱」命中 codekg_build', () => {
+  const a = buildListDetail(BM25_POOL, '质询', 20).tools.some((tool) => tool.name === 'intake_elicit');
+  const b = buildListDetail(BM25_POOL, '图谱', 20).tools.some((tool) => tool.name === 'codekg_build');
+  return a && b;
+});
+
+check('工具名命中优先：名字命中的那条排在描述命中的前面', () => {
+  const pool = [
+    { name: 'zz_alpha_tool', description: 'This description mentions targetword many times targetword targetword.', package: '', packageZh: '', hidden: false },
+    { name: 'targetword_tool', description: 'Nothing special here.', package: '', packageZh: '', hidden: false },
+  ];
+  const detail = buildListDetail(pool, 'targetword', 20);
+  return detail.tools.length === 2 && detail.tools[0].name === 'targetword_tool';
+});
+
+check('同 rank 组内按 BM25 分排序：词频高的那条在前', () => {
+  const pool = [
+    { name: 'zz_job_alpha', description: 'job', package: '', packageZh: '', hidden: false },
+    { name: 'zz_job_beta', description: 'job job job job job', package: '', packageZh: '', hidden: false },
+  ];
+  const detail = buildListDetail(pool, 'job', 20);
+  // 两条都是「工具名命中」（rank 0）；按名字排序 alpha 在前，按 BM25 排序 beta 在前。
+  return detail.tools.length === 2 && detail.tools[0].name === 'zz_job_beta';
+});
+
+check('多词并集：空格 / 中文逗号 / 顿号 / 分号 都能拆，任意词命中即算', () => {
+  const kw = ['job vault', 'job，vault', 'job、vault', 'job；vault'];
+  return kw.every((keyword) => {
+    const detail = buildListDetail(BM25_POOL, keyword, 20);
+    return detail.mode === 'detail'
+      && detail.tools.some((tool) => tool.name === 'job_output')
+      && detail.tools.some((tool) => tool.name === 'vault_apply');
+  });
+});
+
+check('BM25 后全不命中仍退回概览（既有行为不变）', () => {
+  const detail = buildListDetail(BM25_POOL, 'zzz不存在 qqq也不存在', 20);
+  return detail.mode === 'overview' && detail.fallback !== null && detail.hits.length === 0;
+});
+
+check('分词器本身：中文切二元组、拉丁转小写去单字碎片', () => {
+  const tokens = tokenizeForSearch('代码知识图谱 Job');
+  return tokens.includes('知识') && tokens.includes('图谱') && tokens.includes('job')
+    && !tokens.includes('j') && !tokens.includes('o');
+});
+
+check('前缀近似仍有独立价值（BM25 覆盖不了）⇒ 保留：搜 screenshotz 仍能命中 screenshot', () => {
+  const pool = [{ name: 'zz_shot', description: 'Take a screenshot of the screen.', package: '', packageZh: '', hidden: false }];
+  const detail = buildListDetail(pool, 'screenshotz', 20);
+  return detail.tools.length === 1 && detail.tools[0].matchedBy.includes('近似命中');
 });
 
 /* ═══════════════ ③ 查不到不许返回空 ═══════════════ */
@@ -394,7 +551,530 @@ const SRC = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.
 check('computeDenyList 还在（收窄判定没被删）', () => SRC.includes('export function computeDenyList('));
 check('isNeverHidden 还在（保护判定没被删）', () => SRC.includes('isNeverHidden'));
 check('META_TOOLS 还在（元工具名单没被删）', () => SRC.includes('export const META_TOOLS'));
-check('buildCapabilityCatalog 没被改（用户已否掉「列完整」方案）', () => SRC.includes('export function buildCapabilityCatalog('));
-check('PREFIX_CAPABILITY 没被改（能力目录一个字没动）', () => SRC.includes('const PREFIX_CAPABILITY = {'));
+check('buildCapabilityCatalog 还在（用户已否掉「列完整」方案）', () => SRC.includes('export function buildCapabilityCatalog('));
+check('手写前缀表已删（能力说明不再按前缀查表）', () => !SRC.includes('PREFIX_' + 'CAPABILITY'));
+check('同义词层已删（不再有手写中英词表）', () => !SRC.includes('KEYWORD_' + 'GROUPS') && !SRC.includes('keyword' + 'Hints'));
+
+/* ═══════════════ ⑤-b 能力说明从工具描述自动取（2026-12-11） ═══════════════ */
+
+console.log('');
+console.log('五-b、能力目录的说明从工具自己的描述取（装什么插件都自动适配）');
+
+/** 假的「工具 → 描述」来源（真机上来自宿主视图里的工具定义）。 */
+const DESC_OF = {
+  zz_pkg_tool_c: 'Build a knowledge graph of the codebase. Then answer questions about it.',
+  zz_pkg_tool_b: 'Second tool of the same package.',
+  // zz_pkg_tool_a：**故意没有描述** —— 用来考「跳过没描述的、取下一个」。
+};
+const describeFake = (name) => DESC_OF[name] ?? '';
+
+check('能力说明取的是工具描述的第一句（不是写死的中文）', () => {
+  const text = buildCapabilityCatalog(['zz_pkg_tool_c'], () => 'dsh-zz-pkg', describeFake);
+  return text.includes('dsh-zz-pkg') && text.includes('Build a knowledge graph of the codebase');
+});
+
+check('同组第一个工具没描述时，取下一个有描述的', () => {
+  const text = buildCapabilityCatalog(['zz_pkg_tool_a', 'zz_pkg_tool_b'], () => 'dsh-zz-pkg', describeFake);
+  return text.includes('Second tool of the same package');
+});
+
+check('一个描述都没有才兜底通用话（不瞎编具体能力）', () => {
+  const text = buildCapabilityCatalog(['zz_no_desc_tool'], () => 'dsh-zz-pkg', () => '');
+  return text.includes('该插件包提供的工具');
+});
+
+check('不给描述来源时也能渲染（退化而不是抛错）', () => {
+  const text = buildCapabilityCatalog(['zz_no_desc_tool'], () => 'dsh-zz-pkg');
+  return typeof text === 'string' && text.includes('该插件包提供的工具');
+});
+
+/* ═══════════════ 五-c 能力说明截断不切断单词（2026-12-11 审查员发现） ═══════════════ */
+
+console.log('');
+console.log('五-c、能力说明截断不切在单词中间（退到最近的空格再截）');
+
+/**
+ * 取一条描述在明细里的 purpose（走公开路径 buildListDetail → purposeOf，不直接调私有函数）。
+ * @param {string} description
+ * @param {string} [name]
+ * @returns {string}
+ */
+function purposeOfDescription(description, name = 'zz_purpose_probe') {
+  const rows = [{ name, description, parameters: null, package: '', packageZh: '', hidden: false }];
+  const tool = buildListDetail(rows, name, 5).tools[0];
+  return tool ? tool.purpose : '';
+}
+
+/* ★ 名字里带单词、且第 119 个字符正好落在 `repository` 中间（前 115 个 A 之后是空格）。 */
+const MID_WORD_DESC = `${'A'.repeat(115)} repository and branch`;
+
+check('长描述截断后末尾不是半截词（第 119 字落在单词中间时退到空格）', () => {
+  const purpose = purposeOfDescription(MID_WORD_DESC);
+  if (!purpose.endsWith('…')) return false;
+  const body = purpose.slice(0, -1);
+  const lastWord = body.split(/\s+/).pop();
+  if (!lastWord) return false;
+  // 最后一个词在原描述里必须**后面跟着边界**（空格/标点/结尾）⇒ 它是完整的词，不是被切的半截。
+  const at = MID_WORD_DESC.indexOf(lastWord);
+  const after = MID_WORD_DESC.slice(at + lastWord.length, at + lastWord.length + 1);
+  return at >= 0 && (after === '' || /[\s,.;:!?]/.test(after));
+});
+
+check('回退之后仍然带省略号、长度不超过原上限（≤120）', () => {
+  const purpose = purposeOfDescription(MID_WORD_DESC);
+  return purpose.endsWith('…') && purpose.length <= 120;
+});
+
+check('短描述（≤120 字）一个字都不改（回归）', () => {
+  const short = 'Read a background job: output since the previous read.';
+  return purposeOfDescription(short) === short;
+});
+
+check('中文长描述保持按字符切（没有空格可退，行为不变）', () => {
+  const zh = '中'.repeat(200);
+  return purposeOfDescription(zh) === `${'中'.repeat(119)}…`;
+});
+
+check('整句一个空格都没有 ⇒ 保持原来的按字符切', () => {
+  const noSpace = 'A'.repeat(200);
+  return purposeOfDescription(noSpace) === `${'A'.repeat(119)}…`;
+});
+
+/* ═══════════════ 五-d 工具说明：中英双语关键词（2026-12-12 用户拍板） ═══════════════ */
+
+console.log('');
+console.log('五-d、工具说明要求「同一个意思用中英文各写一遍」（不再限定单一语言）');
+
+check('源码里不再出现「只支持某种语言」的限定说法', () => {
+  // ★ 用拼接写，免得自检自己变成第 2 处命中（同 t5 旧文件名那套）。
+  return !SRC.includes('只支持' + '英文');
+});
+
+check('keyword 参数说明写明了「中英文各写一遍」并给了中英成对示例', () => {
+  return SRC.includes('同一个意思请用中英文各写一遍') && SRC.includes('例如 密钥 vault、截图 screenshot');
+});
+
+check('「怎么填」那行也写明了「中英文各写一遍」并给了中英成对示例', () => {
+  return SRC.includes('同一个意思用中英文各写一遍并用空格分开') && SRC.includes('记忆 memory、团队 team、截图 screenshot');
+});
+
+/**
+ * 真机同款的中英组合搜索：描述**照真机原文**（这些工具的官方描述就是英文）。
+ *
+ * ★ 为什么用真描述：这条断言要证明的正是「中文单搜命中不了、补一个英文词就命中」。
+ */
+const BILINGUAL_POOL = [
+  { name: 'vault_apply', description: 'Write the configuration of one plugin into the configuration of the plugin: the directory, the repository and the branch.', package: 'dsh-secret-vault', packageZh: '', hidden: true },
+  { name: 'cua_driver_native__get_desktop_state', description: 'Capture the full display in true screen pixels with no downscale.', package: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native', packageZh: '', hidden: true },
+  { name: 'create_worktree', description: 'Create a new Git branch and worktree from a local commit, branch, or tag, then change this session working directory.', package: '@deepseek-ai/dsh-experimental-tool-worktree', packageZh: '', hidden: true },
+];
+
+check('真机：只搜中文「密钥」命中不了英文描述的工具（这是原来的痛点）', () => {
+  const detail = buildListDetail(BILINGUAL_POOL, '密钥', 20);
+  return !detail.tools.some((tool) => tool.name === 'vault_apply');
+});
+
+check('真机：「密钥 vault」中英各写一遍 ⇒ 命中 vault_apply', () => {
+  const detail = buildListDetail(BILINGUAL_POOL, '密钥 vault', 20);
+  return detail.tools.some((tool) => tool.name === 'vault_apply');
+});
+
+check('真机：「截图 screenshot」⇒ 命中 cua_driver_native__get_desktop_state', () => {
+  const detail = buildListDetail(BILINGUAL_POOL, '截图 screenshot', 20);
+  return detail.tools.some((tool) => tool.name === 'cua_driver_native__get_desktop_state');
+});
+
+check('真机：「工作树 worktree」⇒ 命中 create_worktree（且排在第一位）', () => {
+  const detail = buildListDetail(BILINGUAL_POOL, '工作树 worktree', 20);
+  return detail.tools.length > 0 && detail.tools[0].name === 'create_worktree';
+});
+
+/* ═══════════════ ⑥ 被收起的工具有用途与参数（bug 2a，2026-12-11） ═══════════════ */
+
+console.log('');
+console.log('六、被收起的工具在明细里有用途与参数（不再「（无描述）」「无参数」）');
+
+/**
+ * 被收起的工作树工具（真机名；描述与参数照真机抄：英文描述 + 2 个参数属性）。
+ *
+ * ★ 为什么用它当样本：它的**名字是英文、描述是英文、归属为空** ——
+ *   既能考「描述从哪儿来」，又能考「中文关键词能不能搜到它」。
+ */
+const HIDDEN_WORKTREE = 'create_worktree';
+const WORKTREE_DESCRIPTION = 'Create a new Git branch and worktree from the current HEAD, then switch into it. Use it when you need an isolated workspace for a task.';
+const WORKTREE_PARAMETERS = {
+  type: 'object',
+  properties: {
+    branch: { type: 'string', description: '新分支的名字' },
+    base: { type: 'string', description: '从哪个提交切出去' },
+  },
+  required: ['branch'],
+};
+
+/**
+ * 假宿主视图（真机形状：Map / Set）。
+ *
+ * ★★ 2026-12-12 更正（这条更正本身就是一个真 bug）：以前这里把被收起工具放进了
+ *   `registrations`，注释还写着「被收起的不在 visible 里、但 registrations 是完整注册表」
+ *   —— **那句话是错的**。宿主 `view(scope)` 的写法是：
+ *     if (layers.every((layer) => layer.admits(name))) {
+ *       visible.set(name, registration.definition);
+ *       registrations.set(name, registration);   // ← 同一个准入判断
+ *     }
+ *   收起（restrict）正好让 agent scope 的 admits 变 false ⇒ 被收起工具在**这个 scope 的
+ *   visible / registrations 里都不存在**，只在 knownNames / restrictableNames 留名字。
+ *   ⇒ 于是「从 registrations 取描述」在真机上永远取不到（这就是 0.1.3 没生效的根因）。
+ *   正确来源是**全局视图**（`tools.view()` 不传 scope）：restrict 只作用于 agent scope。
+ *
+ * 口径：
+ *   · 默认（agent 视图）= 真实形状：被收起工具**不进** visible / registrations，只留名字；
+ *   · `forGlobal: true` = 全局视图：**含**被收起工具的 visible / registrations
+ *     （这才是能补出描述的那一份）；
+ *   · `withDefinitions: false` = 宿主完全没给定义（测退化路径：显示「（无描述）」）。
+ *
+ * @param {{withDefinitions?: boolean, forGlobal?: boolean}} [options]
+ * @returns {object}
+ */
+function fakeHostView(options = {}) {
+  const withDefinitions = options.withDefinitions !== false;
+  const forGlobal = options.forGlobal === true;
+  const visible = new Map();
+  const registrations = new Map();
+  const visibleDefinition = { name: VISIBLE_TOOL, description: 'Run a Bash command.', parameters: null };
+  visible.set(VISIBLE_TOOL, visibleDefinition);
+  registrations.set(VISIBLE_TOOL, { definition: visibleDefinition });
+  // ★ 被收起工具：只有**全局视图**才带它（且要 withDefinitions）；agent 视图里它不存在。
+  if (forGlobal && withDefinitions) {
+    registrations.set(HIDDEN_WORKTREE, {
+      definition: { name: HIDDEN_WORKTREE, description: WORKTREE_DESCRIPTION, parameters: WORKTREE_PARAMETERS },
+    });
+  }
+  return {
+    visible,
+    registrations,
+    knownNames: new Set([VISIBLE_TOOL, HIDDEN_WORKTREE]),
+    restrictableNames: new Set([VISIBLE_TOOL, HIDDEN_WORKTREE]),
+  };
+}
+
+/**
+ * 假宿主：`schemas()` 只给**看得见的**那些（被收起的已经不在里面 —— 这正是 bug 2a 的根因）。
+ *
+ * ★ 真机语义（2026-12-12）：
+ *   · `tools.view(agent)` = 该会话视图 —— 被收起工具**不在**它的 visible/registrations 里；
+ *   · `tools.view()`（不传 scope）= 全局视图 —— 含被收起工具（restrict 只作用于 agent scope）。
+ *   ★ 所以「被收起的工具有描述」这条路**必须**靠全局视图；抽掉它就会退化成占位。
+ *
+ * @param {{withDefinitions?: boolean, globalHasHidden?: boolean}} [options]
+ *   globalHasHidden=false ⇒ 模拟「全局视图也拿不到被收起工具」（反向验证用）
+ * @returns {object}
+ */
+function fakeHostCtx(options = {}) {
+  const globalHasHidden = options.globalHasHidden !== false;
+  const agentView = fakeHostView({ ...options, forGlobal: false });
+  const globalView = fakeHostView({ ...options, forGlobal: globalHasHidden });
+  return {
+    tools: {
+      schemas: () => FAKE_SCHEMAS,
+      executable: (name) => name === VISIBLE_TOOL,
+      // ★ 不传 scope = 全局视图；传了就返回该会话的视图 —— 与真机同一套语义。
+      view: (agent) => (agent === undefined || agent === null ? globalView : agentView),
+    },
+  };
+}
+
+/**
+ * 把清单条目变成清单行（跟 lib/index.js 里 execute 那段同形）。
+ * @param {Array<object>} catalog
+ * @param {Set<string>} hiddenNames
+ * @returns {Array<object>}
+ */
+function catalogToRows(catalog, hiddenNames) {
+  return catalog.map((entry) => ({
+    name: entry.name,
+    description: entry.description,
+    parameters: entry.parameters ?? null,
+    package: '',
+    packageZh: '',
+    hidden: hiddenNames.has(entry.name),
+  }));
+}
+
+const HOST_CTX = fakeHostCtx();
+const HOST_AGENT = { id: 'zz-fake-agent', ctx: HOST_CTX };
+const CATALOG_HOST = await fallbackCatalog(HOST_CTX, HOST_AGENT, new Set([HIDDEN_WORKTREE]));
+const POOL_HOST = catalogToRows(CATALOG_HOST, new Set([HIDDEN_WORKTREE]));
+
+// 宿主**没给定义**的那一份（模拟老宿主 / 读不到定义）：必须退化成占位，不许抛错、不许编。
+const NO_DEF_CTX = fakeHostCtx({ withDefinitions: false });
+const NO_DEF_AGENT = { id: 'zz-fake-agent', ctx: NO_DEF_CTX };
+const CATALOG_NO_DEF = await fallbackCatalog(NO_DEF_CTX, NO_DEF_AGENT, new Set([HIDDEN_WORKTREE]));
+const POOL_NO_DEF = catalogToRows(CATALOG_NO_DEF, new Set([HIDDEN_WORKTREE]));
+
+check('被收起的工具确实进了清单（名字列得出来）', () => {
+  return CATALOG_HOST.some((entry) => entry.name === HIDDEN_WORKTREE);
+});
+
+check('被收起的工具有真实描述（不是「（无描述）」）', () => {
+  const detail = buildListDetail(POOL_HOST, 'create_worktree', 20);
+  const hit = detail.tools.find((tool) => tool.name === HIDDEN_WORKTREE);
+  return Boolean(hit) && typeof hit.purpose === 'string' && hit.purpose.length > 0 && hit.purpose !== '（无描述）';
+});
+
+check('被收起的工具有真实参数（不是「无参数」）', () => {
+  const detail = buildListDetail(POOL_HOST, 'create_worktree', 20);
+  const hit = detail.tools.find((tool) => tool.name === HIDDEN_WORKTREE);
+  return Boolean(hit) && typeof hit.params === 'string' && hit.params.length > 0 && hit.params !== '无参数';
+});
+
+check('被收起的工具仍然标成 hidden（模型知道要走代理调）', () => {
+  const detail = buildListDetail(POOL_HOST, 'create_worktree', 20);
+  const hit = detail.tools.find((tool) => tool.name === HIDDEN_WORKTREE);
+  return Boolean(hit) && hit.hidden === true;
+});
+
+check('读不到定义时不抛错（清单照常列出来）', () => {
+  return CATALOG_NO_DEF.some((entry) => entry.name === HIDDEN_WORKTREE);
+});
+
+check('读不到定义时不编描述（退化成「（无描述）」占位）', () => {
+  const detail = buildListDetail(POOL_NO_DEF, 'create_worktree', 20);
+  const hit = detail.tools.find((tool) => tool.name === HIDDEN_WORKTREE);
+  return Boolean(hit) && hit.purpose === '（无描述）' && hit.params === '无参数';
+});
+
+/* ═══════════════ ⑥-b 真机形状 + 全局视图（2026-12-12：0.1.3 没生效的根因） ═══════════════ */
+
+console.log('');
+console.log('六-b、真实宿主形状：被收起工具只在全局视图里有定义（agent 视图里没有）');
+
+/**
+ * ★ 反向验证用的宿主：**全局视图里也没有**被收起工具。
+ *
+ * 它证明下面那条「全局视图补定义」的断言不是恒绿 —— 抽掉这份全局视图，
+ * 描述就必须退回「（无描述）」占位（与真机 0.1.3 的症状一模一样）。
+ */
+const NO_GLOBAL_CTX = fakeHostCtx({ globalHasHidden: false });
+const NO_GLOBAL_AGENT = { id: 'zz-fake-agent', ctx: NO_GLOBAL_CTX };
+const CATALOG_NO_GLOBAL = await fallbackCatalog(NO_GLOBAL_CTX, NO_GLOBAL_AGENT, new Set([HIDDEN_WORKTREE]));
+const POOL_NO_GLOBAL = catalogToRows(CATALOG_NO_GLOBAL, new Set([HIDDEN_WORKTREE]));
+
+check('假视图是真实形状：被收起工具不在 agent 视图的 registrations / visible 里（只在名字表里）', () => {
+  const agentView = HOST_CTX.tools.view(HOST_AGENT);
+  const globalView = HOST_CTX.tools.view();
+  return !agentView.registrations.has(HIDDEN_WORKTREE)
+    && !agentView.visible.has(HIDDEN_WORKTREE)
+    && agentView.knownNames.has(HIDDEN_WORKTREE)
+    && agentView.restrictableNames.has(HIDDEN_WORKTREE)
+    && agentView !== globalView;
+});
+
+check('全局视图（view() 不传 agent）里有被收起工具的完整定义', () => {
+  const globalView = HOST_CTX.tools.view();
+  const registration = globalView.registrations.get(HIDDEN_WORKTREE);
+  return Boolean(registration)
+    && Boolean(registration.definition)
+    && registration.definition.description === WORKTREE_DESCRIPTION;
+});
+
+check('真实形状 + 全局视图 ⇒ 被收起工具仍取到真实描述与参数（「全局视图补定义」这条修复的验收点）', () => {
+  const detail = buildListDetail(POOL_HOST, 'create_worktree', 20);
+  const hit = detail.tools.find((tool) => tool.name === HIDDEN_WORKTREE);
+  return Boolean(hit)
+    && hit.purpose.includes('Create a new Git branch and worktree')
+    && hit.params.includes('branch');
+});
+
+check('抽掉全局视图 ⇒ 退回「（无描述）」占位（证明上一条不是恒绿）', () => {
+  const detail = buildListDetail(POOL_NO_GLOBAL, 'create_worktree', 20);
+  const hit = detail.tools.find((tool) => tool.name === HIDDEN_WORKTREE);
+  return Boolean(hit) && hit.purpose === '（无描述）' && hit.params === '无参数';
+});
+
+/* ═══════════════ ⑥-c 三份可见性数字必须同一套口径（2026-12-12 t21） ═══════════════ */
+
+console.log('');
+console.log('六-c、三份可见性数字同一套口径（现算清单 / runtime 诊断 / 收窄记录）');
+
+/**
+ * 合成一份「三态齐全」的宿主（**全部合成名字**，绝不碰真实工具名）：
+ *   · zz_alpha / zz_beta / zz_gamma  → 常驻（不在收起名单里）
+ *   · zz_hidden1 / zz_hidden2        → 已收起（收起名单点名）
+ *   · zz_own                          → 收不掉（在 knownNames 里、但不在 restrictableNames 里）
+ * 于是常驻 3 + 收起 2 + 收不掉 1 = 总数 6 —— 三个数字都非零，等式才有区分力。
+ */
+const COUNTS_HOST = ['zz_alpha', 'zz_beta', 'zz_gamma', 'zz_hidden1', 'zz_hidden2', 'zz_own'];
+const COUNTS_RESTRICTABLE = ['zz_alpha', 'zz_beta', 'zz_gamma', 'zz_hidden1', 'zz_hidden2'];
+const COUNTS_HIDDEN_CFG = ['zz_hidden1', 'zz_hidden2'];
+
+const makeCountsView = () => ({
+  visible: new Map([['zz_alpha', {}], ['zz_beta', {}], ['zz_gamma', {}]]),
+  registrations: new Map(),
+  knownNames: new Set(COUNTS_HOST),
+  restrictableNames: new Set(COUNTS_RESTRICTABLE),
+});
+
+const COUNTS_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tv-counts-'));
+const countsHandlers = new Map();
+const registeredTools = new Map();
+const countsCtx = {
+  on(event, handler) { countsHandlers.set(event, handler); return () => {}; },
+  effect(fn) { const result = fn(); return typeof result === 'function' ? result : () => {}; },
+  tools: {
+    register(definition) {
+      if (definition && typeof definition.name === 'string') registeredTools.set(definition.name, definition);
+      return () => {};
+    },
+    schemas() { return []; },
+  },
+  logger: { warn() {}, info() {}, log() {} },
+  get(name) {
+    if (name === 'systemPrompt') return { section() { return () => {}; }, tools() { return () => {}; } };
+    return undefined;
+  },
+};
+
+apply(countsCtx, {
+  narrow: true,
+  packageResident: true,
+  hiddenTools: COUNTS_HIDDEN_CFG,
+  mainAgentReadOnly: false,
+  dataDir: COUNTS_DATA_DIR,
+});
+
+const countsAgent = {
+  id: 'zz-counts-agent',
+  session: { header: { delegationDepth: 0 } },
+  ctx: {
+    tools: {
+      view: makeCountsView,
+      restrict: () => () => {},
+      schemas: () => [],
+      register: () => () => {},
+    },
+  },
+};
+
+const onCreatedCounts = countsHandlers.get('agent/created');
+if (typeof onCreatedCounts === 'function') onCreatedCounts({ agent: countsAgent });
+
+/** 读插件写下的 runtime.json 诊断（收窄那一跳刚写完）。 */
+function readCountsDiagnose() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(COUNTS_DATA_DIR, 'runtime.json'), 'utf8')).diagnose ?? null;
+  } catch { return null; }
+}
+
+const countsDiag = readCountsDiagnose();
+const pbCounts = countsDiag?.protectBreakdown?.counts ?? null;
+const lrCounts = countsDiag?.lastRestrict?.counts ?? null;
+// 现算那一份：同一份配置再算一次三态（清单工具走的就是这条）。
+const countsRuntime = {
+  config: {
+    narrow: true,
+    packageResident: true,
+    hiddenTools: COUNTS_HIDDEN_CFG,
+    mainAgentReadOnly: false,
+    defaultNewToolResident: true,
+  },
+  diagnose: {},
+  log: { warn() {} },
+};
+const liveStates = computeToolStates(countsRuntime, countsAgent.ctx, countsAgent);
+const liveCounts = visibilityCounts(liveStates);
+
+/** 只取四个「四舍五入后必须一致」的数（extraVisible 只对「看得见」有意义，单列）。 */
+function coreCounts(counts) {
+  if (!counts) return null;
+  return { total: counts.total, resident: counts.resident, hidden: counts.hidden, unrestrictable: counts.unrestrictable };
+}
+
+check('三份数字都存在（诊断 / 收窄记录 / 现算）', () => {
+  return Boolean(pbCounts) && Boolean(lrCounts) && Boolean(liveCounts);
+});
+
+check('收窄记录与 runtime 诊断：总数/常驻/收起/收不掉 完全一致', () => {
+  return JSON.stringify(coreCounts(pbCounts)) === JSON.stringify(coreCounts(lrCounts));
+});
+
+check('现算清单与 runtime 诊断：总数/常驻/收起/收不掉 完全一致', () => {
+  return JSON.stringify(coreCounts(pbCounts)) === JSON.stringify(coreCounts(liveCounts));
+});
+
+check('三份都满足 常驻 + 收起 + 收不掉 = 总数（等式成立，且三类都非零）', () => {
+  return [pbCounts, lrCounts, liveCounts].every((counts) => Boolean(counts)
+    && counts.resident + counts.hidden + counts.unrestrictable === counts.total
+    && counts.resident > 0 && counts.hidden > 0 && counts.unrestrictable > 0);
+});
+
+check('protectBreakdown 的旧字段都从 counts 推导（不是另算一套）', () => {
+  const pb = countsDiag?.protectBreakdown;
+  if (!pb || !pbCounts) return false;
+  return pb.total === pbCounts.total
+    && pb.visibleCount === pbCounts.resident + pbCounts.unrestrictable
+    && pb.collectibleCount === pbCounts.hidden;
+});
+
+check('lastRestrict 的旧字段都从 counts 推导（不是另算一套）', () => {
+  const last = countsDiag?.lastRestrict;
+  if (!last || !lrCounts) return false;
+  return last.total === lrCounts.total
+    && last.denyCount === lrCounts.hidden
+    && last.keptCount === lrCounts.resident + lrCounts.unrestrictable;
+});
+
+check('diagnose 的 denyCount / keptCount 也是同一套数字', () => {
+  return Boolean(countsDiag) && countsDiag.denyCount === pbCounts.hidden
+    && countsDiag.keptCount === pbCounts.resident + pbCounts.unrestrictable;
+});
+
+/** 清单工具是 async 的 ⇒ 先顶层 await 拿到输出，断言里只做同步判断。 */
+const listToolForCounts = registeredTools.get('tool_visibility_list');
+const listPayloadForCounts = (listToolForCounts && typeof listToolForCounts.execute === 'function')
+  ? await listToolForCounts.execute({}, { agent: countsAgent })
+  : null;
+
+check('清单工具自己输出的三态数字与诊断一致（读同一份 counts，不再按行数一遍）', () => {
+  const payload = listPayloadForCounts;
+  if (!payload || payload.mode !== 'overview') return false;
+  const note = typeof payload.note === 'string' ? payload.note : '';
+  const matched = note.match(/常驻 (\d+) 个[\s\S]*?已收起 (\d+) 个[\s\S]*?收不掉 (\d+) 个/);
+  if (!matched) return false;
+  return Number(matched[1]) === pbCounts.resident
+    && Number(matched[2]) === pbCounts.hidden
+    && Number(matched[3]) === pbCounts.unrestrictable
+    && payload.total === pbCounts.total;
+});
+
+/* ═══════════════ ⑧ 回归：字面命中结果一个都不许被带偏 ═══════════════ */
+
+console.log('');
+console.log('八、回归：这批关键词的命中结果不变（删同义词层不许带偏别的结果）');
+
+/**
+ * **删同义词层之后**的命中结果（写死在这儿 —— 谁把匹配规则改歪了，这里立刻变红）。
+ *
+ * ★ 口径：命中**名字的顺序**也写死（buildListDetail 按 rank 排，rank 变了顺序就变了）。
+ * ★ 「截图」现在只剩 **中文描述里写着截图** 的那个工具：英文描述那族不再被翻译命中
+ *   （这一条正是第二节那条反向断言钉住的）。
+ * @type {Record<string, string[]>}
+ */
+const REGRESSION_HITS = {
+  截图: ['zz_zh_report'],
+  记忆: ['mnemon_recall'],
+  团队: [],
+  密钥: [],
+};
+
+/** 全量池子 = 原有 6 个 + 工作树那个（证明新规则不把别的命中结果带偏）。 */
+const POOL_ALL = [...POOL, ...POOL_HOST.filter((row) => row.name === HIDDEN_WORKTREE)];
+
+for (const [keyword, expected] of Object.entries(REGRESSION_HITS)) {
+  check(`中文关键词「${keyword}」的命中结果不变`, () => {
+    const detail = buildListDetail(POOL_ALL, keyword, 50);
+    const names = detail.tools.map((tool) => tool.name);
+    return names.length === expected.length && names.every((name, index) => name === expected[index]);
+  });
+}
 
 finish('verify-list-hidden：tool_visibility_list 的两条命脉');

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# CI 里跑的自检集合（与 scripts/run-all-checks.mjs 的口径一致，但排除两条「需要真实宿主」的自检）。
+# CI 里跑的自检集合（与 scripts/run-all-checks.mjs 的口径一致，但有两层例外，见文件头 ①②）：
+#   ① 完全排除（不跑、不计数、不输出）：verify-host-link —— 只在宿主真正加载的目录里才有意义
+#   ② 需要真实宿主 ⇒ 跳过并计数：其余「读本机 DSH 数据 / profile」的那几条
 #
 # ★ 为什么不直接跑 `node scripts/run-all-checks.mjs`：
 #   下面两条自检要**真实的 DSH 宿主**才能取证，干净的 CI runner 上没有宿主 ⇒ 必然红。
@@ -30,7 +32,23 @@ if [ -f package-lock.json ] && ! git ls-files --error-unmatch package-lock.json 
   rm -f package-lock.json
 fi
 
-# 需要真实 DSH 宿主才能取证的自检（CI 里跳过，理由见上）
+# ── ① 完全排除（CI 里**不跑、不计数、不输出**）────────────────────────────
+#
+# ★ verify-host-link.mjs —— 2026-12-11 用户拍板：「CI 检查里面去掉软链这条」。
+#   为什么必须**彻底排除**，而不是留在下面的 HOST_ONLY 里「跳过」：
+#     · 这条检查比对的是「profile 的 node_modules/dsh-tool-visibility 软链**指向哪个目录**」，
+#       只有站在**宿主真正加载的那个目录**里跑才有意义；
+#     · 在独立工作树（.agents/worktrees/xxx）或 CI runner 上，源码目录与软链目标天生不同
+#       ⇒ 它的结论**永远是失败**，但与代码对错**毫无关系**（结构性误报）。
+#       实测：pristine HEAD 的干净副本在工作树里同样 exit 2，父目录里 exit 0。
+#     · 所以它不是「环境不具备 ⇒ 跳过」，而是「在这里问这个问题本身就是错的」⇒ 连 SKIP 都不该占一行。
+#   ★ 文件 `scripts/verify-host-link.mjs` **保留不动**：本地要验「改完到底生不生效」时手动跑它
+#     （`node scripts/verify-host-link.mjs`，在宿主真正加载的那个目录里跑）。
+#   ★ 它也不再计入 total / skipped / failed 任何一项 —— 想把它加回 CI 之前先问：
+#     这个 runner 上，「插件目录 == 宿主软链目标」成立吗？不成立就别加。
+EXCLUDED="verify-host-link.mjs"
+
+# ── ② 需要真实 DSH 宿主才能取证的自检（CI 里跳过，理由见上）─────────────────
 #
 # 2026-12-09 补：分别在 Windows（空 DSH_HOME）与 WSL Linux 上各跑了一遍 CI 脚本，
 # 实测下面这些在干净 runner 上会挂，全部是「读本机 DSH 数据 / profile」而不是「代码坏了」：
@@ -41,12 +59,11 @@ fi
 #   verify-config-schema        —— 读 profile 的 cordis.patch.yml
 #   verify-default-all-resident —— 读 profile 配置判断默认常驻
 #   verify-profile-overlay      —— 读 profile 的挂载声明
-#   verify-host-link            —— 要宿主装着的插件是软链
 #   verify-ownership-live       —— 要宿主真实的归属数据
 #   verify-package-origin ⑤-a   —— 要真装着那个插件才能读到它自己声明的工具名
 #   verify-volatile-form        —— 读宿主写下的运行期读数
 # 本地 `npm test` 仍然跑全部 52 条（不跳），宿主条件变了就把它们加回来。
-HOST_ONLY="verify-live-narrow.mjs verify-protect-list.mjs verify-artifact-freshness.mjs verify-host-table-epoch.mjs verify-config-schema.mjs verify-default-all-resident.mjs verify-profile-overlay.mjs verify-host-link.mjs verify-ownership-live.mjs verify-package-origin.mjs verify-volatile-form.mjs"
+HOST_ONLY="verify-live-narrow.mjs verify-protect-list.mjs verify-artifact-freshness.mjs verify-host-table-epoch.mjs verify-config-schema.mjs verify-default-all-resident.mjs verify-profile-overlay.mjs verify-ownership-live.mjs verify-package-origin.mjs verify-volatile-form.mjs"
 
 # 失败行的识别口径：与 scripts/run-all-checks.mjs 一致
 #   ^\s*\[FAIL\] —— 带缩进的方括号写法
@@ -59,6 +76,15 @@ failed=0
 
 for f in scripts/verify-*.mjs scripts/verify-client-load.cjs; do
   name=$(basename "$f")
+  # ★ 完全排除的（见文件头 ①）：**不跑、不计数、不输出** —— 连 SKIP 都不打一行。
+  #   为什么放在 HOST_ONLY 之前：EXCLUDED 的语义是「这里不该问这个问题」，
+  #   HOST_ONLY 的语义是「该问，但这台机器答不了」。两者混在一起会让下一个人
+  #   以为它只是「暂时跳过」，于是把条件满足后它会自己回来 —— 不会。
+  case " $EXCLUDED " in
+    *" $name "*)
+      continue
+      ;;
+  esac
   case " $HOST_ONLY " in
     *" $name "*)
       skipped=$((skipped + 1))
