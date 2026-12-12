@@ -1,6 +1,6 @@
 {
   "name": "dsh-tool-visibility",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "type": "module",
   "description": "DSH plugin that narrows the tool list your model sees down to the tools you tick in the settings page, cutting per-turn token cost while every hidden tool stays callable through the tool_visibility_invoke proxy.",
   "license": "MIT",

@@ -31,6 +31,12 @@
  *   node scripts/verify-ownership-live.mjs            # 对真实数据跑一遍
  *   node scripts/verify-ownership-live.mjs --selftest  # 自检：造一条死链喂给判定逻辑
  *   node scripts/verify-ownership-live.mjs --strict    # 悬空/存疑也算失败（更严）
+ *
+ * ★ 2026-12-11 追加一组断言（宿主扫描缓存改名）：`<dataDir>` 里那份「从 app.asar 扫出来的
+ *   **原始清单**」叫 `host-bundled-scan-raw.json`（旧名会让人误以为是过滤后的成品）。
+ *   旧名 → 新名的**一次性迁移**必须：旧文件在就原地改名（内容不变、改完照常命中缓存）、
+ *   两个都不在时不报错也不建空文件、新文件在时一个字节都不碰旧名。
+ *   ★ 旧名字面量**只允许在迁移代码里出现一处** —— 这里也是拿这条当断言。
  */
 
 import fs from 'node:fs';
@@ -45,6 +51,14 @@ import {
   LOCKED_PACKAGES,
 } from '../lib/packages.js';
 import { normalizeUsage } from '../lib/settings-page.js';
+import {
+  HOST_BUNDLED_CACHE_FILE,
+  HOST_BUNDLED_CACHE_VERSION,
+  HOST_SCAN_RULES_VERSION,
+  migrateLegacyHostBundledCache,
+  readHostBundledCache,
+  writeHostBundledCache,
+} from '../lib/tool-ownership.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
@@ -369,6 +383,152 @@ function runSelfTest(facts) {
   return failed === 0 ? 0 : 1;
 }
 
+/* ────────────────────── 宿主扫描缓存改名（2026-12-11） ────────────────────── */
+
+/**
+ * 旧缓存文件名（历史文件名）。
+ *
+ * ★ 为什么用拼接而不是一个字面量：本节的断言之一就是「全仓只有**一处**旧名字面量，
+ *   而且那一处在迁移代码里」。测试文件自己要是写了字面量，这条断言就永远过不了 ——
+ *   所以这里刻意拆开拼。**只有 lib/tool-ownership.js 里的迁移函数允许出现字面量。**
+ */
+const LEGACY_CACHE_NAME = 'host-bundled-' + 'cache.json';
+
+/** 一份形状合法的缓存内容（版本号都取真实常量 ⇒ 不改实现也能命中）。 */
+const CACHE_SAMPLE = JSON.stringify({
+  version: HOST_BUNDLED_CACHE_VERSION,
+  scannerVersion: HOST_SCAN_RULES_VERSION,
+  fingerprint: 'fp-selftest',
+  packagesKnown: true,
+  packages: [{ name: '@deepseek-ai/dsh-zz-selftest', tools: ['zz_selftest_tool'], namePrefixes: [] }],
+  generatedAt: '2026-12-11T00:00:00.000Z',
+});
+
+/** 递归收集 lib/ 与 scripts/ 下的源码文件（不碰 node_modules / 数据目录）。 */
+function collectSourceFiles() {
+  const out = [];
+  const walk = (dir) => {
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+        walk(full);
+        continue;
+      }
+      if (/\.(?:m?js|cjs)$/.test(entry.name)) out.push(full);
+    }
+  };
+  walk(path.join(PLUGIN_ROOT, 'lib'));
+  walk(path.join(PLUGIN_ROOT, 'scripts'));
+  return out;
+}
+
+/**
+ * 断言「宿主扫描缓存改名 + 旧名一次性迁移」这一组行为。
+ *
+ * 四条口径（对应验收）：
+ *   ① 旧文件在、新文件不在 ⇒ 读得到内容，且旧文件被**原子改名**成新名（内容一字不差），
+ *      改名后照常**命中缓存**（不是重扫出来的结果）；
+ *   ② 两个都不在 ⇒ 不报错、**不创建任何文件**；
+ *   ③ 新文件在 ⇒ 直接用新名，**不碰旧名**；
+ *   ④ 旧名字面量**全仓只剩迁移代码里那一处**。
+ *
+ * @returns {number} 没过的断言条数
+ */
+function runCacheRenameChecks() {
+  let failed = 0;
+  const check = (cond, label, detail) => {
+    console.log(`${cond ? '[过]' : '[不过]'} ${label}${cond ? '' : ` —— ${detail}`}`);
+    if (!cond) failed += 1;
+  };
+  const quietLog = { info: () => {}, warn: () => {} };
+  const dirs = [];
+  const mkTmp = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-own-cache-'));
+    dirs.push(dir);
+    return dir;
+  };
+
+  console.log('==== 宿主扫描缓存改名（原始清单 → host-bundled-scan-raw.json） ====');
+
+  try {
+    // ① 旧文件在、新文件不在 ⇒ 改名 + 内容不变 + 照常命中缓存
+    const d1 = mkTmp();
+    const newPath1 = path.join(d1, HOST_BUNDLED_CACHE_FILE);
+    const oldPath1 = path.join(d1, LEGACY_CACHE_NAME);
+    fs.writeFileSync(oldPath1, CACHE_SAMPLE);
+    const readFrom1 = migrateLegacyHostBundledCache({ file: newPath1, log: quietLog });
+    check(readFrom1 === newPath1, '旧文件在时迁移函数指向新名', `返回了 ${readFrom1}`);
+    check(!fs.existsSync(oldPath1), '读完之后旧名不存在（已被改名）', '旧文件还在');
+    check(fs.existsSync(newPath1), '改名之后新名存在', '新文件不存在');
+    check(fs.existsSync(newPath1) && fs.readFileSync(newPath1, 'utf8') === CACHE_SAMPLE,
+      '改名前后内容一字不差', '内容变了');
+    const hit1 = readHostBundledCache({ file: newPath1, fingerprint: 'fp-selftest' });
+    check(hit1.hit === true && Array.isArray(hit1.packages) && hit1.packages.length === 1,
+      '改名之后照常命中缓存（不重扫）', `hit=${hit1.hit} reason=${hit1.reason}`);
+
+    // ② 两个都不在 ⇒ 不报错、不建文件
+    const d2 = mkTmp();
+    const newPath2 = path.join(d2, HOST_BUNDLED_CACHE_FILE);
+    let threw = false;
+    let readFrom2 = '';
+    try {
+      readFrom2 = migrateLegacyHostBundledCache({ file: newPath2, log: quietLog });
+    } catch { threw = true; }
+    check(!threw, '两个文件都不在时迁移不抛错', '抛异常了');
+    check(readFrom2 === newPath2, '两个文件都不在时照样指向新名', `返回了 ${readFrom2}`);
+    check(fs.readdirSync(d2).length === 0, '两个文件都不在时不创建任何文件（不建空文件）', `目录里有 ${fs.readdirSync(d2).join(', ')}`);
+
+    // ③ 新文件在 ⇒ 直接用，不碰旧名
+    const d3 = mkTmp();
+    const newPath3 = path.join(d3, HOST_BUNDLED_CACHE_FILE);
+    const oldPath3 = path.join(d3, LEGACY_CACHE_NAME);
+    fs.writeFileSync(newPath3, 'NEW');
+    fs.writeFileSync(oldPath3, 'OLD');
+    const readFrom3 = migrateLegacyHostBundledCache({ file: newPath3, log: quietLog });
+    check(readFrom3 === newPath3, '新文件在时直接用新名', `返回了 ${readFrom3}`);
+    check(fs.readFileSync(newPath3, 'utf8') === 'NEW', '新文件一个字节都没被改', '新文件内容变了');
+    check(fs.existsSync(oldPath3) && fs.readFileSync(oldPath3, 'utf8') === 'OLD',
+      '新文件在时不碰旧名（旧文件原样留着）', '旧文件被动过');
+
+    // ④ 写完新缓存 ⇒ 旧名那份（极端情况残留）被删掉
+    const d4 = mkTmp();
+    const newPath4 = path.join(d4, HOST_BUNDLED_CACHE_FILE);
+    const oldPath4 = path.join(d4, LEGACY_CACHE_NAME);
+    fs.writeFileSync(oldPath4, CACHE_SAMPLE);
+    writeHostBundledCache({ file: newPath4, fingerprint: 'fp-selftest', packages: [], packagesKnown: false, log: quietLog });
+    check(fs.existsSync(newPath4), '写缓存写出了新名文件', '新文件不存在');
+    check(!fs.existsSync(oldPath4), '写完新缓存之后旧文件被删掉（极端残留不留）', '旧文件还在');
+
+    // ⑤ 常量与「全仓只有一处旧名字面量」
+    check(HOST_BUNDLED_CACHE_FILE === 'host-bundled-scan-raw.json',
+      '常量就是新名 host-bundled-scan-raw.json', HOST_BUNDLED_CACHE_FILE);
+    let legacyHits = 0;
+    const hitFiles = [];
+    for (const file of collectSourceFiles()) {
+      let text = '';
+      try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+      const count = text.split(LEGACY_CACHE_NAME).length - 1;
+      if (count > 0) {
+        legacyHits += count;
+        hitFiles.push(`${path.relative(PLUGIN_ROOT, file)}×${count}`);
+      }
+    }
+    const ownershipSrc = fs.readFileSync(path.join(PLUGIN_ROOT, 'lib', 'tool-ownership.js'), 'utf8');
+    check(legacyHits === 1 && ownershipSrc.includes(LEGACY_CACHE_NAME),
+      '旧名字面量在 lib/ 与 scripts/ 里只剩迁移代码那 1 处',
+      `命中 ${legacyHits} 处：${hitFiles.join(', ') || '(无)'}`);
+  } finally {
+    for (const dir of dirs) {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 清不掉就算了 */ }
+    }
+  }
+  console.log('');
+  return failed;
+}
+
 /* ────────────────────────── 主流程 ────────────────────────── */
 
 function main(argv) {
@@ -385,15 +545,20 @@ function main(argv) {
     return 2;
   }
 
-  if (selftest) return runSelfTest(facts);
+  // ★ 缓存改名这一组断言**不依赖宿主环境**（只用临时目录）⇒ 放在最前面跑，
+  //   环境读不到时也照样能看出缓存的迁移有没有坏。
+  const cacheFailed = runCacheRenameChecks();
+
+  if (selftest) return (runSelfTest(facts) + cacheFailed) > 0 ? 1 : 0;
 
   const entries = collectMappingEntries(loadToolNames());
   const result = classifyTargets(entries, facts);
   console.log(renderReport(result, { installedCount: facts.installedCount, enabledCount: facts.enabledCount }));
   console.log('');
-  const failCount = result.dead.length + (strict ? result.dangling.length + result.unsure.length : 0);
+  const failCount = result.dead.length + (strict ? result.dangling.length + result.unsure.length : 0) + cacheFailed;
   console.log(`结论：${failCount ? '不通过' : '通过'}（死链 ${result.dead.length} 条`
-    + `${strict ? '，严格模式把悬空/存疑也算失败' : '，悬空/存疑只提醒不判失败'}）`);
+    + `${strict ? '，严格模式把悬空/存疑也算失败' : '，悬空/存疑只提醒不判失败'}`
+    + `${cacheFailed ? `；缓存改名 ${cacheFailed} 条不过` : ''}）`);
   console.log('提醒：以后用户关掉某个被映射指向的插件，这里就会多出一条 —— 不用再等人发现页面对不上。');
   return failCount ? 1 : 0;
 }

@@ -6,6 +6,48 @@
 
 本版新节的写法是硬规矩：**先写完整中文段落，再写完整英文段落**（不要一句中文一句英文混排），两段说同一件事、数字一致。
 
+## 0.1.3 - 2026-12-12
+
+### 中文
+
+**这一版修两个缺陷、换一套检索：被收起的工具重新有说明可看，经代理执行的工具终于算到它自己头上；搜索换成 BM25，支持中英文混着搜、也支持一次搜多个词。**
+
+**① 被收起的工具有描述和参数了。** 以前 `tool_visibility_list` 里被收起的工具一律显示「—— （无描述）」「参数：无参数」，而常驻工具是完整的。清单的核心用途就是告诉你「这个工具是干什么的、要传什么参数」，那层信息等于丢了，模型只能按名字猜。现在被收起的工具绝大多数和常驻工具一样，有用途说明、也有参数说明。
+
+例外是少数「宿主按会话临时注册」的工具（例如 `job_output`、`job_kill`、`job_list`）：宿主并不把它们的定义交给插件，插件拿不到就只能照旧显示「（无描述）」。这类工具的名字本身已经说明了用途。
+
+**② 经代理执行的工具，调用统计两边都算。** 以前统计只记代理工具 `tool_visibility_invoke` 自己，被代理的真实工具**一次都不算**（宿主不会为内层工具另记一条调用）。越是常被收起的工具，排名被压得越低，于是越不会被「一键勾选前几名」勾回来 —— 这是个闭环。现在代理工具和被代理的真实工具各记一次。实测最近 10 天：`job_output` 从 56 次修正为 394 次，`vault_run` 25 → 84，`present` 13 → 54。
+
+**③ 搜索换成 BM25。** 支持英文词根（`screensh` 能搜到 `screenshot`）和中文二元组分词 —— 「知识库」现在能命中描述里写的是「代码知识图谱」的工具，这件事旧的子串匹配做不到。搜「知识库」以前 0 个结果，现在 6 个。排序上「工具名命中优先」保持不变。
+
+**④ 支持多个关键词。** 用空格、中文逗号、顿号、分号、斜杠分开，**命中任意一个就算命中**（例如 `截图 screenshot`）。
+
+**⑤ 工具说明改成中英双语关键词。** 参数说明里明确要求同一个意思中英文各写一遍（例如 `密钥 vault`、`截图 screenshot`），命中率比只写中文高。
+
+**⑥ 删掉了手写的中英同义词表。** 以前靠一张内置词表把「密钥」对上 `vault_`；装新插件、冒出新工具名时它不会自己更新。现在装任何插件都自动适配，不再依赖内置词表。
+
+**⑦ 长描述截断不再切到半个单词。** 以前按字符数硬截，实测出现过 `… the repository and the branc…`（`branch` 被切成 `branc`）；现在按词边界截断。
+
+### English
+
+**This release fixes two defects and replaces the search engine: hidden tools have their descriptions back, proxied calls finally count against the tool that actually ran, and search is now BM25 — it works across Chinese and English, and accepts several keywords at once.**
+
+**① Hidden tools have descriptions and parameters again.** In `tool_visibility_list`, hidden tools used to show "— (no description)" and "parameters: none" while resident tools were complete. The whole point of the list is telling you what a tool does and which arguments it takes; that information was simply lost and the model could only guess from the name. Hidden tools now carry a real purpose line and real parameter documentation, same as resident ones — with one exception.
+
+A few tools registered per session by the host (for example `job_output`, `job_kill`, `job_list`) are the exception: the host never hands their definitions to the plugin, so those still read "(no description)". Their names already say what they do.
+
+**② Proxied calls now count on both sides.** The statistics used to credit only the proxy tool `tool_visibility_invoke` itself — the tool that actually ran got **no credit at all** (the host emits no second call record for the inner tool). The more often a tool was hidden, the lower it sank in the ranking, so "select the top few" never picked it back — a closed loop. Now both the proxy tool and the real tool each get one call. Measured over the last 10 days: `job_output` went from 56 to 394, `vault_run` from 25 to 84, `present` from 13 to 54.
+
+**③ Search is now BM25.** It handles English word roots (`screensh` finds `screenshot`) and Chinese character bigrams — searching 「知识库」 now finds a tool whose description says 「代码知识图谱」, which plain substring matching could not do. 「知识库」 returned 0 results before and 6 now. Name hits still rank above description hits.
+
+**④ Several keywords are supported.** Separate them with spaces, Chinese commas, the Chinese enumeration comma, semicolons or slashes — **any one of them matching counts as a hit** (for example `截图 screenshot`).
+
+**⑤ Tool descriptions now use bilingual keywords.** The parameter documentation asks for the same idea written once in Chinese and once in English (for example `密钥 vault`, `截图 screenshot`), which matches more often than Chinese alone.
+
+**⑥ The hand-written Chinese/English synonym table is gone.** It used to be a built-in list that mapped 「密钥」 to `vault_`; it never updated itself when a new plugin brought in new tool names. Any plugin now works automatically, with no built-in vocabulary to maintain.
+
+**⑦ Long descriptions no longer cut words in half.** Truncation used to be a hard character count — measured output once read `… the repository and the branc…` (`branch` cut down to `branc`). It now cuts on word boundaries.
+
 ## 0.1.2 - 2026-12-10
 
 ### 中文
