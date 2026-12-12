@@ -193,10 +193,13 @@ Use it to find tools and read their parameter docs. Two forms:
 ```
 tool_visibility_list()                        # A. grouped overview (first group "hidden" lists full names, the rest grouped by plugin package)
 tool_visibility_list({ keyword: "screenshot screen" })  # B. detail: one "tool name — what it does" per entry + parameter docs
+tool_visibility_list({ keyword: "密钥 vault" })         # B. same idea written in both languages — see the note below
 ```
 
 - **Without `keyword`** → **grouped overview**: the first group "**hidden**" lists **the full names** of the tools that are **not in your tool list right now but can be called directly** (that is the information the model lacks most); the rest is grouped by **plugin package** (`package (N tools): tool name, tool name, …`), and **tools with no package ownership are grouped by tool-name prefix**. It never dumps a hundred lines at once. You can also pass `package` to look at one plugin package only, and `limit` to cap the number of entries (default 20, max 50).
 - **With `keyword`** → **detail**: each entry gives the tool name, a one-line description and the parameter docs (`params: field (required/optional, meaning)…`).
+
+★ **Pass several keywords, and write the same idea in both Chinese and English.** Keywords are split on spaces, Chinese commas, the Chinese enumeration comma, semicolons and slashes, and **any one of them matching counts as a hit**. Tool descriptions are usually written in one language only, so `密钥 vault` finds the `vault_*` tools where `密钥` alone finds nothing. This is a plain BM25 search over tool names, descriptions and package names — Chinese is indexed as character bigrams, so 「知识库」 also matches tools whose description says 「代码知识图谱」.
 
 ★ **This is the answer to "how do I know what arguments to pass"**: a hidden tool's parameters are invisible in the tool table, so **look them up here first, do not guess**. On zero hits it says honestly that it found nothing, so you can try another keyword or look at the grouped overview without `keyword`.
 
