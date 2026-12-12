@@ -252,10 +252,12 @@ check(
   `实际 ${restrictableCallCount} 次`,
 );
 
+const collectRestrictableBody = functionSource(stripped, 'collectRestrictableNames');
 check(
-  '原函数本体没被改（仍读 view.restrictableNames）',
-  /const\s+names\s*=\s*view\s*&&\s*view\.restrictableNames;/.test(stripped),
-  'collectRestrictableNames 的取数行变了 —— 原函数不许动',
+  '原函数改成走适配层（不再直接读宿主 view.restrictableNames）',
+  /hostViewOf\(|readHostToolView\(/.test(collectRestrictableBody)
+    && !/view\.restrictableNames/.test(collectRestrictableBody),
+  'collectRestrictableNames 的取数行变了 —— 应走 hostViewOf/readHostToolView（宿主工具表唯一入口）',
 );
 
 check(

@@ -13,11 +13,15 @@
 
 | 端 | 装法 | 插件能被宿主加载 | 收窄真的生效 | 设置页 UI 实际点过 |
 | --- | --- | --- | --- | --- |
-| **Windows 桌面版 DSH**（`restartMode: app`） | profile 里 `link:` 软链到本仓 | **已验** | **已验** | **已验** |
-| 托管 `dsh web`（WSL + systemd） | profile 里 `link:` 软链到本仓 | **已验** | 未验 | **已验** |
+| **Windows 桌面版 DSH 0.2.x**（`restartMode: app`） | profile 里 `link:` 软链到本仓 | **已验** | **已验** | **已验** |
+| **Windows 桌面版 DSH 0.3.0-rc.1（注册表线）** | profile 里 `link:` 软链到本仓 | 待验（0.1.4） | 待验（0.1.4） | 待验（0.1.4） |
+| 托管 `dsh web`（WSL + systemd，**0.2.x 旧宿主**） | profile 里 `link:` 软链到本仓 | **已验** | 未验 | **已验** |
 | 托管 `dsh web`（Windows 宿主） | — | 未验 | 未验 | 未验 |
 | 原生 Linux `dsh web`（无 systemd） | — | 未验 | 未验 | 未验 |
 | npm 发布件（非 `link:` 安装） | — | 未验 | 未验 | 未验 |
+
+> **0.1.4 起的两条宿主线**：0.2.x 走 `tools.view()`（老线），0.3.x 走注册表 `getAll()` / `get()`（新线）。
+> **0.1.4 是最后一次在真机验证 0.2.x 线**（上表里的「托管 web」那一行）；0.1.5 起只支持 0.3.x，0.3.0 线的验证记录会补进 [`docs/measurements/`](measurements/)。
 
 ## 2. 每一格凭什么这么说（可重跑的读数）
 
