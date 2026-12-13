@@ -1706,16 +1706,20 @@ async function runAssertions() {
     `保存前=${JSON.stringify(residentBeforeE)} 保存后=${JSON.stringify(residentAfterE)}`,
   );
 
-  /* ═══════════════ ⑦ 「不可取消」那一组：只算宿主本轮真注册的工具（t43） ═══════════════ */
+  /* ═══════════════ ⑦ 「不可取消」那一组：只算**判定层**给的那份（t28） ═══════════════ */
 
   console.log('');
-  console.log('⑦ 「不可取消」组只算**宿主本轮真注册了**的工具（历史工具不算收不掉）');
+  console.log('⑦ 「不可取消」组只算**判定层**给的那份「宿主不让收」（页面不再自己相减）');
 
   /*
-   * ★ 2026-12-08（t43，真机 bug）：「不可取消」组从设计上的 3 个涨到 24 个，而且会随时间变。
-   *   根因：判「收不掉」时用的是「归属表里的全部工具」（含历史/已下线）−「宿主说可收的」，
-   *   口径一变宽，差集就被撑大。
-   *   正确语义：**收不掉 = (宿主本轮真的注册了的) − (宿主说可被收的)**。
+   * ★★★ 2026-12-13（t28）：这一段的判据**换了**。
+   *   以前：页面自己算「(页面列出的工具 ∩ 宿主本轮工具表) − 宿主说可收的」
+   *     —— 那两份名单**不同源**（页面列出的 = runtime+live+persisted 并集；
+   *     可收的 = 注入的那份）⇒ 差集被撑大 ⇒ 真机上 12 个工具被误标成「DSH 不让藏」
+   *     （＋锁死 3 个＝用户看到的 15/36）。
+   *   现在：**判据只有一份** —— 判定层（lib/index.js 的 judgedUnrestrictableNames）
+   *     算出来的那份逐名名单，与可收名单**同一次计算、同一个作用域**。
+   *   ⇒ 下面的夹具改成「判定层给了哪几个」；页面若还相减，本段会红。
    */
 
   /** 「不可取消」组里的工具（按**组头那一句**找，不是按工具名）。 */
@@ -1766,7 +1770,10 @@ async function runAssertions() {
     tools: { ...ROWS_LOCKED.toolOwners },
     hostToolNames: [...hostNow],
   });
-  const htmlLocked = renderPage(rowsLocked, SEL_ALL, statsA, { restrictableNames: [PLAIN_TOOL] });
+  const htmlLocked = renderPage(rowsLocked, SEL_ALL, statsA, {
+    // ★ 2026-12-13（t28）：**判定层**给的那份（不是「页面列出的 − 可被收的」）。
+    unrestrictableNames: [HOST_KEEP_TOOL],
+  });
   const lockedIds = lockedGroupToolIds(htmlLocked);
 
   check(
@@ -1794,38 +1801,34 @@ async function runAssertions() {
     `组里：${lockedIds.join('、') || '（空）'}`,
   );
 
-  /* ── ⑦-附 ① 输入合法性守卫：被判「收不掉」的名字必须**在宿主本轮工具表里** ── */
+  /* ── ⑦-附 ① 输入合法性守卫：被判「收不掉」的名字必须**在判定层那份名单里** ── */
 
   /*
-   * ★ 2026-12-08（t44）：这是本次回归的**形状**守卫 ——
-   *   「不可取消」= (页面上列出的工具) − (宿主说可收的工具)，
-   *   两边的口径必须**都是「宿主本轮」**；被减数一旦混进历史工具，差额就虚高（3 → 24）。
-   *   ⇒ 守在这里：**被判收不掉的每一个名字都必须出现在 currentToolTable().names 里**。
-   *   ★ 必须在**宿主工具表已知**的时候查（known=false 时那条路径按 ⑦.5 退回老口径，
-   *     判不出「此刻存在」⇒ 本条在那种情况下不适用）。
+   * ★★★ 2026-12-13（t28）：这条守卫的**判据换了**。
+   *   以前守的是「被判收不掉的每个名字都在宿主本轮工具表里」（防历史工具混进来）。
+   *   现在**判据只有一份**（判定层给的那份名单）⇒ 守的是：
+   *   **组里每一个名字，要么在判定层那份名单里，要么是锁名单那几个**
+   *   —— 一个都不许是页面自己算出来的（相减那份实现已删干净）。
    */
-  const tableKnown = currentToolTable();
-  const illegalIds = tableKnown.known
-    ? lockedIds.filter((id) => !tableKnown.names.has(id))
-    : [];
+  const judgedNames = [HOST_KEEP_TOOL];
+  const illegalIds = lockedIds.filter((id) => !judgedNames.includes(id) && !LOCKED_THREE.includes(id));
   check(
-    '⑦.6 输入合法性：被判「收不掉」的每个工具都必须**在宿主本轮工具表里**（历史工具不该被算成收不掉）',
-    !tableKnown.known || illegalIds.length === 0,
-    '一个历史工具都不许混进来',
+    '⑦.6 输入合法性：被判「收不掉」的每个工具都必须**在判定层那份名单里**（或锁名单那几个）',
+    illegalIds.length === 0,
+    '一个来路不明的名字都不许混进来',
     illegalIds.length
-      ? `这些是历史工具，不该被算成收不掉：${illegalIds.join('、')}`
-      : `宿主工具表${tableKnown.known ? '已知' : '未知（按 ⑦.5 退回老口径，本条跳过）'}，组里 ${lockedIds.length} 个都在表里`,
+      ? `这些既不在判定层名单里、也不是锁名单：${illegalIds.join('、')}`
+      : `组里 ${lockedIds.length} 个：判定层 ${judgedNames.length} 个 + 锁名单 ${LOCKED_THREE.length} 个`,
   );
 
-  // ⑤ 拿不到宿主本轮工具表（known=false）⇒ **不判「收不掉」**（t45，队长拍板做 a）。
-  //   ★ 与 isRemovedTool 同一条原则：「判不出来就不指控」——
-  //     判不出「此刻有哪些工具」时，任何「收不掉」都是瞎猜 ⇒ 那条路径上只留**静态锁名单**。
+  // ⑤ 判定层那份名单**没拿到**（null）⇒ **不判「收不掉」**（与 isRemovedTool 同一条原则：
+  //   「判不出来就不指控」—— 判不出「宿主不让收哪些」时，任何「收不掉」都是瞎猜）。
   setRuntimeOwnership({ tools: { ...ROWS_LOCKED.toolOwners }, hostToolNames: [] });
-  const htmlNoTable = renderPage(rowsLocked, SEL_ALL, statsA, { restrictableNames: [PLAIN_TOOL] });
+  const htmlNoTable = renderPage(rowsLocked, SEL_ALL, statsA, { unrestrictableNames: null });
   const lockedIdsNoTable = lockedGroupToolIds(htmlNoTable);
   setRuntimeOwnership(null);   // 归属表是全局槽位 ⇒ 用完立刻还原，不给后面的断言留残留
   check(
-    '⑦.5 拿不到宿主本轮工具表（known=false）⇒ **不判「收不掉」**：组里恰好只有锁名单那 3 个（一个猜出来的名字都不许有）',
+    '⑦.5 判定层那份名单没拿到 ⇒ **不判「收不掉」**：组里恰好只有锁名单那 3 个（一个猜出来的名字都不许有）',
     lockedIdsNoTable.length === LOCKED_THREE.length
       && LOCKED_THREE.every((name) => lockedIdsNoTable.includes(name)),
     `组里恰好是 ${LOCKED_THREE.join('、')}`,

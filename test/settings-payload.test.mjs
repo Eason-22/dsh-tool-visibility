@@ -838,5 +838,196 @@ check('⑪.13 provenance 自证宿主包那部分（条数 + 扫到的包数 + �
     && 'hostPackageError' in provBody.provenance),
   JSON.stringify(provBody && provBody.provenance));
 
+/* ═══════════════ ⑫ 「不可取消」不再靠相减（2026-12-13，t28） ═══════════════ */
+
+console.log('');
+console.log('⑫ 「不可取消」＝判定层给的那份名单（页面不再拿两份名单相减）');
+
+/*
+ * ★ 这段守的是**事故类别**：页面曾经自己算「(页面列出的工具) − 宿主说可收的」，
+ *   而那两份名单**不同源**（页面列出的 = runtime+live+persisted 并集；
+ *   可收的 = 注入的那份）⇒ 差集被撑大 ⇒ 真机上 12 个工具被误标成「DSH 不让藏」
+ *   （＋锁死 3 个＝用户看到的 15/36）。
+ *   ⇒ 判据只有一份（判定层算的），页面只负责显示。
+ *   ★ 下面三个夹具分别钉住：同源时同数同名单 / 不同源时**仍**按判定层那份 /
+ *     拿不到时**标注未知**（不许退回相减、不许假装 0 个）。
+ */
+
+/** 判定层给的那份（夹具）：这 3 个是「宿主不让收」的。 */
+const JUDGED_UNRESTRICTABLE = ['judged_keep_one', 'judged_keep_two', 'judged_keep_three'];
+/** 宿主说「可被收」的那份 —— **故意与上面那份不同源**（旧形态：页面拿它相减）。 */
+const HOST_RESTRICTABLE_FIXTURE = ['alpha', 'beta', 'gamma'];
+
+// ── 路由侧：载荷带的是**判定层那份**，不是相减出来的 ──
+const judgedRoute = registerSettingsRoute({
+  ctx: {
+    tools: makeOldHostTools().tools,
+    get: (key) => (key === 'webServer' ? { register: () => {} } : undefined),
+    effect: (fn) => { fn(); return () => {}; },
+    logger: { warn: () => {}, info: () => {} },
+  },
+  current: { hiddenTools: [] },
+  packageName: 'dsh-tool-visibility',
+  dataDir: FIXTURE_DIR,
+  getOwnership: () => null,
+  // ★ 这两份**故意不同源**：可收的那份是 alpha/beta/gamma，判定层那份是 judged_keep_*。
+  //   页面若还相减 ⇒ 会算出 12 个左右的假「不让藏」⇒ 下面 ⑫.4 那条会红。
+  getRestrictableNames: () => HOST_RESTRICTABLE_FIXTURE,
+  getUnrestrictableNames: () => JUDGED_UNRESTRICTABLE,
+});
+const judgedReq = makeReq({ method: 'GET' });
+const judgedRes = makeRes();
+judgedRoute.handler(judgedReq, judgedRes, { id: 'fixture-peer' });
+const judgedBody = judgedRes.json();
+
+check('⑫.1 GET 载荷带 unrestrictableNames（判定层那份逐名名单）',
+  Array.isArray(judgedBody?.unrestrictableNames),
+  JSON.stringify(judgedBody?.unrestrictableNames));
+check('⑫.2 载荷里的名单**逐名等于**判定层给的那份（路由不自己相减）',
+  JSON.stringify([...(judgedBody?.unrestrictableNames || [])].sort())
+    === JSON.stringify([...JUDGED_UNRESTRICTABLE].sort()),
+  `${JSON.stringify(judgedBody?.unrestrictableNames)} vs ${JSON.stringify(JUDGED_UNRESTRICTABLE)}`);
+check('⑫.3 载荷里的可收名单仍是宿主那份（两份**不同源**——正是当年误标的形状）',
+  JSON.stringify([...(judgedBody?.restrictableNames || [])].sort())
+    === JSON.stringify([...HOST_RESTRICTABLE_FIXTURE].sort()),
+  JSON.stringify(judgedBody?.restrictableNames));
+
+// ── 判定层那份名单 vs 页面标出来的那份：必须**同数同名单** ──
+const {
+  buildViewModel: buildVm,
+  renderToHtml: renderHtml,
+  LOCKED_GROUP_ID: LOCKED_GROUP,
+  PAGE_COPY: PAGE_WORDS,
+  setHostUnrestrictableNames: setUnrestrictableSlot,
+  getHostUnrestrictableNames: getUnrestrictableSlot,
+  judgedUnrestrictableNames: normalizeJudged,
+} = await import('../lib/settings-page.js');
+const { judgedUnrestrictableNames: judgedByLayer } = await import('../lib/index.js');
+
+/** 页面上「不可取消」那一组里的**工具**（按组勾选框切成一段一段，只取那一段）。 */
+function unremovableToolIds(html) {
+  const marks = [...String(html).matchAll(/<input[^>]*data-kind="group"[^>]*>/g)];
+  for (let i = 0; i < marks.length; i += 1) {
+    const start = marks[i].index;
+    const end = i + 1 < marks.length ? marks[i + 1].index : String(html).length;
+    const section = String(html).slice(start, end);
+    if (!section.includes(`<span class="pkg-name group-prefix">${PAGE_WORDS.lockedGroupLabel}</span>`)) continue;
+    const out = [];
+    for (const m of section.matchAll(/<input[^>]*data-kind="group-tool"[^>]*>/g)) {
+      out.push(/data-id="([^"]*)"/.exec(m[0])?.[1] ?? '');
+    }
+    return out.filter(Boolean);
+  }
+  return [];
+}
+
+/** 组头那一行「共 N 个：…」的原文。 */
+function groupComposition(html) {
+  return (String(html).match(/class="group-composition">([^<]*)</) || [])[1] || '';
+}
+
+/** 页面夹具：N 个普通工具 + 判定层那 3 个 + 锁名单那 3 个。 */
+function pageRows(extraNames) {
+  const locked = ['tool_visibility_list', 'tool_visibility_invoke', 'ask_user_question'];
+  const names = [...extraNames, ...locked];
+  return {
+    packages: [{ kind: 'package', id: 'fa-pkg-x', title: 'fa-pkg-x', sub: 'fa-pkg-x', tools: names, calls: 30, locked: false }],
+    tools: [],
+    anomalies: [],
+    toolCalls: Object.fromEntries(names.map((n, i) => [n, i + 1])),
+    toolOwners: Object.fromEntries(names.map((n) => [n, 'fa-pkg-x'])),
+    balance: null,
+    hasStats: true,
+  };
+}
+
+/** 判定层算出来的那一份（同一份算法，唯一实现）。 */
+const judgedByLayerSet = judgedByLayer(JUDGED_UNRESTRICTABLE, HOST_RESTRICTABLE_FIXTURE);
+check('⑫.4 判定层那份名单 = 全集 − 同作用域的可收 − 锁名单（唯一实现）',
+  judgedByLayerSet.size === JUDGED_UNRESTRICTABLE.length
+    && JUDGED_UNRESTRICTABLE.every((n) => judgedByLayerSet.has(n)),
+  `${judgedByLayerSet.size} 个：${[...judgedByLayerSet].join('、')}`);
+
+// ── 夹具 A：同源时，页面标出来的与判定层**同数同名单** ──
+const rowsA = pageRows(JUDGED_UNRESTRICTABLE);
+const htmlA = renderHtml(buildVm({
+  rows: { ...rowsA, groups: (await import('../lib/settings-page.js')).buildGroups(rowsA), balance: null, hasStats: true },
+  selection: { hiddenTools: [] },
+  // ★ 判定层给的那份（真实页面走的是载荷 → 槽位那条路，这里直接传 state 便于钉住口径）。
+  unrestrictableNames: [...JUDGED_UNRESTRICTABLE],
+}));
+const markedA = unremovableToolIds(htmlA);
+const lockedThree = ['tool_visibility_list', 'tool_visibility_invoke', 'ask_user_question'];
+const hostMarkedA = markedA.filter((n) => !lockedThree.includes(n));
+check('⑫.5 页面标的「DSH 不让藏」与判定层**同数**',
+  hostMarkedA.length === JUDGED_UNRESTRICTABLE.length,
+  `页面 ${hostMarkedA.length} 个 vs 判定层 ${JUDGED_UNRESTRICTABLE.length} 个：${hostMarkedA.join('、')}`);
+check('⑫.6 页面标的「DSH 不让藏」与判定层**同名单**',
+  JSON.stringify([...hostMarkedA].sort()) === JSON.stringify([...JUDGED_UNRESTRICTABLE].sort()),
+  `${hostMarkedA.join('、')} vs ${JUDGED_UNRESTRICTABLE.join('、')}`);
+check('⑫.7 组头那一段的三个数字**相加等于总数**（同源 ⇒ 不会对不上）',
+  (() => {
+    const text = groupComposition(htmlA);
+    const total = (text.match(/共 (\d+) 个/) || [])[1];
+    const nums = [...text.matchAll(/(\d+) 个/g)].map((m) => Number(m[1])).slice(1, 4);
+    return Boolean(total) && nums.length === 3 && nums.reduce((a, b) => a + b, 0) === Number(total);
+  })(),
+  groupComposition(htmlA) || '（组头没有这句）');
+check('⑫.8 组头写清了「几个 DSH 不让藏」（= 判定层那份的个数）',
+  groupComposition(htmlA).includes(`${JUDGED_UNRESTRICTABLE.length} 个 DSH 不让藏`),
+  groupComposition(htmlA) || '（组头没有这句）');
+
+// ── 夹具 B：**两边名单不同源**的旧形态 ⇒ 页面仍按判定层那份（不靠相减）──
+const rowsB = pageRows([...JUDGED_UNRESTRICTABLE, 'listed_but_not_in_restrictable']);
+const htmlB = renderHtml(buildVm({
+  rows: { ...rowsB, groups: (await import('../lib/settings-page.js')).buildGroups(rowsB), balance: null, hasStats: true },
+  selection: { hiddenTools: [] },
+  // ★ 旧的「相减」实现会拿 restrictableNames 去减 ⇒ 这里给一份**故意不含**
+  //   JUDGED_UNRESTRICTABLE 的可收名单 ⇒ 相减的结果会与判定层那份不同 ⇒ 本条会红。
+  restrictableNames: [...HOST_RESTRICTABLE_FIXTURE],
+  unrestrictableNames: [...JUDGED_UNRESTRICTABLE],
+}));
+const markedB = unremovableToolIds(htmlB).filter((n) => !lockedThree.includes(n));
+check('⑫.9 ★ 两边名单不同源时，页面**仍**按判定层那份标（旧形态必须红）',
+  JSON.stringify([...markedB].sort()) === JSON.stringify([...JUDGED_UNRESTRICTABLE].sort()),
+  `页面 ${markedB.join('、')} vs 判定层 ${JUDGED_UNRESTRICTABLE.join('、')}`);
+check('⑫.10 旧形态下，「页面列出但不在可收名单里」的那个**没有**被误标成不让藏',
+  !markedB.includes('listed_but_not_in_restrictable'),
+  markedB.join('、'));
+
+// ── 夹具 C：判定层那份**没拿到** ⇒ 标注未知（不许相减、不许假装 0 个）──
+const rowsC = pageRows([...JUDGED_UNRESTRICTABLE]);
+const htmlC = renderHtml(buildVm({
+  rows: { ...rowsC, groups: (await import('../lib/settings-page.js')).buildGroups(rowsC), balance: null, hasStats: true },
+  selection: { hiddenTools: [] },
+  // ★ 明确「没拿到」：null（老路由/老客户端没有这个字段）。
+  unrestrictableNames: null,
+  restrictableNames: [...HOST_RESTRICTABLE_FIXTURE],
+}));
+const compositionC = groupComposition(htmlC);
+check('⑫.11 判定层名单没拿到 ⇒ 组头那一段显示「未知」（不是假的 0 个）',
+  compositionC.includes('数量未知') && !compositionC.includes('0 个 DSH 不让藏'),
+  compositionC || '（组头没有这句）');
+check('⑫.12 判定层名单没拿到 ⇒ 页面**不标**任何「DSH 不让藏」（宁可不标，也不骗人）',
+  unremovableToolIds(htmlC).filter((n) => !lockedThree.includes(n)).length === 0,
+  unremovableToolIds(htmlC).join('、'));
+check('⑫.13 判定层名单没拿到 ⇒ 页面标注「判定层数据缺失」',
+  String(htmlC).includes('判定层这一轮没给出名单'),
+  '页面里没有那句话');
+check('⑫.14 判定层名单**为空数组**（= 判定层说 0 个）⇒ 与「没拿到」**不是一回事**',
+  normalizeJudged([]) && normalizeJudged([]).size === 0 && normalizeJudged(null) === null,
+  `[] → ${JSON.stringify(normalizeJudged([]) && [...normalizeJudged([])])}，null → ${JSON.stringify(normalizeJudged(null))}`);
+
+// ── 槽位：页面收到载荷后存的是判定层那份（fetch → 槽位那条真路）──
+setUnrestrictableSlot(null);
+check('⑫.15 槽位初始是 null（= 没拿到，不是空集合）', getUnrestrictableSlot() === null, JSON.stringify(getUnrestrictableSlot()));
+setUnrestrictableSlot([]);
+check('⑫.16 槽位装进空数组后仍是 []（= 判定层说 0 个）', Array.isArray(getUnrestrictableSlot()) && getUnrestrictableSlot().length === 0, JSON.stringify(getUnrestrictableSlot()));
+setUnrestrictableSlot(JUDGED_UNRESTRICTABLE);
+check('⑫.17 槽位装进判定层那份后逐名一致',
+  JSON.stringify([...(getUnrestrictableSlot() || [])].sort()) === JSON.stringify([...JUDGED_UNRESTRICTABLE].sort()),
+  JSON.stringify(getUnrestrictableSlot()));
+setUnrestrictableSlot(null);
+
 console.log('');
 finish('test/settings-payload.test.mjs');

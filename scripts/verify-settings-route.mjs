@@ -450,6 +450,100 @@ check('宿主没有归属表时「可被收」名单也非空（页面照样能�
   Array.isArray(emptyBody.restrictableNames) && emptyBody.restrictableNames.length > 0,
   JSON.stringify(emptyBody.restrictableNames));
 
+/* ── 9-b. 「不可取消」那份名单：路由**只递不算**（2026-12-13，t28） ─────────── */
+
+console.log('');
+console.log('⑨-b 「宿主不让收」那份名单：路由原样递判定层那份（**不自己相减**）');
+
+/*
+ * ★ 这段守的是**事故类别**：设置页那份「不可取消」名单曾经由页面自己算
+ *   「(页面列出的工具) − 宿主说可收的」⇒ 两份名单**不同源** ⇒ 差集被撑大
+ *   ⇒ 真机上 12 个工具被误标成「DSH 不让藏」（＋锁死 3 个＝用户看到的 15/36）。
+ *   ⇒ 现在**判据只有一份**（判定层算的，与可收名单同一次计算、同一个作用域）。
+ *   ★ 下面两份名单**故意不同源** ⇒ 路由若自己相减，回包里的名单就与注入的那份不同 ⇒ 立刻红。
+ */
+const JUDGED_NAMES = ['judged_alpha', 'judged_beta'];
+const RESTRICTABLE_NAMES = ['live_alpha', 'live_beta', 'live_gamma'];
+
+const judgedHost = makeHost({ withWebServer: true });
+registerSettingsRoute({
+  ctx: judgedHost.ctx,
+  dataDir: FIXTURE_DIR,
+  current: {},
+  packageName: 'dsh-tool-visibility',
+  getOwnership: () => FAKE_LIVE,
+  // ★ 两份**不同源**：可收的那份是 live_*，判定层那份是 judged_*。
+  getRestrictableNames: () => RESTRICTABLE_NAMES,
+  getUnrestrictableNames: () => JUDGED_NAMES,
+});
+const judgedReq = makeReq({ method: 'GET' });
+const judgedRes = makeRes();
+judgedHost.registered[0].handler(judgedReq, judgedRes);
+const judgedBody = judgedRes.json();
+
+check('GET 回包带 unrestrictableNames（判定层那份逐名名单）',
+  Array.isArray(judgedBody?.unrestrictableNames),
+  JSON.stringify(judgedBody?.unrestrictableNames));
+check('★ 回包里的名单**逐名等于**判定层给的那份（路由不自己相减）',
+  JSON.stringify([...(judgedBody?.unrestrictableNames || [])].sort())
+  === JSON.stringify([...JUDGED_NAMES].sort()),
+  `${JSON.stringify(judgedBody?.unrestrictableNames)} vs ${JSON.stringify(JUDGED_NAMES)}`);
+// ★ 旧的「相减」做法会算出什么：(页面列出的工具) − (宿主说可收的)
+//   —— 页面列出的 = live_* + 落盘那份 fixture_persisted_tool；可收的 = live_*
+//   ⇒ 相减 = ['fixture_persisted_tool']（一个**假**的「不让藏」）。
+const oldSubtraction = [...new Set([
+  ...FAKE_LIVE.hostToolNames,
+  FIXTURE_TOOL,
+])].filter((name) => !RESTRICTABLE_NAMES.includes(name)).sort();
+check('★ 路由**没有**拿可收名单去减（两份不同源时也不许减）',
+  JSON.stringify([...(judgedBody?.unrestrictableNames || [])].sort()) === JSON.stringify([...JUDGED_NAMES].sort())
+  && JSON.stringify([...(judgedBody?.unrestrictableNames || [])].sort()) !== JSON.stringify(oldSubtraction),
+  `回包 ${JSON.stringify(judgedBody?.unrestrictableNames)}；相减会得到 ${JSON.stringify(oldSubtraction)}`);
+
+// ★ 诊断落盘里也点名这份名单（排障时一眼看出「页面那份名单拿到没有、几个」）。
+const judgedDiag = JSON.parse(fs.readFileSync(path.join(FIXTURE_DIR, 'settings-route-diag.json'), 'utf8'));
+check('诊断落盘里点名这份名单（payloadUnrestrictable = 拿到几个）',
+  judgedDiag?.payloadUnrestrictable === JUDGED_NAMES.length,
+  JSON.stringify({ payloadUnrestrictable: judgedDiag?.payloadUnrestrictable }));
+
+// ★ 没拿到（判定层还没算过 / 老宿主没这个字段）⇒ 回包是 null（**不是空数组**）。
+const noJudgedHost = makeHost({ withWebServer: true });
+registerSettingsRoute({
+  ctx: noJudgedHost.ctx,
+  dataDir: FIXTURE_DIR,
+  current: {},
+  packageName: 'dsh-tool-visibility',
+  getOwnership: () => FAKE_LIVE,
+  getRestrictableNames: () => RESTRICTABLE_NAMES,
+  // ★ 明确「没拿到」：判定层返回 null。
+  getUnrestrictableNames: () => null,
+});
+const noJudgedReq = makeReq({ method: 'GET' });
+const noJudgedRes = makeRes();
+noJudgedHost.registered[0].handler(noJudgedReq, noJudgedRes);
+const noJudgedBody = noJudgedRes.json();
+check('判定层没给名单 ⇒ 回包是 null（「没拿到」，**不是**空数组）',
+  noJudgedBody?.unrestrictableNames === null,
+  JSON.stringify(noJudgedBody?.unrestrictableNames));
+
+// ★ 判定层说「0 个」⇒ 回包是**空数组**（与「没拿到」分得开）。
+const zeroJudgedHost = makeHost({ withWebServer: true });
+registerSettingsRoute({
+  ctx: zeroJudgedHost.ctx,
+  dataDir: FIXTURE_DIR,
+  current: {},
+  packageName: 'dsh-tool-visibility',
+  getOwnership: () => FAKE_LIVE,
+  getUnrestrictableNames: () => [],
+});
+const zeroJudgedReq = makeReq({ method: 'GET' });
+const zeroJudgedRes = makeRes();
+zeroJudgedHost.registered[0].handler(zeroJudgedReq, zeroJudgedRes);
+const zeroJudgedBody = zeroJudgedRes.json();
+check('判定层说「0 个」⇒ 回包是**空数组**（与「没拿到」不是一回事）',
+  Array.isArray(zeroJudgedBody?.unrestrictableNames) && zeroJudgedBody.unrestrictableNames.length === 0,
+  JSON.stringify(zeroJudgedBody?.unrestrictableNames));
+
 /* ── 10. 浏览器侧：拿到就实时、拿不到就降级 ────────────────────────────────── */
 
 console.log('');

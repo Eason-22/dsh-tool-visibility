@@ -70,6 +70,8 @@
   "lockedGroupBadge": "Cannot be hidden",
   "lockedGroupHint": "None of the tools in this group can be hidden — they stay visible all the time and ticking the box changes nothing.",
   "lockedGroupComposition": "{total} in total: {self} required by this plugin · {dependency} another feature depends on them · {host} DSH will not hide them",
+  "lockedGroupCompositionUnknown": "{total} in total: {self} required by this plugin · {dependency} another feature depends on them · how many DSH refuses to hide is unknown (the decision layer gave no list this round)",
+  "lockedGroupHintUnknown": "None of the tools in this group can be hidden — they stay visible all the time and ticking the box changes nothing. How many DSH refuses to hide is unknown: the decision layer gave no list this round (that is ‘not read’, not ‘zero’).",
   "groupOwnerLabel": "from",
   "toolsUnknownUnit": "tool count unavailable (scanner cannot read its entry)",
   "timesUnit": "calls",

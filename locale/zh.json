@@ -70,6 +70,8 @@
   "lockedGroupBadge": "不可取消",
   "lockedGroupHint": "这一组里的工具收不掉 —— 它们一直看得见，勾不勾都改不了。",
   "lockedGroupComposition": "共 {total} 个：{self} 个本插件必需 · {dependency} 个其他功能依赖 · {host} 个 DSH 不让藏",
+  "lockedGroupCompositionUnknown": "共 {total} 个：{self} 个本插件必需 · {dependency} 个其他功能依赖 · DSH 不让藏的那部分数量未知（判定层这一轮没给出名单）",
+  "lockedGroupHintUnknown": "这一组里的工具收不掉 —— 它们一直看得见，勾不勾都改不了。「DSH 不让藏」的那部分数量未知：判定层这一轮没给出名单（不是 0 个，是没读到）。",
   "groupOwnerLabel": "来自",
   "toolsUnknownUnit": "工具数读不到（扫描器读不了它的入口）",
   "timesUnit": "次",

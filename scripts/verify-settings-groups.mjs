@@ -62,11 +62,13 @@ import {
   fetchLiveOwnership,
   filterGroups,
   getHostRestrictableNames,
+  getHostUnrestrictableNames,
   groupToolNames,
   invalidateDisplayOrder,
   renderToHtml,
   selectionToConfig,
   setHostRestrictableNames,
+  setHostUnrestrictableNames,
   toggleSelection,
   loadLiveRows,
   getOwnershipSource,
@@ -1341,11 +1343,19 @@ check(
 /* ═══════════════ ⑨ 🟡「收不掉」那一类（2026-12-06 单 4 收尾） ═══════════════ */
 
 console.log('');
-console.log('⑨ 🟡「收不掉」：宿主给的「可被收」名单 → 页面灰掉 + 强制勾上 + 算进常驻 + 组头也灰掉');
+console.log('⑨ 🟡「收不掉」：**判定层**给的那份名单 → 页面灰掉 + 强制勾上 + 算进常驻 + 组头也灰掉');
 
-// ★ 宿主夹具：tools.view(scope).restrictableNames = 只有 alpha_ 这一族能被收。
-//   beta_one / beta_two 不在里面 ⇒ 宿主不让收 ⇒ 🟡「收不掉」。
+/*
+ * ★★★ 2026-12-13（t28）：判据换了 —— 不再由页面拿两份名单相减。
+ *   以前：页面算「(页面列出的工具 ∩ 宿主本轮工具表) − 宿主说可收的」
+ *     ⇒ 两份名单**不同源** ⇒ 真机上 12 个工具被误标成「DSH 不让藏」。
+ *   现在：**判定层**（lib/index.js 的 judgedUnrestrictableNames）算的那份逐名名单，
+ *     与可收名单**同一次计算、同一个作用域** ⇒ 页面只负责显示。
+ *   ⇒ 下面的夹具分两份：可收的那份（宿主给的）与判定层那份（**故意不同源**）。
+ */
 const HOST_RESTRICTABLE = ['alpha_one', 'alpha_two', 'alpha_three', 'alpha_four'];
+// ★ 判定层给的那份：只有 beta_one / beta_two 是「宿主不让收」的。
+const JUDGED_UNRESTRICTABLE = ['beta_one', 'beta_two'];
 
 // 数据集 F：3 个用户勾的（🟢）+ 1 个用户没勾的（🔵）+ 2 个宿主不让收的（🟡）。
 const ROWS_F = {
@@ -1385,6 +1395,10 @@ const fakeRoute = registerSettingsRoute({
   dataDir: SELF_CHECK_DATA_DIR,
   // ★ 这一份就是 lib/index.js 每轮从 tools.view(scope) 取来的那份（接线的那一头）。
   getRestrictableNames: () => HOST_RESTRICTABLE,
+  // ★★ 2026-12-13（t28）：**判定层**给的那份「宿主不让收」的逐名名单
+  //   （与上面那份**故意不同源** —— 正是当年误标的形状）。
+  //   页面**不再自己相减** ⇒ 页面标的「不让藏」就是这一份。
+  getUnrestrictableNames: () => JUDGED_UNRESTRICTABLE,
 });
 
 /** 调一次那条 GET 路由，把响应体抓出来。 */
@@ -1417,16 +1431,26 @@ check(
 // ── 设置页真的拿得到它（fetch → 模块级槽位）──
 // ★ 这一步走的是页面**真正**的那条路（fetchLiveOwnership）：路由回什么，页面就收什么。
 setHostRestrictableNames(null);
+setHostUnrestrictableNames(null);
 await fetchLiveOwnership({
   fetch: async () => ({ status: 200, json: async () => settingsBody }),
 });
 const gotNames = getHostRestrictableNames();
+const gotJudged = getHostUnrestrictableNames();
 check(
   '⑨.2 设置页真的拿到了宿主那份「可被收」名单（fetch → 槽位）',
   Array.isArray(gotNames) && gotNames.length === 4 && gotNames.includes('alpha_one')
     && !gotNames.includes('beta_one'),
   JSON.stringify(HOST_RESTRICTABLE),
   JSON.stringify(gotNames),
+);
+check(
+  '⑨.2b 设置页也拿到了**判定层**那份「不让收」名单（fetch → 槽位；逐名一致）',
+  Array.isArray(gotJudged)
+    && gotJudged.length === JUDGED_UNRESTRICTABLE.length
+    && JUDGED_UNRESTRICTABLE.every((n) => gotJudged.includes(n)),
+  JSON.stringify(JUDGED_UNRESTRICTABLE),
+  JSON.stringify(gotJudged),
 );
 
 // ── 页面：拿这份名单渲染（**不**在 state 里直接传 ⇒ 走的是槽位那条真路）──
@@ -1579,15 +1603,23 @@ setRuntimeOwnership({
 const htmlG = renderToHtml(buildViewModel({
   rows: { ...ROWS_G, groups: groupsG, balance: null, hasStats: true },
   selection: { hiddenTools: [] },
-  // ★ 宿主说「可被收」的只有 plain_tool ⇒ 其余四个都收不掉。
-  restrictableNames: [REASON_PLAIN],
+  // ★ 2026-12-13（t28）：**判定层**给的那份（页面不再相减）。
+  //   host_only_tool 是「DSH 不让藏」的那个；其余三个是锁名单（self/self2/dependency）。
+  unrestrictableNames: [REASON_HOST],
 }));
-// ★ 拿不到宿主工具表（known=false）⇒ 组里只剩静态锁名单那 3 个。
+// ★ 判定层说「0 个」⇒ 组里只剩静态锁名单那 3 个（构成照算：host 那一段是 0）。
 setRuntimeOwnership({ tools: {}, hostToolNames: [] });
 const htmlGNoTable = renderToHtml(buildViewModel({
   rows: { ...ROWS_G, groups: groupsG, balance: null, hasStats: true },
   selection: { hiddenTools: [] },
-  restrictableNames: [REASON_PLAIN],
+  unrestrictableNames: [],
+}));
+// ★ 判定层那份名单**没拿到**（null）⇒ 组里同样只剩锁名单那 3 个，
+//   但组头那一段显示「未知」（**不是**假的 0 个 —— 那会被读成「DSH 没有不让藏的工具」）。
+const htmlGUnknown = renderToHtml(buildViewModel({
+  rows: { ...ROWS_G, groups: groupsG, balance: null, hasStats: true },
+  selection: { hiddenTools: [] },
+  unrestrictableNames: null,
 }));
 setRuntimeOwnership(null);   // 还原：不留残留给后面的断言
 
@@ -1659,13 +1691,24 @@ check(
   `本插件必需：${selfRow.note || '（没有）'}｜其他功能依赖：${depRow.note || '（没有）'}｜DSH：${hostRow.note || '（没有）'}`,
 );
 check(
-  '⑩.7 拿不到宿主工具表时，组头仍**只有锁名单那 3 个**（构成照算）',
+  '⑩.7 判定层说「0 个」时，组头仍**只有锁名单那 3 个**（构成照算）',
   compositionGNoTable.includes('共 3 个')
     && compositionGNoTable.includes('2 个本插件必需')
     && compositionGNoTable.includes('1 个其他功能依赖')
     && compositionGNoTable.includes('0 个 DSH 不让藏'),
   '共 3 个：2 个本插件必需 · 1 个其他功能依赖 · 0 个 DSH 不让藏',
   compositionGNoTable || '（组头没有这句）',
+);
+check(
+  '⑩.7b ★ 判定层那份名单**没拿到** ⇒ 组头那一段显示「未知」（不许显示假的 0 个）',
+  (() => {
+    const text = (htmlGUnknown.match(/class="group-composition">([^<]*)</) || [])[1] || '';
+    return text.includes('共 3 个')
+      && text.includes('数量未知')
+      && !text.includes('0 个 DSH 不让藏');
+  })(),
+  '共 3 个：2 个本插件必需 · 1 个其他功能依赖 · 数量未知',
+  (htmlGUnknown.match(/class="group-composition">([^<]*)</) || [])[1] || '（组头没有这句）',
 );
 check(
   '⑩.8 「不可取消」**仍然是一组**（没被拆成三组）',
@@ -1676,6 +1719,7 @@ check(
 
 // 还原：不给后面的人留残留。
 setHostRestrictableNames(null);
+setHostUnrestrictableNames(null);
 
 /* ═══════════ ⑪ 显示顺序：按调用次数排、且**只在打开时算一次**（2026-12-09 t8） ═══════════ */
 
