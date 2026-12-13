@@ -232,8 +232,13 @@ export function runRouteLifecycleTests() {
       body.snapshotStale === true, JSON.stringify(body.snapshotStale));
     check('④.4 ★ 响应里带着这一轮自己的实例标识（与那个退出的不是同一个）',
       typeof body.instanceId === 'string' && body.instanceId !== departedId, String(body.instanceId));
-    check('④.5 响应里点明「上一份快照是谁写的」',
-      body.snapshotFrom === departedId, String(body.snapshotFrom));
+    // ★ 「上一份快照是谁写的」只落在**诊断文件**里，不进响应
+    //   （它的类型会随「有没有陈旧快照」变 ⇒ 进了响应，页面侧两代宿主线就得改）。
+    const staleDiag = JSON.parse(fs.readFileSync(path.join(staleDir, SETTINGS_ROUTE_DIAG_FILE), 'utf8'));
+    check('④.5 ★ 诊断文件里点明「上一份快照是谁写的」',
+      staleDiag.snapshotFrom === departedId, JSON.stringify(staleDiag.snapshotFrom));
+    check('④.6 诊断文件里这一轮的实例标识与那个退出的不是同一个',
+      staleDiag.instanceId !== departedId, String(staleDiag.instanceId));
 
     /* ── 读数（真实条数，不写死）────────────────────────────────────────── */
 
