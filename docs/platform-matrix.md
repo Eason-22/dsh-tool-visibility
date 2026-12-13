@@ -5,7 +5,7 @@
 > **规矩**：这里写「未验」的端，**不许**在 README / CHANGELOG / Release 正文 / 市场简介里说成「支持」。
 > 改了行为（尤其是某一端的专属路径）就要回来更新这一行。
 
-最后更新：**2026-12-06**（对应 0.1.0）
+最后更新：**2026-12-13**（对应 0.1.6；0.1.6 不改插件行为，两端真机读数沿用 0.1.5 的记录）
 
 > 读数分两处：2026-12-06 的真机实测记录在 [`docs/measurements/2026-12-06-tool-visibility-010.md`](measurements/2026-12-06-tool-visibility-010.md)；更早一轮的收窄读数见下面第 2 节。
 
@@ -14,14 +14,16 @@
 | 端 | 装法 | 插件能被宿主加载 | 收窄真的生效 | 设置页 UI 实际点过 |
 | --- | --- | --- | --- | --- |
 | **Windows 桌面版 DSH 0.2.x**（`restartMode: app`） | profile 里 `link:` 软链到本仓 | **已验** | **已验** | **已验** |
-| **Windows 桌面版 DSH 0.3.0-rc.1（注册表线）** | profile 里 `link:` 软链到本仓 | **已验** | **已验**（`hostLine=registry`、`restrictApplied>0`、`denyCount=59`、`restrictFailed=null`；`verify-live-narrow` 10/10） | **已验**（`/settings` 与 `/stats` 均 200 且有数据；代理调 `glob`/`read` 有真实结果） |
+| **Windows 桌面版 DSH 0.3.0-rc.1（注册表线）** | profile 里 `link:` 软链到本仓 | **已验** | **已验**（0.1.5 读数：`hostLine=registry`、`restrictApplied>0`、`denyCount=59`、`restrictFailed=null`；`verify-live-narrow` 10/10） | **已验**（`/settings` 与 `/stats` 均 200 且有数据；代理调 `glob`/`read` 有真实结果） |
 | 托管 `dsh web`（WSL + systemd，**0.2.x 旧宿主**） | profile 里 `link:` 软链到本仓 | **已验** | **已验**（`hostLine=view`、`restrictApplied=2`、`denyCount=1`、`restrictFailed=null`；0.1.5 回归） | **已验**（两页均 200 且有数据；**全局设置入口在该实例的宿主 UI 上不可达**，保存改为「profile 真落盘」取证） |
 | 托管 `dsh web`（Windows 宿主） | — | 未验 | 未验 | 未验 |
 | 原生 Linux `dsh web`（无 systemd） | — | 未验 | 未验 | 未验 |
 | npm 发布件（非 `link:` 安装） | — | 未验 | 未验 | 未验 |
 
 > **0.1.4 起的两条宿主线**：0.2.x 走 `tools.view()`（老线），0.3.x 走注册表 `getAll()` / `get()`（新线）。
-> **0.1.4 是最后一次在真机验证 0.2.x 线**（上表里的「托管 web」那一行）；0.1.5 起只支持 0.3.x，0.3.0 线的验证记录会补进 [`docs/measurements/`](measurements/)。
+> **0.1.4 是最后一次在真机验证 0.2.x 线**（上表里的「托管 web」那一行）；0.1.5 起只支持 0.3.x。
+>
+> **0.1.6 的读数边界（重要）**：0.1.6 **不改变插件行为**（只改诊断自检的口径、仓库检查的分组方式、文档里条数的来源）。所以上表两行「已验」的真机读数仍然是 **0.1.5 那一次**的结论，不因 0.1.6 而升级；0.1.6 自己只做了代码级校验，记录见 [`docs/measurements/2026-12-13-0.1.6-交付验证.md`](measurements/2026-12-13-0.1.6-交付验证.md)。**在 0.1.6 上重跑两端真机之前，不许把这两行读成「0.1.6 两端已验」。**
 
 ## 2. 每一格凭什么这么说（可重跑的读数）
 

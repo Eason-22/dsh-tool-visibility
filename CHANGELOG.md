@@ -6,6 +6,32 @@
 
 本版新节的写法是硬规矩：**先写完整中文段落，再写完整英文段落**（不要一句中文一句英文混排），两段说同一件事、数字一致。
 
+## 0.1.6 - 2026-12-13
+
+### 中文
+
+**这一版不改变插件的行为：修的是「插件自己的诊断自检会报假错」和「仓库的检查换台机器就假红」这两件会让人看错的事。装上之后功能与 0.1.5 一致。**
+
+**诊断契约分成两张快照。** 0.1.5 把「开机那一刻就该有的字段」和「收窄跑过之后才产生的字段」当成同一份来核对，于是真机 `boot.json` 一开机就报「缺两个字段」——而那两个字段本来就不会在那时候出现。现在契约里每个字段声明自己属于哪张快照：开机写的那份只核对开机字段，每轮重写的那份核对全部。真机上这份结论从「缺两个字段」变成空数组，排障时看到的第一个读数不再自相矛盾。
+
+**仓库的检查不再因为「换台机器」而红。** 有几条自检比的是「宿主此刻加载的是不是这份源码」，在没有装本机 profile 的环境里（CI 机器、别人的机器）结构性做不到。以前它把「做不到」显示成「不通过」，看的人会以为代码坏了。现在这类检查单独归成「需要本机宿主」一组：跑的时候明确跳过并计数，理由写在输出里；判据一个字没放宽，真正的失败照样红。
+
+**自检条数不再写死在文档里。** 以前每加一条自检就要手工改十来处文档里的数字，漏一处就红，而且这些数字迟早会对不上。现在条数由脚本从磁盘数出来，文档里只放「以某条命令的输出为准」的指针。同时这道守卫升级成**逐名核对**：README 与架构评审里的自检清单必须与磁盘上的文件一一对应，缺一个、多一个、名字写错都红——比只比个数更难糊弄过去。
+
+**修了一条「失败也不影响退出码」的自检。** 诊断契约校验脚本里的断言失败原本只打印、不改变退出码，于是它会显示「全部通过」而实际有断言没过——这正是最该被抓到的一类假绿。现在两个失败通道都算。
+
+### English
+
+**This release does not change the plugin's behaviour. It fixes two things that made people misread the state of the world: the plugin's own diagnostic self-check reported a false error, and the repository's checks went red when run on a different machine. Behaviour is identical to 0.1.5.**
+
+**The diagnostics contract now has two snapshots.** 0.1.5 checked fields that exist the moment the plugin boots together with fields that only appear after narrowing has run, so on a real machine `boot.json` reported two missing fields right after startup -- fields that by design cannot exist yet. Each field in the contract now declares which snapshot it belongs to: the boot snapshot is checked against boot fields only, and the per-round snapshot is checked against everything. On a real machine that verdict went from two missing fields to an empty array, so the first reading you see while troubleshooting no longer contradicts itself.
+
+**Repository checks no longer fail just because they run on another machine.** Several self-checks compare "is the copy the host loaded the same file as this source tree", which is structurally impossible where no local profile is installed (CI runners, someone else's machine). They used to present "cannot be done here" as "failed", which reads as broken code. They are now grouped as "requires a local host": explicitly skipped and counted at run time with the reason printed. No criterion was relaxed -- real failures still go red.
+
+**The number of self-checks is no longer hard-coded in the docs.** Adding one self-check used to mean editing a dozen numbers across the documentation, and missing one turned the guard red; those numbers were also bound to drift eventually. The count is now produced by a script from what is actually on disk, and the docs only carry a pointer saying "trust the output of this command". The guard itself got stricter: the self-check lists in the README and in the architecture review must match the files on disk one for one -- a missing entry, an extra entry, or a misspelled name all go red, which is harder to game than comparing counts.
+
+**Fixed a self-check whose failures did not affect its exit code.** Assertion failures in the diagnostics-contract checker used to print only, leaving the exit code at zero, so it announced "all assertions passed" while some had actually failed -- exactly the kind of false green worth catching. Both failure paths now count.
+
 ## 0.1.5 - 2026-12-13
 
 ### 中文
