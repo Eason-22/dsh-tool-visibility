@@ -43,6 +43,12 @@
 
 ★ 账本里**不放本机专属路径**（绝对路径、Cookie、token 之类）——
 那些属于证据文件，账本只指过去。
+★ **但机器名这一项，本账本里保留着**（2026-12-13，t33）：
+  机器名是「那次实测在哪台机器上做的」这个事实的一部分 —— 证据要能对得上，就得记着它。
+  而**本文件不进 npm 包**（package.json 的 files 只含 lib/ locale/ cordis.patch.yml README.md CHANGELOG.md
+  ⇒ docs/measurements/ 整目录都不随包发出去）⇒ 装包的人看不到这台机器名。
+  ⇒ 规矩：**机器名只许出现在这个账本里**；代码与随包文件里**一个字都不许有**
+    （scripts/verify-no-local-paths.mjs 的第二类判据「用户名或机器名」盯着这件事）。
 
 ## 现有记录
 
