@@ -21,8 +21,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-import { readHostToolView } from '../lib/host-tools.js';
+import { readHostToolView, detectHostLine } from '../lib/host-tools.js';
 import { computeDenyList, collectRestrictableNames, collectAllNames, fallbackCatalog, computeToolStates } from '../lib/index.js';
 import { normalizeConfig } from '../lib/policy.js';
 import { setRuntimeOwnership } from '../lib/packages.js';
@@ -189,5 +192,165 @@ console.log('');
 console.log('⑤ 老接口零调用（新宿主上根本没有它们）');
 check('整轮跑下来没有调用 restrict（申报由 applyRestrict 负责，这里只算）', restrictCalls.length === 0);
 check('适配层读数里 source 是 registry', adapterView.source === 'registry', String(adapterView.source));
+
+/* ── ⑥ 宿主线读数（runtime.json 的 diagnose.hostLine） ───────────────────── */
+
+console.log('');
+console.log('⑥ 宿主线读数（diagnose.hostLine 的取值口径）');
+// ★ diagnose.hostLine 的值 = 适配层 detectHostLine(tools) 的返回值（lib/host-tools.js）。
+//   这里把三条宿主线的取值都钉住：0.3.x 注册表宿主 = registry、0.2.x 老宿主 = view、
+//   宿主没给工具表接口 = none（判据只看接口在不在，不看版本号）。
+const VIEW_TOOLS = { view: () => ({ registrations: {} }), schemas: () => [] };
+const REGISTRY_TOOLS = { getAll: () => [], get: () => undefined, restrict: () => () => {}, register: () => () => {} };
+check('0.3.x 注册表宿主（getAll / get）判成 registry',
+  detectHostLine(REGISTRY_TOOLS) === 'registry',
+  String(detectHostLine(REGISTRY_TOOLS)));
+check('0.2.x 老宿主（tools.view）判成 view',
+  detectHostLine(VIEW_TOOLS) === 'view',
+  String(detectHostLine(VIEW_TOOLS)));
+check('宿主没给工具表接口判成 none',
+  detectHostLine({}) === 'none',
+  String(detectHostLine({})));
+// ★ diagnose 里的字段名必须是 hostLine（runtime.json / boot.json 里读的就是这个键）。
+const indexSrc = fs.readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8');
+check('runtime.json 的 diagnose 里有 hostLine 字段（来源：适配层 detectHostLine）',
+  /get hostLine\(\)/.test(indexSrc) && /detectHostLine\(ctx\?\.tools\)/.test(indexSrc));
+
+/* ── ⑦ 真机自检脚本：认表（不许读错表） ─────────────────────────────────── */
+
+console.log('');
+console.log('⑦ 真机自检脚本（verify-live-narrow.mjs）：认表，不读错表');
+
+/**
+ * 造一份「假真机」：假的 DSH_HOME（会话归档 + runtime.json 读数）+ 假的 profile。
+ *
+ * ★ 为什么要有它：真机上「收窄被撤销后的全量表」和「收窄后的表」**工具数可能相同**
+ *   （真机读数：universe 117 与全量表 117 不是同一个集合 —— 表多 send_message/subagent、
+ *   表缺两个元工具）⇒ 拿「最新一条」当「收窄后的表」必然误判成「元工具被收掉了」（假红）。
+ *   这个 fixture 把那张「全量表」放在**最后一条**（最新）—— 正是踩坑的姿势。
+ *
+ * @param {string} dir fixture 目录
+ * @param {{tables: string[][], visible: string[], collectible: string[]}} spec
+ */
+function buildFakeHost(dir, spec) {
+  // ① 假 profile：cordis.patch.yml 用 **JSON** 写（JSON 是 YAML 的子集 ⇒ 合法 YAML）。
+  const profileDir = path.join(dir, 'profiles', 'desktop');
+  fs.mkdirSync(profileDir, { recursive: true });
+  fs.writeFileSync(path.join(profileDir, 'cordis.patch.yml'), JSON.stringify([
+    { id: 'dsh-tool-visibility', config: { narrow: true, mainAgentReadOnly: false } },
+  ], null, 2), 'utf8');
+  // ② 假的 yaml 包：这个 fixture 的配置是 JSON 写的 YAML ⇒ 直接 JSON.parse 就够。
+  //   （放在 fixture 根的 node_modules 里 ⇒ 脚本按「profile 目录往上找」能找得到。）
+  const yamlDir = path.join(dir, 'node_modules', 'yaml');
+  fs.mkdirSync(yamlDir, { recursive: true });
+  fs.writeFileSync(path.join(yamlDir, 'package.json'),
+    JSON.stringify({ name: 'yaml', version: '0.0.0-fixture', main: 'index.js' }), 'utf8');
+  fs.writeFileSync(path.join(yamlDir, 'index.js'), 'exports.parse = (text) => JSON.parse(text);\n', 'utf8');
+  // ③ runtime.json：插件自己写的读数（收窄指纹 = visible / collectible）。
+  const dataDir = path.join(dir, 'storages', 'dsh-tool-visibility');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const total = spec.visible.length + spec.collectible.length;
+  fs.writeFileSync(path.join(dataDir, 'runtime.json'), JSON.stringify({
+    at: '2026-12-13T00:00:00.000Z',
+    version: '0.1.4',
+    diagnose: {
+      restrictApplied: 1,
+      denyCount: spec.collectible.length,
+      keptCount: spec.visible.length,
+      restrictFailed: null,
+      restrictSkipReason: null,
+      agentsInstalled: 1,
+      protectBreakdown: {
+        at: '2026-12-13T00:00:00.000Z',
+        agentId: 'fixture-agent',
+        total,
+        visibleCount: spec.visible.length,
+        collectibleCount: spec.collectible.length,
+        visible: spec.visible,
+        collectible: spec.collectible,
+        counts: {
+          total, resident: spec.visible.length, hidden: spec.collectible.length,
+          unrestrictable: 0, extraVisible: 0, universeCount: total, equationHolds: true,
+        },
+      },
+    },
+  }, null, 2), 'utf8');
+  // ④ 会话归档：主代理会话 + 若干条 request/header（宿主真正发给模型的工具表）。
+  const lines = [
+    JSON.stringify({ type: 'session', id: 'fixture-session', delegationDepth: 0 }),
+    ...spec.tables.map((names, index) => JSON.stringify({
+      type: 'request/header',
+      seq: index + 1,
+      time: 1765000000000 + index * 1000,
+      data: { reason: 'series', header: { tools: names.map((name) => ({ name })) } },
+    })),
+  ];
+  const payload = Buffer.from(`${lines.join('\n')}\n`, 'utf8');
+  const sessionDir = path.join(dir, 'sessions', 'fixture-session');
+  fs.mkdirSync(sessionDir, { recursive: true });
+  fs.writeFileSync(path.join(sessionDir, 'session.v4.jsonl.zstd'), zlib.zstdCompressSync(payload));
+  return { profileDir };
+}
+
+/** 跑一次真机自检脚本（对着 fixture 造的假真机）。 */
+function runLiveNarrow(dir, profileDir) {
+  const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'verify-live-narrow.mjs');
+  const result = spawnSync(process.execPath, [script], {
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+    env: { ...process.env, DSH_HOME: dir, DSH_PROFILE_DIR: profileDir },
+  });
+  return { status: result.status, out: `${result.stdout ?? ''}${result.stderr ?? ''}` };
+}
+
+// ★ 夹具用的两张表（照着真机读数造出「巧合同数但集合不同」的那个坑）：
+//   visible    = 4 个（含两个元工具）；collectible = 3 个 ⇒ universe = 7 个；
+//   全量表     = visible 去掉两个元工具（2）+ collectible（3）+ 两个宿主自带的（2）= **也是 7 个**。
+const FIX_VISIBLE = ['tool_visibility_list', 'tool_visibility_invoke', 'edit', 'write'];
+const FIX_COLLECTIBLE = ['read', 'pwsh', 'grep'];
+const FIX_FULL = [
+  'edit', 'write',            // 全量表里有、但收窄后的表里没有元工具（真机同款缺口）
+  ...FIX_COLLECTIBLE,
+  'send_message', 'subagent', // 全量表多出来的两个（真机同款）
+];
+
+// ── ⑦.1 假红陷阱：最新一条是「全量表」，脚本必须**认**出收窄后的那张 ──
+{
+  const dir = path.join(tempDir, 'fixture-false-red');
+  const { profileDir } = buildFakeHost(dir, {
+    tables: [FIX_VISIBLE, FIX_FULL],
+    visible: FIX_VISIBLE,
+    collectible: FIX_COLLECTIBLE,
+  });
+  const run = runLiveNarrow(dir, profileDir);
+  check('假红夹具：自检整体通过（退出码 0）', run.status === 0, `退出码=${run.status}\n${run.out}`);
+  check('假红夹具：元工具断言判绿（没有把「最新那条全量表」当成收窄后的表）',
+    run.out.includes('元工具必须在模型工具表里 —— 2 个全在'),
+    run.out.split('\n').filter((l) => l.includes('元工具必须在模型工具表里')).join(' | '));
+  check('假红夹具：认出的是收窄后的那张表（4 个），不是最新那条全量表（7 个）',
+    run.out.includes(`与收窄状态匹配的工具表：${FIX_VISIBLE.length} 个`),
+    run.out.split('\n').filter((l) => l.includes('与收窄状态匹配的工具表')).join(' | '));
+  check('假红夹具的前提：最新那条确实是「全量表」（7 个，缺两个元工具）',
+    run.out.includes('当前请求头工具数：7'),
+    run.out.split('\n').filter((l) => l.includes('当前请求头工具数')).join(' | '));
+}
+
+// ── ⑦.2 认不到表：跳过并说明，**不判红** ──
+{
+  const dir = path.join(tempDir, 'fixture-no-match');
+  const { profileDir } = buildFakeHost(dir, {
+    tables: [FIX_FULL],
+    visible: FIX_VISIBLE,
+    collectible: FIX_COLLECTIBLE,
+  });
+  const run = runLiveNarrow(dir, profileDir);
+  check('认不到表的夹具：自检整体通过（跳过不算红）', run.status === 0, `退出码=${run.status}\n${run.out}`);
+  check('认不到表的夹具：元工具断言是「跳过并说明」，不是判红',
+    run.out.includes('（跳过：') && run.out.includes('元工具必须在模型工具表里 —— （跳过：'),
+    run.out.split('\n').filter((l) => l.includes('元工具必须在模型工具表里')).join(' | '));
+  check('认不到表的夹具：元工具断言没有任何「不过」行',
+    !run.out.includes('[不过] 元工具必须在模型工具表里'),
+    run.out.split('\n').filter((l) => l.includes('元工具必须在模型工具表里')).join(' | '));
+}
 
 finish('registry-line 自检');
