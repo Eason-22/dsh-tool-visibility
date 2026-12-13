@@ -723,8 +723,13 @@ function packFileList(root) {
     return { ok: false, files: [], reason: `npm pack --dry-run 退出码 ${res.status}${err ? '（' + err + '）' : ''}` };
   }
   let parsed = null;
+  const stdout = String(res.stdout || '');
+  // ★ npm 偶尔会在 JSON 前面先打几行 notice（deprecation 之类）⇒ 取第一个 '[' 到最后一个 ']' 那一段来解析。
+  const from = stdout.indexOf('[');
+  const to = stdout.lastIndexOf(']');
+  const jsonText = from >= 0 && to > from ? stdout.slice(from, to + 1) : stdout;
   try {
-    parsed = JSON.parse(res.stdout || '[]');
+    parsed = JSON.parse(jsonText || '[]');
   } catch (error) {
     return { ok: false, files: [], reason: `npm pack --dry-run 的输出不是 JSON：${error.message}` };
   }
