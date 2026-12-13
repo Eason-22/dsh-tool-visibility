@@ -8,7 +8,10 @@
 #   红的是「环境不具备」，不是「代码坏了」—— 那种红留在 CI 里只会让人忽略 CI。
 #     verify-live-narrow  —— 要 runtime.json（宿主真的收窄过一次）+ 会话归档里的 request/header
 #     verify-protect-list  —— 要宿主真实的工具表（要定位到装着本插件的 profile/node_modules）
-#   这两条在维护者的机器上跑 `npm test`（52 条全跑，退出码非 0 即不过）。
+#   这两条在维护者的机器上跑 `npm test`（**全部**自检都跑，退出码非 0 即不过）。
+#   ★ 这里**不写条数**：条数每加一条自检就得改一遍，改漏一处就是一句假话 ——
+#     「本插件现在有 N 条自检」这个数字由 scripts/verify-artifact-freshness.mjs
+#     里的「文档条数守卫」守着（文档里写的条数与磁盘上真实条数必须一致）。
 #
 # ★ 排除名单必须与本文件一起改：宿主条件变了（CI 能拿到宿主了）就把这两条加回来。
 #
@@ -54,7 +57,6 @@ EXCLUDED="verify-host-link.mjs"
 # 实测下面这些在干净 runner 上会挂，全部是「读本机 DSH 数据 / profile」而不是「代码坏了」：
 #   verify-live-narrow          —— 要宿主真的收窄过一次（runtime.json）
 #   verify-protect-list         —— 要宿主真实的工具表
-#   verify-artifact-freshness   —— 读 ~/.dsh 下的判定表
 #   verify-host-table-epoch     —— 读宿主工具表的历史
 #   verify-config-schema        —— 读 profile 的 cordis.patch.yml
 #   verify-default-all-resident —— 读 profile 配置判断默认常驻
@@ -62,8 +64,16 @@ EXCLUDED="verify-host-link.mjs"
 #   verify-ownership-live       —— 要宿主真实的归属数据
 #   verify-package-origin ⑤-a   —— 要真装着那个插件才能读到它自己声明的工具名
 #   verify-volatile-form        —— 读宿主写下的运行期读数
-# 本地 `npm test` 仍然跑全部 52 条（不跳），宿主条件变了就把它们加回来。
-HOST_ONLY="verify-live-narrow.mjs verify-protect-list.mjs verify-artifact-freshness.mjs verify-host-table-epoch.mjs verify-config-schema.mjs verify-default-all-resident.mjs verify-profile-overlay.mjs verify-ownership-live.mjs verify-package-origin.mjs verify-volatile-form.mjs"
+# 本地 `npm test` 仍然跑全部自检（不跳），宿主条件变了就把它们加回来。
+#
+# ★★ verify-artifact-freshness **不在**这份名单里（2026-12-13，t18）：
+#   它比的是「产物（lib/client.js）里的指纹」与「**产物自己的源码**」——
+#   两边都在仓里（CI 在跑自检之前已经构建过一次产物），**不读本机 DSH 数据**
+#   ⇒ 干净的 runner 上照样能跑 ⇒ 继续把它放在 HOST_ONLY 里，就是把一条
+#   **能在 CI 上执行的检查**白名单掉了（这条门本来就该在 CI 上必然执行）。
+#   ★ 它读的那份「磁盘上的判定表」在干净的 runner 上**没有** ⇒ 那半边会判成
+#     「没法核对（不是过期）」⇒ 只提醒不判红（脚本自己的三档判定，见脚本头）。
+HOST_ONLY="verify-live-narrow.mjs verify-protect-list.mjs verify-host-table-epoch.mjs verify-config-schema.mjs verify-default-all-resident.mjs verify-profile-overlay.mjs verify-ownership-live.mjs verify-package-origin.mjs verify-volatile-form.mjs"
 
 # 失败行的识别口径：与 scripts/run-all-checks.mjs 一致
 #   ^\s*\[FAIL\] —— 带缩进的方括号写法

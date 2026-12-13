@@ -35,7 +35,9 @@
   "scripts": {
     "test": "node scripts/run-all-checks.mjs",
     "build": "node scripts/build-settings-client.mjs",
-    "build:check": "node scripts/build-settings-client.mjs --check"
+    "build:check": "node scripts/build-settings-client.mjs --check",
+    "verify:phase-removal": "node scripts/verify-phase-removal.mjs",
+    "verify:artifact-freshness": "node scripts/verify-artifact-freshness.mjs"
   },
   "dsh": {
     "bundle": {
