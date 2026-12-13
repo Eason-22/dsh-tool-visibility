@@ -161,6 +161,16 @@ function checkLedger(root) {
     if (entry.status === '证实' && !entry.evidence) {
       problems.push(`账本 ${entry.id} 记成「证实」却没有证据文件`);
     }
+    // ★ 账本只放「证据与命令」——**不许塞本机专属路径**（绝对路径 / 用户目录 / 端口）。
+    //   那些属于证据文件；账本指过去就行。
+    const machinePath = entry.evidence.match(/[A-Za-z]:[\\/]|(?:^|\s)~\//);
+    if (machinePath) {
+      problems.push(`账本 ${entry.id} 的证据文件写成了本机绝对路径（${machinePath[0]}）—— 只放仓内相对路径`);
+    }
+    const cmdPath = entry.command.match(/[A-Za-z]:[\\/]|(?:^|\s)~\//);
+    if (cmdPath) {
+      problems.push(`账本 ${entry.id} 的复现命令里写了本机绝对路径（${cmdPath[0]}）—— 用仓内相对路径`);
+    }
   }
 
   const references = scanReferences(root, ledgerFile);
@@ -279,6 +289,20 @@ function mutationChecks() {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 
+  // M4：账本里塞**本机专属路径** ⇒ 必红（账本只放「证据与命令」，不放本机路径）
+  {
+    const tmp = copyForMutation(REPO);
+    const file = path.join(tmp, 'docs', 'measurements', path.basename(ledgerFile));
+    const before = fs.readFileSync(file, 'utf8');
+    const m = target
+      ? mutateEntry(before, target.id, (block) => block.map((l) => l.replace(/^(\s*[-*]\s*\*\*证据文件\*\*\s*[:：]\s*)`[^`]+`\s*$/, '$1`C:\\Users\\<本机用户>\\.dsh\\storages\\x.md`')))
+      : { text: before, changed: false };
+    fs.writeFileSync(file, m.text, 'utf8');
+    const r = checkLedger(tmp);
+    results.push({ id: 'M4', ok: m.changed && !r.ok, problems: r.problems, target: target && target.id });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
   return results;
 }
 
@@ -292,6 +316,7 @@ console.log(`代码与文档里的引用：${result.counts.references} 处`);
 check('账本在 docs/measurements/ 里找得到（带自认标记）', result.counts.entries > 0 || result.problems.length === 0, result.problems[0] || '');
 check('账本里每条都有状态 / 证据文件 / 复现命令 / 机器与时刻', !result.problems.some((p) => p.includes('没有写')), result.problems.filter((p) => p.includes('没有写')).join(' | '));
 check('账本里引用的证据文件都真实存在', !result.problems.some((p) => p.includes('证据文件不存在')), result.problems.filter((p) => p.includes('证据文件不存在')).join(' | '));
+check('账本里没有本机专属路径（只放「证据与命令」）', !result.problems.some((p) => p.includes('本机绝对路径')), result.problems.filter((p) => p.includes('本机绝对路径')).join(' | '));
 check('所有 RC-id 引用都能在账本里找到', !result.problems.some((p) => p.includes('但账本里没有这一条')), result.problems.filter((p) => p.includes('但账本里没有这一条')).join(' | '));
 check('被引用的根因条目状态都是「证实」（未证实/已否证不许传播）', !result.problems.some((p) => p.includes('不许被当成根因引用')), result.problems.filter((p) => p.includes('不许被当成根因引用')).join(' | '));
 
