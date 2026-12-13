@@ -1520,6 +1520,91 @@ printSection('⑩ 缓存签名覆盖所有影响可见集的配置项（逐项�
   }
 }
 
+/* ═══════════════ ⑪ 解信封（P0，2026-12-13） ═══════════════
+ *
+ * 用户报障（别的会话）：代理通道**不可用**，用户被迫关掉插件。
+ * 真机形状：宿主重启后会把**整条调用记录**当入参递进来 ——
+ *   args = { tool: 'tool_visibility_invoke', arguments: { tool: '<真正目标>', arguments: {...} } }
+ * 旧代码看到「外层 tool 是本工具名、arguments 里又有一个 tool」⇒ 判成「调用方填错形状」并拒绝。
+ * ⇒ 现在能拆就拆（并记诊断 invokeEnvelopeUnwrapped / lastInvokeEnvelope），拆不开才报形状错。
+ *
+ * 这一节钉四件事：对象 / 字符串 / **Envelope 形状必须解成功** / 真错仍拦且文案照旧。
+ */
+
+if (ownInvoke) {
+  const callProxy = async (input) => {
+    const before = ownHost.executeCalls.length;
+    const res = await ownInvoke.execute(input, { agent: ownAgent, signal: new AbortController().signal });
+    return { res, ran: ownHost.executeCalls.length > before };
+  };
+
+  // ① 对象形式
+  const objForm = await callProxy({ tool: GHOST_TOOL, arguments: {} });
+  check(
+    '⑪.1 arguments 是**对象** ⇒ 代理成功（下游真的跑了）',
+    objForm.res?.ok === true && objForm.ran === true,
+    'ok=true 且下游执行入口 +1',
+    `ok=${JSON.stringify(objForm.res?.ok)}，下游跑了=${objForm.ran}`,
+  );
+
+  // ② 字符串形式
+  const strForm = await callProxy({ tool: GHOST_TOOL, arguments: '{}' });
+  check(
+    '⑪.2 arguments 是 **JSON 字符串** ⇒ 同样成功（老调用方不被打破）',
+    strForm.res?.ok === true && strForm.ran === true,
+    'ok=true 且下游执行入口 +1',
+    `ok=${JSON.stringify(strForm.res?.ok)}，下游跑了=${strForm.ran}`,
+  );
+
+  // ③ Envelope 形状 —— P0 的正主
+  const envelopeForm = await callProxy({
+    tool: META_TOOLS[0],
+    arguments: { tool: GHOST_TOOL, arguments: {} },
+  });
+  const envelopeText = String(envelopeForm.res?.note || envelopeForm.res?.detail || envelopeForm.res?.text || '');
+  check(
+    '⑪.3 **Envelope 形状**（外层 tool=本工具名、arguments 里再带 tool）⇒ **解信封成功**，不得报「形状不对」',
+    envelopeForm.res?.ok === true && envelopeForm.ran === true && !envelopeText.includes('形状不对'),
+    'ok=true、下游跑了、文案里没有「形状不对」',
+    `ok=${JSON.stringify(envelopeForm.res?.ok)}，下游跑了=${envelopeForm.ran}，文案=${envelopeText.slice(0, 80) || '（空）'}`,
+  );
+
+  // ④ 真正写错的形状 —— 仍然被拦，文案照旧
+  const brokenForm = await callProxy({
+    tool: META_TOOLS[0],
+    arguments: { tool: META_TOOLS[0] },   // 自指：内层目标就是外层工具自己
+  });
+  const brokenNote = String(brokenForm.res?.note || '');
+  check(
+    '⑪.4 真正写错的形状（自指：arguments.tool 还是外层工具名）⇒ **仍然被拦**且文案照旧',
+    brokenForm.res?.ok === false && brokenForm.ran === false
+      && brokenNote.includes('形状不对')
+      && brokenNote.includes('不是外层工具自己'),
+    'ok=false、下游没跑、文案仍是「形状不对 … 不是外层工具自己」',
+    `ok=${JSON.stringify(brokenForm.res?.ok)}，下游跑了=${brokenForm.ran}，文案=${brokenNote.slice(0, 80) || '（空）'}`,
+  );
+} else {
+  check('⑪ 解信封四条回归', false, '能跑（有代理工具）', ownApplyError || '（没有代理工具）');
+}
+
+/* —— 静态：诊断计数不再静默默认 —— */
+{
+  const src = fs.readFileSync(INDEX_PATH, 'utf8');
+  check(
+    '⑪.5 解信封的计数**没有** \`|| 0\` 静默默认（初值在开机字面量里，直接 \`+= 1\`）',
+    src.includes('runtime.diagnose.invokeEnvelopeUnwrapped += 1')
+      && !src.includes('invokeEnvelopeUnwrapped || 0'),
+    '有 \`+= 1\`、没有 \`|| 0\`',
+    src.includes('runtime.diagnose.invokeEnvelopeUnwrapped += 1') ? '有 += 1' : '缺 += 1',
+  );
+  check(
+    '⑪.6 两个诊断键的初值写在开机字面量里（invokeEnvelopeUnwrapped: 0 / lastInvokeEnvelope: null）',
+    /invokeEnvelopeUnwrapped: 0,/.test(src) && /lastInvokeEnvelope: null,/.test(src),
+    '初值在字面量里',
+    `invokeEnvelopeUnwrapped: 0 → ${/invokeEnvelopeUnwrapped: 0,/.test(src)}；lastInvokeEnvelope: null → ${/lastInvokeEnvelope: null,/.test(src)}`,
+  );
+}
+
 /* ═══════════════ 收口 ═══════════════ */
 
 finish('verify-proxy-channel');
