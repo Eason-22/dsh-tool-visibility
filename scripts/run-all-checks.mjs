@@ -24,6 +24,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { cleanupIsolatedHome, createIsolatedHome } from './lib/isolation.mjs';
+
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const verbose = process.argv.includes('--verbose');
 
@@ -56,11 +58,21 @@ function outputTail(output, limit) {
 let passed = 0;
 const failed = [];
 
+// ★★ 机制 A（t15）：自检一律在**隔离的 DSH_HOME** 里跑。
+//   为什么：自检脚本在真机上跑时，可能把 mock 假读数写进**生产目录**
+//   （<DSH_HOME>/storages/dsh-tool-visibility）⇒ 真机排查时看到的是假数据（比没有诊断更坏）。
+//   隔离基座见 scripts/lib/isolation.mjs（注入临时 DSH_HOME + 临时 DSH_TOOL_VISIBILITY_DIR；
+//   真机的 sessions/profiles 以只读联接指过去 ⇒ live 类自检照样读得到真机读数）。
+//   「跑完全部自检后生产目录没被自检塞进东西」由 scripts/verify-selftest-isolation.mjs 证明
+//   （它也在这一批里跑 ⇒ 自动纳入，不写死清单）。
+const isolated = createIsolatedHome();
+
 for (const name of files) {
   const started = Date.now();
   const result = spawnSync(process.execPath, [path.join(SCRIPT_DIR, name)], {
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
+    env: isolated.env,          // ★ 自检在隔离的 DSH_HOME 里跑（机制 A 的落地点）
   });
   const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
   // 失败行判定见上面 FAIL_LINE_RE 的注释（老口径 startsWith('FAIL') 抓不到缩进的 [FAIL] 行）
@@ -97,6 +109,7 @@ for (const name of files) {
 }
 
 console.log('');
+cleanupIsolatedHome(isolated);
 console.log(`共 ${files.length} 条自检：通过 ${passed}，失败 ${failed.length}`);
 if (failed.length) {
   console.error('失败的自检：');
