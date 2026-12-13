@@ -131,6 +131,30 @@ const MUTATIONS = [
     // ★ 失败行独有的整句（带「—— 期望 …，实际 …」那一截；只用标签会恒真 ⇒ 假绿）
     expect: '—— 期望 它在可见集里（宿主看得见 ⇒ 模型看得见 ⇒ 必须拦），实际 它不在可见集里（闸门会放行 ⇒ 真机事故重现）',
   },
+  // ── ⑪ 解信封 / 参数转发（2026-12-13，t40 / R32-1、R32-2）──────────────────
+  {
+    name: 'R32-1 把「JSON 字符串解析出来的对象」丢弃（参数静默丢失）',
+    file: 'lib/index.js',
+    // ★ 只动「解析结果落进 callArgs」这一行：字符串分支还在、只是**结果被丢掉**
+    //   （旧断言只看 ok/ran ⇒ 这种丢失它看不出来）。
+    needle: 'if (parsed && typeof parsed === \'object\' && !Array.isArray(parsed)) callArgs = parsed;',
+    comment: '/* 变异：解析结果丢弃 */',
+    expect: '⑪.2 arguments 是 **JSON 字符串**',
+  },
+  {
+    name: 'R32-1 把「对象形式参数」整支关掉（下游收到空参）',
+    file: 'lib/index.js',
+    needle: '} else if (rawArgs && typeof rawArgs === \'object\' && !Array.isArray(rawArgs)) {',
+    comment: '} else if (false) {',
+    expect: '⑪.1 arguments 是**对象**',
+  },
+  {
+    name: 'R32-2 把判据改回 OWN_TOOL_NAMES.has(name)（清单工具也能当信封 ⇒ 越权代理执行）',
+    file: 'lib/index.js',
+    needle: 'if (name === ENVELOPE_OUTER_TOOL && callArgs',
+    comment: 'if (OWN_TOOL_NAMES.has(name) && callArgs',
+    expect: '⑪.3b 把**清单工具名**当信封外层',
+  },
 ];
 
 function runMutationSelfTest() {
@@ -1538,37 +1562,83 @@ if (ownInvoke) {
     return { res, ran: ownHost.executeCalls.length > before };
   };
 
+  // ★★ R32-1（2026-12-13，t40）：**断言转发出去的参数内容**，不是只断言 ok。
+  //   以前 ⑪.1/⑪.2 只断言「ok=true 且下游跑了一次」—— 把 JSON 字符串分支关掉后，
+  //   下游收到的是 `{"name":"ghost_tool","arguments":{}}`（**参数被静默丢弃**），
+  //   断言照样全绿（reviewer 实测：75/75 全绿、exit 0）⇒ 典型的假绿。
+  //   ⇒ 现在给参数里塞一对探针键值，要求它**真的到达下游**。
+  const PROBE_KEY = 'probeKey_t40';
+  const PROBE_VALUE = 'probeValue_t40';
+  const probeArgs = () => ({ [PROBE_KEY]: PROBE_VALUE, limit: 3 });
+  /** 从假宿主记下的最近一次 execute(input) 里取出「转发给下游的参数对象」。 */
+  const lastForwardedArgs = () => {
+    const input = ownHost.executeCalls[ownHost.executeCalls.length - 1];
+    if (!input || typeof input !== 'object') return null;
+    // 三种调用形状都认（批量 calls[] / 单次带 agent / 单次不带 agent）。
+    const first = Array.isArray(input.calls) ? input.calls[0] : input;
+    if (!first || typeof first !== 'object') return null;
+    let raw = first.arguments;
+    if (typeof raw === 'string') {
+      try { raw = JSON.parse(raw); } catch { return null; }
+    }
+    return raw && typeof raw === 'object' ? raw : null;
+  };
+
   // ① 对象形式
-  const objForm = await callProxy({ tool: GHOST_TOOL, arguments: {} });
+  const objForm = await callProxy({ tool: GHOST_TOOL, arguments: probeArgs() });
+  const objForwarded = lastForwardedArgs();
   check(
-    '⑪.1 arguments 是**对象** ⇒ 代理成功（下游真的跑了）',
-    objForm.res?.ok === true && objForm.ran === true,
-    'ok=true 且下游执行入口 +1',
-    `ok=${JSON.stringify(objForm.res?.ok)}，下游跑了=${objForm.ran}`,
+    '⑪.1 arguments 是**对象** ⇒ 代理成功，且**参数真的转发到了下游**（探针键到达）',
+    objForm.res?.ok === true && objForm.ran === true
+      && Boolean(objForwarded) && objForwarded[PROBE_KEY] === PROBE_VALUE,
+    'ok=true、下游跑了、下游收到的参数里有探针键',
+    `ok=${JSON.stringify(objForm.res?.ok)}，下游跑了=${objForm.ran}，转发参数=${JSON.stringify(objForwarded)}`,
   );
 
   // ② 字符串形式
-  const strForm = await callProxy({ tool: GHOST_TOOL, arguments: '{}' });
+  const strForm = await callProxy({ tool: GHOST_TOOL, arguments: JSON.stringify(probeArgs()) });
+  const strForwarded = lastForwardedArgs();
   check(
-    '⑪.2 arguments 是 **JSON 字符串** ⇒ 同样成功（老调用方不被打破）',
-    strForm.res?.ok === true && strForm.ran === true,
-    'ok=true 且下游执行入口 +1',
-    `ok=${JSON.stringify(strForm.res?.ok)}，下游跑了=${strForm.ran}`,
+    '⑪.2 arguments 是 **JSON 字符串** ⇒ 解析后**参数照样到达下游**（不是被静默丢掉）',
+    strForm.res?.ok === true && strForm.ran === true
+      && Boolean(strForwarded) && strForwarded[PROBE_KEY] === PROBE_VALUE,
+    'ok=true、下游跑了、下游收到的参数里有探针键',
+    `ok=${JSON.stringify(strForm.res?.ok)}，下游跑了=${strForm.ran}，转发参数=${JSON.stringify(strForwarded)}`,
   );
 
-  // ③ Envelope 形状 —— P0 的正主
+  // ③ Envelope 形状 —— P0 的正主（补「内层 arguments 被转发」断言）
   const envelopeForm = await callProxy({
     tool: META_TOOLS[0],
-    arguments: { tool: GHOST_TOOL, arguments: {} },
+    arguments: { tool: GHOST_TOOL, arguments: probeArgs() },
   });
   const envelopeText = String(envelopeForm.res?.note || envelopeForm.res?.detail || envelopeForm.res?.text || '');
+  const envForwarded = lastForwardedArgs();
   check(
-    '⑪.3 **Envelope 形状**（外层 tool=本工具名、arguments 里再带 tool）⇒ **解信封成功**，不得报「形状不对」',
-    envelopeForm.res?.ok === true && envelopeForm.ran === true && !envelopeText.includes('形状不对'),
-    'ok=true、下游跑了、文案里没有「形状不对」',
-    `ok=${JSON.stringify(envelopeForm.res?.ok)}，下游跑了=${envelopeForm.ran}，文案=${envelopeText.slice(0, 80) || '（空）'}`,
+    '⑪.3 **Envelope 形状**（外层 tool=本工具名、arguments 里再带 tool）⇒ **解信封成功**，且**内层 arguments 被转发到下游**',
+    envelopeForm.res?.ok === true && envelopeForm.ran === true && !envelopeText.includes('形状不对')
+      && Boolean(envForwarded) && envForwarded[PROBE_KEY] === PROBE_VALUE,
+    'ok=true、下游跑了、文案里没有「形状不对」、下游收到的参数里有探针键',
+    `ok=${JSON.stringify(envelopeForm.res?.ok)}，下游跑了=${envelopeForm.ran}，转发参数=${JSON.stringify(envForwarded)}，文案=${envelopeText.slice(0, 60) || '（空）'}`,
   );
 
+  // ③-b ★★ R32-2（t40）：判据收紧 —— **拿清单工具的名字当信封外壳，不许代执行内层工具**。
+  //   ★ 越权的真实形状：调**代理工具**、但把 `tool` 填成 `tool_visibility_list`（另一个元工具名）、
+  //     再把真目标埋在 `arguments` 里 —— 旧判据 OWN_TOOL_NAMES.has(name) 认得这个名字 ⇒ 解封、
+  //     真的去执行内层工具（清单工具本该只列清单）。
+  //   ⇒ 新判据要求外层**必须**是 tool_visibility_invoke ⇒ 这一调用走「形状不对」拒绝，下游一次不跑。
+  const LIST_TOOL_NAME = 'tool_visibility_list';
+  const launderForm = await callProxy({
+    tool: LIST_TOOL_NAME,
+    arguments: { tool: GHOST_TOOL, arguments: probeArgs() },
+  });
+  const launderText = String(launderForm.res?.note || launderForm.res?.detail || launderForm.res?.text || '');
+  check(
+    '⑪.3b 把**清单工具名**当信封外层（真目标埋在 arguments 里）⇒ **不得**代执行内层工具（下游一次都没跑）',
+    launderForm.res?.ok === false && launderForm.ran === false
+      && launderText.includes('形状不对'),
+    'ok=false、下游一次没跑、文案是「形状不对」',
+    `ok=${JSON.stringify(launderForm.res?.ok)}，下游跑了=${launderForm.ran}，文案=${launderText.slice(0, 70) || '（空）'}`,
+  );
   // ④ 真正写错的形状 —— 仍然被拦，文案照旧
   const brokenForm = await callProxy({
     tool: META_TOOLS[0],
@@ -1587,6 +1657,27 @@ if (ownInvoke) {
   check('⑪ 解信封四条回归', false, '能跑（有代理工具）', ownApplyError || '（没有代理工具）');
 }
 
+  // ③-c ★★ R32-5（t40）：**参数类型不对就明说**，不许静默当空参。
+  const typeCases = [
+    { label: '数组', value: [1, 2, 3], expectWord: '类型不对' },
+    { label: '数字', value: 123, expectWord: '类型不对' },
+    { label: '不合法 JSON 字符串', value: '{not json', expectWord: '不是合法 JSON' },
+  ];
+  for (const c of typeCases) {
+    const before = ownHost.executeCalls.length;
+    const bad = await ownInvoke.execute(
+      { tool: GHOST_TOOL, arguments: c.value },
+      { agent: ownAgent, signal: new AbortController().signal },
+    );
+    const ran = ownHost.executeCalls.length > before;
+    const noteText = String(bad?.note || bad?.detail || bad?.text || '');
+    check(
+      `⑪.3c arguments 是**${c.label}** ⇒ 明确报错（不许静默当空参）+ 下游一次都不跑`,
+      bad?.ok === false && ran === false && noteText.includes(c.expectWord),
+      `ok=false、下游没跑、文案含「${c.expectWord}」`,
+      `ok=${JSON.stringify(bad?.ok)}，下游跑了=${ran}，文案=${noteText.slice(0, 70) || '（空）'}`,
+    );
+  }
 /* —— 静态：诊断计数不再静默默认 —— */
 {
   const src = fs.readFileSync(INDEX_PATH, 'utf8');
