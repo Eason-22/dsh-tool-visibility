@@ -1385,6 +1385,15 @@ const SELECTION_F = { hiddenTools: ['alpha_four'] };
 const fakeRouteCtx = {
   webServer: { register: () => {} },
   connection: { requestRejection: () => undefined },
+  // ★★ 2026-12-13（t29）：**名单只有一份** —— 路由的主名单 = 宿主此刻的工具表。
+  //   夹具必须给出这张表（注册表线最小的形状），否则路由会判「快照不可用」，
+  //   可收/不可收两份名单都会被过滤成空（那是**对的**，夹具得跟上）。
+  tools: {
+    getAll: () => ['alpha_one', 'alpha_two', 'alpha_three', 'alpha_four', 'beta_one', 'beta_two']
+      .map((name) => ({ name })),
+    get: (name) => ['alpha_one', 'alpha_two', 'alpha_three', 'alpha_four', 'beta_one', 'beta_two']
+      .map((n2) => ({ name: n2 })).find((d) => d.name === name),
+  },
 };
 const fakeRoute = registerSettingsRoute({
   ctx: fakeRouteCtx,

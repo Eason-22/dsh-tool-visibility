@@ -44,6 +44,13 @@ import { fileURLToPath } from 'node:url';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+// ★ 2026-12-13（t29）：变异自测（--mutate）—— 证明这套守卫**真的咬得住**。
+//   两种改坏方式都必须红；注入只发生在临时副本里，真仓一个字不改。
+if (process.argv.includes('--mutate')) {
+  await runNameListMutations();
+  process.exit(process.exitCode ?? 0);
+}
+
 /**
  * 落盘归属的**夹具目录**（自检专用）。
  *
@@ -119,7 +126,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 /* ── mock：一个像样的宿主 ctx（带 webServer / configEditor）──────────────── */
 
-function makeHost({ withWebServer = true } = {}) {
+function makeHost({ withWebServer = true, toolNames = null } = {}) {
   const editCalls = [];
   const registered = [];
   const entry = {
@@ -136,7 +143,17 @@ function makeHost({ withWebServer = true } = {}) {
     },
   };
   const webServer = { register: (route) => { registered.push(route); } };
+  // ★ 2026-12-13（t29）：夹具要能给出「宿主此刻的工具表」——
+  //   路由现在**只认这一份**（快照派生的主名单）；没有它就只能报「快照不可用」。
+  //   形状用注册表线最小的那种（detectHostLine 认 getAll/get）。
+  const fakeTools = Array.isArray(toolNames)
+    ? {
+      getAll: () => toolNames.map((name) => ({ name })),
+      get: (name) => toolNames.map((n2) => ({ name: n2 })).find((d) => d.name === name),
+    }
+    : null;
   const ctx = {
+    ...(fakeTools ? { tools: fakeTools } : {}),
     get: (key) => {
       if (key === 'configEditor') return editor;
       if (key === 'webServer') return withWebServer ? webServer : undefined;
@@ -382,7 +399,7 @@ const FAKE_LIVE = {
   verdicts: { 'fa-pkg-live': 'owner' },
 };
 
-const liveHost = makeHost({ withWebServer: true });
+const liveHost = makeHost({ withWebServer: true, toolNames: FAKE_LIVE.hostToolNames });
 registerSettingsRoute({
   ctx: liveHost.ctx,
   // ★ 落盘兜底读夹具目录（不读真机目录 ⇒ 自检稳定）。
@@ -402,14 +419,18 @@ check('ownership 的形状就是那五个键（不多不少）',
   JSON.stringify(Object.keys(liveBody.ownership || {}).sort())
   === JSON.stringify([...OWNERSHIP_FIELDS].sort()),
   JSON.stringify(Object.keys(liveBody.ownership || {})));
-check('ownership.hostToolNames **含**宿主此刻注册着的工具名（并集口径）',
-  Array.isArray(liveBody.ownership?.hostToolNames)
-  && FAKE_LIVE.hostToolNames.every((name) => liveBody.ownership.hostToolNames.includes(name)),
+// ★★ 2026-12-13（t29）：**名单只有一份**（快照派生的那份）——逐名相等，不是并集。
+check('ownership.hostToolNames **逐名等于**宿主此刻的工具表（唯一名单，不是并集）',
+  JSON.stringify([...(liveBody.ownership?.hostToolNames || [])].sort())
+  === JSON.stringify([...FAKE_LIVE.hostToolNames].sort()),
   JSON.stringify(liveBody.ownership?.hostToolNames));
-check('ownership.hostToolNames **含**落盘那份的工具名（兜底并集，只多不少）',
+check('落盘缓存里的名字**不许**混进名单（兜底已删）',
   Array.isArray(liveBody.ownership?.hostToolNames)
-  && liveBody.ownership.hostToolNames.includes(FIXTURE_TOOL),
+  && !liveBody.ownership.hostToolNames.includes(FIXTURE_TOOL),
   JSON.stringify(liveBody.ownership?.hostToolNames));
+check('名单来源标成 live（这一轮有快照）',
+  liveBody.ownership?.namesSource === 'live' && liveBody.namesSource === 'live',
+  JSON.stringify({ ownership: liveBody.ownership?.namesSource, top: liveBody.namesSource }));
 check('ownership.tools 是「工具 → 包」的真归属',
   liveBody.ownership?.tools?.live_alpha === 'fa-pkg-live',
   JSON.stringify(liveBody.ownership?.tools));
@@ -438,16 +459,21 @@ emptyHost.registered[0].handler(emptyReq, emptyRes);
 const emptyBody = emptyRes.json();
 check('宿主没有归属表时 GET 仍然 200（不报错、不挡页面）',
   emptyRes.statusCode === 200 && emptyBody.ok === true, `${emptyRes.statusCode} ${emptyRes.body}`);
-check('宿主没有归属表时**退回落盘归属**（工具表非空，不是空表）',
-  Boolean(emptyBody.ownership)
-  && emptyBody.ownership.hostToolNames.length > 0
-  && emptyBody.ownership.hostToolNames.includes(FIXTURE_TOOL),
-  JSON.stringify(emptyBody.ownership?.hostToolNames));
-check('宿主没有归属表时「工具 → 包」的映射也来自落盘那份',
-  emptyBody.ownership?.tools?.[FIXTURE_TOOL] === FIXTURE_PACKAGE,
+// ★★ 2026-12-13（t29）：**没有在线会话 ⇒ 显式标注不可用，不许拿缓存顶上**。
+check('没有工具表时 GET 仍然 200（页面不崩）',
+  emptyRes.statusCode === 200 && emptyBody.ok === true, `${emptyRes.statusCode} ${emptyRes.body}`);
+check('没有工具表时名单为空 + 显式标 unavailable（**不拿缓存顶上**）',
+  emptyBody.ownership?.namesSource === 'unavailable'
+  && Array.isArray(emptyBody.ownership?.hostToolNames)
+  && emptyBody.ownership.hostToolNames.length === 0
+  && emptyBody.namesSource === 'unavailable',
+  JSON.stringify({ namesSource: emptyBody.ownership?.namesSource, names: emptyBody.ownership?.hostToolNames }));
+check('没有工具表时缓存里的名字一个都不出现（工具映射也为空）',
+  !emptyBody.ownership?.hostToolNames?.includes(FIXTURE_TOOL)
+  && Object.keys(emptyBody.ownership?.tools || {}).length === 0,
   JSON.stringify(emptyBody.ownership?.tools));
-check('宿主没有归属表时「可被收」名单也非空（页面照样能标）',
-  Array.isArray(emptyBody.restrictableNames) && emptyBody.restrictableNames.length > 0,
+check('没有工具表时可收名单是空数组（不是「全集减一下」凑出来的）',
+  Array.isArray(emptyBody.restrictableNames) && emptyBody.restrictableNames.length === 0,
   JSON.stringify(emptyBody.restrictableNames));
 
 /* ── 9-b. 「不可取消」那份名单：路由**只递不算**（2026-12-13，t28） ─────────── */
@@ -462,10 +488,12 @@ console.log('⑨-b 「宿主不让收」那份名单：路由原样递判定层�
  *   ⇒ 现在**判据只有一份**（判定层算的，与可收名单同一次计算、同一个作用域）。
  *   ★ 下面两份名单**故意不同源** ⇒ 路由若自己相减，回包里的名单就与注入的那份不同 ⇒ 立刻红。
  */
-const JUDGED_NAMES = ['judged_alpha', 'judged_beta'];
-const RESTRICTABLE_NAMES = ['live_alpha', 'live_beta', 'live_gamma'];
+// ★ 2026-12-13（t29）：判定层那份名单**必须是主名单的子集**（逐名过滤）——
+//   所以夹具里它也得取自同一张工具表（live_*），否则路由会把它过滤掉（这正是守卫要的）。
+const JUDGED_NAMES = ['live_gamma'];
+const RESTRICTABLE_NAMES = ['live_alpha', 'live_beta'];
 
-const judgedHost = makeHost({ withWebServer: true });
+const judgedHost = makeHost({ withWebServer: true, toolNames: FAKE_LIVE.hostToolNames });
 registerSettingsRoute({
   ctx: judgedHost.ctx,
   dataDir: FIXTURE_DIR,
@@ -507,7 +535,7 @@ check('诊断落盘里点名这份名单（payloadUnrestrictable = 拿到几个�
   JSON.stringify({ payloadUnrestrictable: judgedDiag?.payloadUnrestrictable }));
 
 // ★ 没拿到（判定层还没算过 / 老宿主没这个字段）⇒ 回包是 null（**不是空数组**）。
-const noJudgedHost = makeHost({ withWebServer: true });
+const noJudgedHost = makeHost({ withWebServer: true, toolNames: FAKE_LIVE.hostToolNames });
 registerSettingsRoute({
   ctx: noJudgedHost.ctx,
   dataDir: FIXTURE_DIR,
@@ -527,7 +555,7 @@ check('判定层没给名单 ⇒ 回包是 null（「没拿到」，**不是**�
   JSON.stringify(noJudgedBody?.unrestrictableNames));
 
 // ★ 判定层说「0 个」⇒ 回包是**空数组**（与「没拿到」分得开）。
-const zeroJudgedHost = makeHost({ withWebServer: true });
+const zeroJudgedHost = makeHost({ withWebServer: true, toolNames: FAKE_LIVE.hostToolNames });
 registerSettingsRoute({
   ctx: zeroJudgedHost.ctx,
   dataDir: FIXTURE_DIR,
@@ -652,6 +680,250 @@ check('统计榜里是**工具名**（不依赖归属）',
   Boolean(statsWithoutOwnership?.top?.[0]?.name)
   && typeof statsWithoutOwnership.top[0].name === 'string',
   JSON.stringify(statsWithoutOwnership?.top?.slice(0, 3)));
+
+/* ── ⑬ 名单只有一份（2026-12-13，t29）────────────────────────────────────── */
+
+console.log('');
+console.log('⑬ 名单只有一份：主名单 = 快照；其余名单必须是它的子集；缓存多出的名字不出现不计数');
+
+/*
+ * ★ 这一节守的是**事故类别**（这轮所有名单类 bug 的同一个根因）：
+ *   「多个真相并存」—— 页面用三份并集（真机 129）、判定层用同一作用域（117），
+ *   一相减就冒出 12~31 个幽灵名字，全被标成「DSH 不让藏」。
+ *   ⇒ 判据：**只有一份**主名单（快照派生的），其余名单必须是它的子集；
+ *     缓存/归属里多出来的名字**不出现、不计数**。
+ */
+
+// 夹具：落盘归属 + 运行时归属里塞 5 个「快照里不存在」的幽灵名字。
+const PHANTOM_NAMES = ['ghost_one', 'ghost_two', 'ghost_three', 'ghost_four', 'ghost_five'];
+const PHANTOM_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-settings-route-phantom-'));
+fs.writeFileSync(path.join(PHANTOM_DIR, 'tool-ownership.json'), JSON.stringify({
+  version: 3,
+  tools: Object.fromEntries(PHANTOM_NAMES.map((name) => [name, 'ghost-pkg'])),
+  hostPackageTools: {},
+  hostToolNames: [...PHANTOM_NAMES],
+  verdicts: { 'ghost-pkg': 'owner' },
+  degraded: false,
+}), 'utf8');
+
+const phantomHost = makeHost({ withWebServer: true, toolNames: FAKE_LIVE.hostToolNames });
+registerSettingsRoute({
+  ctx: phantomHost.ctx,
+  dataDir: PHANTOM_DIR,
+  current: {},
+  packageName: 'dsh-tool-visibility',
+  // 运行时归属也带幽灵名字（两条缓存路径都塞满）。
+  getOwnership: () => ({
+    ...FAKE_LIVE,
+    tools: { ...FAKE_LIVE.tools, ...Object.fromEntries(PHANTOM_NAMES.map((name) => [name, 'ghost-pkg'])) },
+    hostToolNames: [...FAKE_LIVE.hostToolNames, ...PHANTOM_NAMES],
+  }),
+  // 另外两份名单也故意带上幽灵名字（它们必须被逐名过滤掉）。
+  getRestrictableNames: () => [...RESTRICTABLE_NAMES, ...PHANTOM_NAMES],
+  getUnrestrictableNames: () => [...JUDGED_NAMES, ...PHANTOM_NAMES],
+});
+const phantomReq = makeReq({ method: 'GET' });
+const phantomRes = makeRes();
+phantomHost.registered[0].handler(phantomReq, phantomRes);
+const phantomBody = phantomRes.json();
+const primaryNames = [...(phantomBody?.ownership?.hostToolNames || [])];
+const primarySet = new Set(primaryNames);
+
+check('主名单**逐名等于**快照（幽灵名字一个都进不来）',
+  JSON.stringify([...primaryNames].sort()) === JSON.stringify([...FAKE_LIVE.hostToolNames].sort()),
+  JSON.stringify(primaryNames));
+
+// 「有且只有一个」工具名单字段：payload 里除了**允许的派生名单**（可收/不可收，
+// 它们必须是子集）之外，不许再出现任何「与主名单有交集的名字数组」。
+const ALLOWED_DERIVED = ['restrictableNames', 'unrestrictableNames'];
+const competing = Object.entries(phantomBody || {})
+  .filter(([key, value]) => !ALLOWED_DERIVED.includes(key)
+    && Array.isArray(value)
+    && value.length > 0
+    && value.every((item) => typeof item === 'string')
+    && value.some((item) => primarySet.has(item)))
+  .map(([key]) => key);
+check('payload 里**有且只有一个**工具名单字段（其余名字数组都算并列名单）',
+  competing.length === 0,
+  `并列的名单字段：${JSON.stringify(competing)}`);
+
+const ownershipNameLists = Object.entries(phantomBody?.ownership || {})
+  .filter(([, value]) => Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === 'string'))
+  .map(([key]) => key);
+check('ownership 里也只有一份名字数组（hostToolNames）',
+  JSON.stringify(ownershipNameLists) === JSON.stringify(['hostToolNames']),
+  JSON.stringify(ownershipNameLists));
+
+const subsetOf = (list) => (list || []).every((name) => primarySet.has(name));
+check('可收名单是主名单的**子集**（逐名，多一个就红）',
+  subsetOf(phantomBody?.restrictableNames),
+  `${JSON.stringify(phantomBody?.restrictableNames)} 不在主名单里`);
+check('不可收名单是主名单的**子集**（逐名，多一个就红）',
+  subsetOf(phantomBody?.unrestrictableNames),
+  JSON.stringify(phantomBody?.unrestrictableNames));
+
+const ghostLeaks = [];
+const collectLists = [
+  ['ownership.hostToolNames', phantomBody?.ownership?.hostToolNames],
+  ['restrictableNames', phantomBody?.restrictableNames],
+  ['unrestrictableNames', phantomBody?.unrestrictableNames],
+];
+for (const [label, list] of collectLists) {
+  for (const name of list || []) if (PHANTOM_NAMES.includes(name)) ghostLeaks.push(`${label} 里出现了 ${name}`);
+}
+for (const key of Object.keys(phantomBody?.ownership?.tools || {})) {
+  if (PHANTOM_NAMES.includes(key)) ghostLeaks.push(`ownership.tools 里出现了 ${key}`);
+}
+check('缓存里多出的 5 个名字**不出现在任何名单/映射里**',
+  ghostLeaks.length === 0, ghostLeaks.join('；'));
+
+// 计数也不许把它们算进去：落盘诊断里的读数必须等于快照口径。
+const phantomDiag = JSON.parse(fs.readFileSync(path.join(PHANTOM_DIR, 'settings-route-diag.json'), 'utf8'));
+check('缓存里多出的名字**不计入任何计数**（payloadHostToolNames = 快照条数）',
+  phantomDiag.payloadHostToolNames === FAKE_LIVE.hostToolNames.length,
+  JSON.stringify({ payloadHostToolNames: phantomDiag.payloadHostToolNames, expect: FAKE_LIVE.hostToolNames.length }));
+check('缓存里多出的名字**不计入**工具映射计数（payloadTools = 快照内有归属的那几个）',
+  phantomDiag.payloadTools === Object.keys(FAKE_LIVE.tools).length,
+  JSON.stringify({ payloadTools: phantomDiag.payloadTools, expect: Object.keys(FAKE_LIVE.tools).length }));
+check('诊断里如实记下「按快照丢掉几个」与名单来源',
+  phantomDiag.droppedBySnapshot === PHANTOM_NAMES.length && phantomDiag.namesSource === 'live',
+  JSON.stringify({ droppedBySnapshot: phantomDiag.droppedBySnapshot, namesSource: phantomDiag.namesSource }));
+
+/* ── ⑭ 静态防回潮：页面侧不许再出现「两份名单相减/并集」──────────────────── */
+
+console.log('');
+console.log('⑭ 静态 lint：页面侧不许再出现两份名单相减/并集（函数名 + import 都查）');
+
+/*
+ * ★ 为什么用静态 lint 兜一道：上面那些断言只在**夹具**上跑，
+ *   将来有人在页面里重新写一句 `names.filter(n => !restrictable.includes(n))`，
+ *   夹具未必覆盖得到 —— 但那正是这次误标的写法本身。
+ *   ⇒ 直接扫页面源码（含构建产物）：出现「两份名字名单做差/并」就红。
+ */
+const LINT_FILES = ['lib/settings-page.js', 'lib/client.js'];
+const NAME_LIST_IDS = ['hostToolNames', 'restrictableNames', 'unrestrictableNames', 'knownNames', 'visibleNames'];
+const FORBIDDEN_IDENTIFIERS = ['unrestrictableToolNames'];
+
+function lintPageNameLists() {
+  const hits = [];
+  let scanned = 0;
+  let totalLines = 0;
+  for (const rel of LINT_FILES) {
+    const abs = path.join(REPO, rel);
+    if (!fs.existsSync(abs)) continue;
+    scanned += 1;
+    const source = fs.readFileSync(abs, 'utf8').split(/\r?\n/);
+    totalLines += source.length;
+    source.forEach((line, index) => {
+      const code = line.replace(/\/\/.*$/, '');
+      for (const identifier of FORBIDDEN_IDENTIFIERS) {
+        if (new RegExp('\\b' + identifier + '\\b').test(code)) {
+          hits.push(`${rel}:${index + 1} 出现已删函数名 ${identifier}`);
+        }
+      }
+      const mentionsList = NAME_LIST_IDS.some((id) => code.includes(id));
+      const isDifference = /\.filter\(\s*\(?[^)]*\)?\s*=>\s*!\s*[\w.]*\.(has|includes)\(/.test(code)
+        || /\.filter\([^)]*!\s*[\w.]*\.(has|includes)\(/.test(code);
+      const isUnion = /new Set\(\s*\[[^\]]*\.\.\.[^\]]*\.\.\./.test(code);
+      if (mentionsList && (isDifference || isUnion)) {
+        hits.push(`${rel}:${index + 1} 两份名单相减/并集：${line.trim().slice(0, 90)}`);
+      }
+    });
+  }
+  return { hits, scanned, totalLines };
+}
+
+const lintResult = lintPageNameLists();
+check(`页面侧没有两份名单相减/并集（扫描面：${lintResult.scanned} 个文件 / ${lintResult.totalLines} 行，命中 ${lintResult.hits.length} 处）`,
+  lintResult.hits.length === 0, lintResult.hits.join('；'));
+
+/**
+ * 变异自测：把「名单只有一份」的实现改坏，守卫必须当场红。
+ *
+ * ★ 两处改坏对应这轮事故的两个方向：
+ *   ① 把**落盘缓存的名字并进主名单**（= 以前的三份并集）⇒ 主名单不再是快照、幽灵名字泄漏；
+ *   ② 在 payload 里**多塞一份并列的工具名单**（第二份真相）⇒ 「有且只有一个名单字段」红。
+ *   ★ 注入只在**临时副本**里做（lib/ + scripts/ 复制一份），真仓一个字不改。
+ */
+async function runNameListMutations() {
+  const cp = await import('node:child_process');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-name-list-mutate-'));
+  const copyDir = (from, to) => {
+    fs.mkdirSync(to, { recursive: true });
+    for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+      const src = path.join(from, entry.name);
+      const dst = path.join(to, entry.name);
+      if (entry.isDirectory()) copyDir(src, dst);
+      else if (entry.isFile()) fs.copyFileSync(src, dst);
+    }
+  };
+  const results = [];
+  try {
+    copyDir(path.join(REPO, 'lib'), path.join(tmp, 'lib'));
+    copyDir(path.join(REPO, 'scripts'), path.join(tmp, 'scripts'));
+    // ★ locale 也要带上：lib/settings-page.js 直接 import '../locale/zh.json'。
+    copyDir(path.join(REPO, 'locale'), path.join(tmp, 'locale'));
+    fs.copyFileSync(path.join(REPO, 'package.json'), path.join(tmp, 'package.json'));
+    const routeFile = path.join(tmp, 'lib', 'settings-route.js');
+    const pristine = fs.readFileSync(routeFile, 'utf8');
+    const runCopy = () => cp.spawnSync(process.execPath, [path.join(tmp, 'scripts', 'verify-settings-route.mjs')], {
+      cwd: tmp, encoding: 'utf8', timeout: 300000,
+    });
+
+    // ① 把落盘缓存的名字并回主名单（旧的三份并集行为）
+    {
+      const mutated = pristine.replace(
+        'const names = new Set(snapshotNames || []);',
+        'const names = new Set([...(snapshotNames || []), ...(persisted.hostToolNames || [])]);',
+      );
+      results.push({
+        name: '① 把落盘缓存的名字并回主名单（旧的三份并集）',
+        applied: mutated !== pristine,
+        run: () => { fs.writeFileSync(routeFile, mutated, 'utf8'); return runCopy(); },
+      });
+    }
+    // ② 在 payload 里多塞一份并列的工具名单
+    {
+      const mutated = pristine.replace(
+        '        ownership,\n',
+        '        ownership,\n        hostToolNames: payload.ownership.hostToolNames,\n',
+      );
+      results.push({
+        name: '② payload 里多塞一份并列的工具名单',
+        applied: mutated !== pristine,
+        run: () => { fs.writeFileSync(routeFile, mutated, 'utf8'); return runCopy(); },
+      });
+    }
+
+    let bad = 0;
+    console.log('');
+    console.log('== 变异自测：把「名单只有一份」改坏，看守卫会不会当场变红 ==');
+    for (const item of results) {
+      if (!item.applied) {
+        console.log(`  [不过] ${item.name} —— 变异点没找到（实现变了？先修变异脚本）`);
+        bad += 1;
+        continue;
+      }
+      const r = item.run();
+      const output = (r.stdout || '') + (r.stderr || '');
+      const red = r.status !== 0 && /FAIL/.test(output);
+      console.log(`  [${red ? '过' : '不过'}] ${item.name} —— 守卫退出码 ${r.status}`);
+      if (!red) bad += 1;
+    }
+    fs.writeFileSync(routeFile, pristine, 'utf8');
+    console.log('');
+    if (bad === 0) {
+      console.log(`变异自测：${results.length} 处改坏全部被抓住（每一处都当场变红）。`);
+      process.exitCode = 0;
+    } else {
+      console.log(`变异自测：${bad}/${results.length} 处改坏没被抓住 —— 守卫漏了。`);
+      process.exitCode = 1;
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
 
 console.log('');
 console.log(failures === 0
