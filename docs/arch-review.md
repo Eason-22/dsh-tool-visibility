@@ -256,9 +256,9 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 
 ## 6. 自检覆盖空洞
 
-`scripts/` 下 54 个 `verify-*.mjs`（+ 1 个 `verify-client-load.cjs`，共 **55 条**）由 `scripts/run-all-checks.mjs` 统一跑（`run-all-checks.mjs:31-34` 按 `/^verify-.*\.mjs$/` 收集 + `verify-client-load.cjs`）。
+`scripts/` 下 55 个 `verify-*.mjs`（+ 1 个 `verify-client-load.cjs`，共 **56 条**）由 `scripts/run-all-checks.mjs` 统一跑（`run-all-checks.mjs:31-34` 按 `/^verify-.*\.mjs$/` 收集 + `verify-client-load.cjs`）。
 
-### 6.1 55 条自检各自覆盖什么
+### 6.1 56 条自检各自覆盖什么
 
 | 自检 | 覆盖的路径 |
 |---|---|
@@ -293,7 +293,7 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-removed-tools.mjs` | 已删工具（`tool_search` / `tool_visibility_search` / `tool_visibility_inspect`）真的不在注册 |
 | `verify-client-load.cjs` | 浏览器半侧产物能加载 |
 
-**2026-12 新增的 21 条**（补进这张表，让「55 条」与磁盘上真实存在的文件一一对应）：
+**2026-12 新增的 21 条**（补进这张表，让「56 条」与磁盘上真实存在的文件一一对应）：
 
 | 自检 | 覆盖的路径 |
 |---|---|
@@ -325,6 +325,7 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-selftest-isolation.mjs` | **自检隔离**（2026-12-13，机制 A）：全部自检在**隔离的 DSH_HOME** 里跑，跑完后**生产目录**（`<DSH_HOME>/storages/dsh-tool-visibility`）逐文件哈希与 mtime **一个字节都没变**（自检不许把假读数写进生产目录）；meta-check 报真实数量（跑了多少条自检、扫了多少个生产文件），并含一条变异用例（某个自检故意写生产目录 ⇒ 必红） |
 | `verify-diagnostics-contract.mjs` | **诊断字段契约**（2026-12-13，机制 B）：诊断键有**唯一一份定义**（`lib/diagnostics.js`，生产端写与读取端读都 import 它）；读取点用 glob **扫出来**（不手抄）；读了契约外的键 ⇒ 判红；生产端不许 `?? 0` 静默默认；声明了来源的字段读错来源段 ⇒ 判红（`ownerCache.hostPackages` 那条死读数就是它抓的）；含变异用例 |
 | `verify-root-cause-ledger.mjs` | **根因账本**（2026-12-13，机制 C）：代码与文档里引用的 RC-id 必须能在 `docs/measurements/root-causes.md` 里找到，账本引用的证据文件**真实存在**；没有证据的结论不许记成已证实；含变异用例 |
+| `verify-no-local-paths.mjs` | **脚本禁本机绝对路径**（2026-12-13，机制 F）：`lib/` 与 `scripts/` 里的脚本一律不许出现本机绝对路径 / 固定用户名 / 固定端口 / 固定 profile 名（这个插件要发市场，别人装上必须照样跑）；扫描面运行时枚举（不写死文件清单），白名单每条写明理由；含变异用例（往受管脚本里写回一条本机路径 ⇒ 必红） |
 （`export const X_TOOL_NAMES = ['a_x','a_y']`）那种「工具名清单」写法 —— 三条筛选缺一不认
 （**export 出来** / **≥2 项且全部同前缀** / **不含状态词错误词**）；**前后对比**：拿
 `.archify/baseline/ownership-before.json` 比 ⇒ 只新增那一条漏认的归属，其余一个不变、

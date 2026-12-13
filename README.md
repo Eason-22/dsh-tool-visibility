@@ -235,7 +235,7 @@ Apart from these three, every other tool is yours to tick or untick freely.
 
 ## Self-checks
 
-There are now **55** self-checks under `scripts/` (54 `verify-*.mjs` + 1 `verify-client-load.cjs`), and one command runs them all:
+There are now **56** self-checks under `scripts/` (55 `verify-*.mjs` + 1 `verify-client-load.cjs`), and one command runs them all:
 
 ```bash
 node scripts/run-all-checks.mjs            # run them all, report pass/fail per script, print the total at the end
@@ -244,7 +244,7 @@ node scripts/run-all-checks.mjs --verbose  # also print each script's output
 
 Any script with a non-zero exit code means it did not pass. **The rule: when `verify-host-link` does not pass, you may not claim "the change took effect"** — that means the host is running a different copy.
 
-To run one on its own (the 55 below are the real contents of `ls scripts/verify-*`, one for one with the files in the repository):
+To run one on its own (the 56 below are the real contents of `ls scripts/verify-*`, one for one with the files in the repository):
 
 ```bash
 node scripts/verify-artifact-freshness.mjs        # the package verdict table baked into the artifact lib/client.js must be detected when stale
@@ -265,6 +265,7 @@ node scripts/verify-live-narrow.mjs               # real-machine narrowing evide
 node scripts/verify-lock-ask-user-question.mjs     # "ask_user_question is locked": the lock beats the user's list, the settings page greys it out
 node scripts/verify-lock-scope.mjs                # "lock scope": the lock is exactly 3 (the two meta tools + ask_user_question); edit / write / todo_write / skill are not locked
 node scripts/verify-main-agent-default.mjs         # "main agent read-only" is off by default: the main agent sees edit / write directly, and the toggle is still there
+node scripts/verify-no-local-paths.mjs           # no local absolute paths / usernames / ports / profile names in the repo scripts (this plugin ships to a market)
 node scripts/verify-narrow.mjs                    # narrowing self-check: verified on the path that actually takes effect
 node scripts/verify-ownership-live.mjs            # "dead mapping" self-check (guards against a stale mapping table)
 node scripts/verify-ownership-scope.mjs           # the ownership table must use the host's full tool table (reading rule)
