@@ -157,9 +157,18 @@ if (testFiles.length) {
   const failCount = stat('fail');
   const ms = Date.now() - startedAt;
   testSummary = { files: testFiles.length, total, pass: passCount, fail: failCount, ms };
-  if (result.status === 0) {
+  // ★ 不许只看退出码：这些测试是**普通脚本**（自己的 check/finish 决定退出码）。
+  //   万一哪天有人把 finish 里的 process.exit 删了 / 用 try 包住了，断言失败但 exit 0
+  //   就会变成假绿。⇒ 输出里出现失败行，同样算失败（与自检同一套 FAIL_LINE_RE）。
+  const testFailLines = output.split('\n').filter((line) => FAIL_LINE_RE.test(line));
+  if (result.status === 0 && testFailLines.length > 0) {
+    testFailed = true;
+    console.log(`FAIL  单元测试（退出码 0 但输出里有 ${testFailLines.length} 条失败行 —— 退出码没说真话）`);
+    for (const line of testFailLines.slice(0, MAX_FAIL_LINES)) console.log(`      ${line.trim()}`);
+  }
+  if (result.status === 0 && testFailLines.length === 0) {
     console.log(`PASS  单元测试（${testFiles.length} 个文件 / ${total ?? '?'} 条用例，${ms} ms）`);
-  } else {
+  } else if (result.status !== 0) {
     testFailed = true;
     console.log(`FAIL  单元测试（${testFiles.length} 个文件；退出码 ${result.status}；`
       + `用例 ${total ?? '?'}：通过 ${passCount ?? '?'} / 失败 ${failCount ?? '?'}，${ms} ms）`);
