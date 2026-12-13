@@ -87,7 +87,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
 
 /** 扫描哪些目录（运行时发现：目录不存在就跳过，不写死文件清单）。 */
-const SCAN_DIRS = ['scripts', 'lib'];
+const SCAN_DIRS = ['scripts', 'lib', 'test'];
 
 /** 扫到这些目录就停（依赖、版本库、编排状态、构建产物）。 */
 const EXCLUDED_DIRS = new Set([
@@ -1032,6 +1032,33 @@ if (MUTATE_MODE) {
         detail: hit
           ? `报出来了：${hit.file}:${hit.line} [${hit.rule}｜${hit.class}] ${hit.snippet}`
           : `没报出来（命中 ${res.findings.length} 处）—— 这条 lint 瞎了`,
+      });
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  }
+
+  // 变异⑧：把固定端口写进 **test/** ⇒ 第二类判据必须当场变红
+  //   ★ 为什么单为 test/ 加一条：t38 把 `test` 纳进了 SCAN_DIRS。
+  //     如果只有「报告里写着扫了 test」而没有一条改坏必红的用例，
+  //     那「扫了 test」只是一句话 —— 谁把 SCAN_DIRS 里的 'test' 删掉都没人发现。
+  //     这条变异就是那条洞的封条：test/ 里出现本机专属数据 ⇒ 必须红。
+  {
+    const tmp = copyManagedTree(ROOT);
+    try {
+      const testDir = path.join(tmp, 'test');
+      const target = fs.existsSync(testDir) && fs.readdirSync(testDir).some((n) => /\.test\.mjs$/.test(n))
+        ? path.join(testDir, fs.readdirSync(testDir).filter((n) => /\.test\.mjs$/.test(n)).sort()[0])
+        : null;
+      if (!target) throw new Error('变异⑧找不到注入目标 test/*.test.mjs');
+      const rel = path.relative(tmp, target).split(path.sep).join('/');
+      fs.appendFileSync(target, '\n' + stripMarker(MUTATION_FIXED_PORT) + '\n', 'utf8');
+      const res = scanTree(tmp, WHITELIST, realIgnored);
+      const hit = res.findings.find((f) => f.file === rel && f.rule === 'fixed-port');
+      mutations.push({
+        label: '⑧ 往 **test/** 里写回一个固定端口 ⇒ 必须判红（证明 test/ 真的在扫描面里）',
+        caught: Boolean(hit),
+        detail: hit
+          ? `报出来了：${hit.file}:${hit.line} [${hit.rule}｜${hit.class}] ${hit.snippet}`
+          : `没报出来（命中 ${res.findings.length} 处）—— test/ 根本不在扫描面里`,
       });
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   }
