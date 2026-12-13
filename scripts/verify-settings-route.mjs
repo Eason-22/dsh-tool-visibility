@@ -31,12 +31,48 @@ import {
   fetchLiveOwnership,
   applyLiveOwnership,
   getOwnershipSource,
+  buildRows,
+  computeStats,
+  localTodayKey,
+  shiftLocalDateKey,
 } from '../lib/settings-page.js';
+import { setLiveRuntimeOwnership } from '../lib/packages.js';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/**
+ * 落盘归属的**夹具目录**（自检专用）。
+ *
+ * ★ 为什么要有它（2026-12-13，t2）：路由在没有会话时**退回落盘归属**，
+ *   不给目录它就会去读真机那一份（每次升级都在变 ⇒ 自检必然不稳定）。
+ */
+const FIXTURE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-settings-route-'));
+const FIXTURE_TOOL = 'fixture_persisted_tool';
+const FIXTURE_PACKAGE = 'fixture-pkg';
+fs.writeFileSync(path.join(FIXTURE_DIR, 'tool-ownership.json'), JSON.stringify({
+  version: 3,
+  tools: { [FIXTURE_TOOL]: FIXTURE_PACKAGE },
+  hostPackageTools: {},
+  hostToolNames: [FIXTURE_TOOL],
+  verdicts: { [FIXTURE_PACKAGE]: 'owner' },
+  degraded: false,
+}), 'utf8');
+fs.writeFileSync(path.join(FIXTURE_DIR, 'tool-owner-cache.json'), JSON.stringify({
+  version: 2,
+  generatedAt: new Date().toISOString(),
+  fingerprint: {},
+  owners: {},
+}), 'utf8');
+fs.writeFileSync(path.join(FIXTURE_DIR, 'tool-watch.json'), JSON.stringify({
+  at: Date.now(),
+  tools: [FIXTURE_TOOL],
+  clientModules: [],
+  packages: [],
+}), 'utf8');
 
 let failures = 0;
 const check = (name, ok, detail) => {
@@ -144,6 +180,8 @@ check('白名单与 policy.js 的 LOCAL_CONFIG_KEYS 是同一份',
 const host = makeHost({ withWebServer: true });
 const route = registerSettingsRoute({
   ctx: host.ctx,
+  // ★ 落盘兜底读夹具目录（不读真机目录 ⇒ 自检稳定）。
+  dataDir: FIXTURE_DIR,
   current: { hiddenTools: [], hiddenTools: [] },
   packageName: 'dsh-tool-visibility',
 });
@@ -170,6 +208,8 @@ try {
   const warned = [];
   const bareRoute = registerSettingsRoute({
     ctx: bare.ctx,
+    // ★ 落盘兜底读夹具目录（不读真机目录 ⇒ 自检稳定）。
+    dataDir: FIXTURE_DIR,
     current: {},
     packageName: 'dsh-tool-visibility',
     warn: (msg) => warned.push(String(msg)),
@@ -345,6 +385,8 @@ const FAKE_LIVE = {
 const liveHost = makeHost({ withWebServer: true });
 registerSettingsRoute({
   ctx: liveHost.ctx,
+  // ★ 落盘兜底读夹具目录（不读真机目录 ⇒ 自检稳定）。
+  dataDir: FIXTURE_DIR,
   current: { hiddenTools: [], hiddenTools: [] },
   packageName: 'dsh-tool-visibility',
   getOwnership: () => FAKE_LIVE,
@@ -360,9 +402,13 @@ check('ownership 的形状就是那五个键（不多不少）',
   JSON.stringify(Object.keys(liveBody.ownership || {}).sort())
   === JSON.stringify([...OWNERSHIP_FIELDS].sort()),
   JSON.stringify(Object.keys(liveBody.ownership || {})));
-check('ownership.hostToolNames 就是宿主此刻注册着的工具名',
+check('ownership.hostToolNames **含**宿主此刻注册着的工具名（并集口径）',
   Array.isArray(liveBody.ownership?.hostToolNames)
-  && liveBody.ownership.hostToolNames.join(',') === FAKE_LIVE.hostToolNames.join(','),
+  && FAKE_LIVE.hostToolNames.every((name) => liveBody.ownership.hostToolNames.includes(name)),
+  JSON.stringify(liveBody.ownership?.hostToolNames));
+check('ownership.hostToolNames **含**落盘那份的工具名（兜底并集，只多不少）',
+  Array.isArray(liveBody.ownership?.hostToolNames)
+  && liveBody.ownership.hostToolNames.includes(FIXTURE_TOOL),
   JSON.stringify(liveBody.ownership?.hostToolNames));
 check('ownership.tools 是「工具 → 包」的真归属',
   liveBody.ownership?.tools?.live_alpha === 'fa-pkg-live',
@@ -376,10 +422,12 @@ check('归属表只挑了那五个键（页面上用不着的字段没挂上去�
   === JSON.stringify([...OWNERSHIP_FIELDS].sort()),
   JSON.stringify(Object.keys(pickOwnership(FAKE_LIVE))));
 
-// 宿主还没算好归属（槽位是 null）⇒ GET 给一份空表 ⇒ 浏览器据此降级。
+// 宿主还没算好归属（槽位是 null）⇒ GET 退回落盘那份（**不是空表** —— 页面不许整页空）。
 const emptyHost = makeHost({ withWebServer: true });
 registerSettingsRoute({
   ctx: emptyHost.ctx,
+  // ★ 落盘兜底读夹具目录（不读真机目录 ⇒ 自检稳定）。
+  dataDir: FIXTURE_DIR,
   current: {},
   packageName: 'dsh-tool-visibility',
   getOwnership: () => null,
@@ -390,11 +438,17 @@ emptyHost.registered[0].handler(emptyReq, emptyRes);
 const emptyBody = emptyRes.json();
 check('宿主没有归属表时 GET 仍然 200（不报错、不挡页面）',
   emptyRes.statusCode === 200 && emptyBody.ok === true, `${emptyRes.statusCode} ${emptyRes.body}`);
-check('宿主没有归属表时 ownership 是空表（浏览器据此退回构建期那份）',
+check('宿主没有归属表时**退回落盘归属**（工具表非空，不是空表）',
   Boolean(emptyBody.ownership)
-  && emptyBody.ownership.hostToolNames.length === 0
-  && Object.keys(emptyBody.ownership.tools).length === 0,
-  JSON.stringify(emptyBody.ownership));
+  && emptyBody.ownership.hostToolNames.length > 0
+  && emptyBody.ownership.hostToolNames.includes(FIXTURE_TOOL),
+  JSON.stringify(emptyBody.ownership?.hostToolNames));
+check('宿主没有归属表时「工具 → 包」的映射也来自落盘那份',
+  emptyBody.ownership?.tools?.[FIXTURE_TOOL] === FIXTURE_PACKAGE,
+  JSON.stringify(emptyBody.ownership?.tools));
+check('宿主没有归属表时「可被收」名单也非空（页面照样能标）',
+  Array.isArray(emptyBody.restrictableNames) && emptyBody.restrictableNames.length > 0,
+  JSON.stringify(emptyBody.restrictableNames));
 
 /* ── 10. 浏览器侧：拿到就实时、拿不到就降级 ────────────────────────────────── */
 
@@ -439,8 +493,8 @@ check('到这一步为止判定仍是「降级」',
 const okLive = await fetchLiveOwnership({
   fetch: async () => ({ status: 200, json: async () => liveBody }),
 });
-check('拿到宿主那份时返回的就是它（hostToolNames 逐项对得上）',
-  Boolean(okLive) && okLive.hostToolNames.join(',') === FAKE_LIVE.hostToolNames.join(','),
+check('拿到宿主那份时返回的就是它（含它那份工具名）',
+  Boolean(okLive) && FAKE_LIVE.hostToolNames.every((name) => okLive.hostToolNames.includes(name)),
   JSON.stringify(okLive?.hostToolNames));
 check('拿到宿主那份时判定切到「实时」',
   applyLiveOwnership(okLive) === true && getOwnershipSource() === 'live',
@@ -453,8 +507,60 @@ check('构建期烘进去那份**还在**产物里（降级兜底没被删）',
   && clientSrc.includes('setRuntimeOwnership(__DT_OWNERSHIP__);'),
   'lib/client.js 里找不到 __DT_OWNERSHIP__');
 
+/* ── 11. 页面侧：归属拿不到时照样列出工具、统计照样显示 ─────────────────── */
+
+console.log('');
+console.log('⑪ 页面侧：宿主包归属拿不到（hostPackages=0）时照常列工具、统计照常显示');
+
+// ★ 场景：宿主把自带包打进了 app.asar ⇒ 源码扫描遍历不到那些包 ⇒
+//   归属表里**宿主包那份是空的**（hostPackages=0）⇒ 那些工具认不出归属。
+//   ★ 期望：**照常列出**（落进「独立工具」= 未知归属那一组），不是整页空。
+//   ★ 用真实口径造这份数据：槽位里**有工具名、没有任何归属映射**。
+setLiveRuntimeOwnership({
+  degraded: false,
+  tools: {},
+  hostPackageTools: {},
+  hostToolNames: ['unknown_owner_tool', 'another_unknown_tool'],
+  verdicts: {},
+});
+const noHostPackagesRows = buildRows(
+  { merged: { unknown_owner_tool: 3 } },
+  ['dsh-tool-visibility'],
+  {},
+);
+check('归属拿不到时页面**不是空的**（工具照常列出来）',
+  noHostPackagesRows.groups.length > 0
+  && noHostPackagesRows.tools.length > 0,
+  `groups=${noHostPackagesRows.groups.length} tools=${noHostPackagesRows.tools.length}`);
+check('归属未知的工具落在「未知归属」那一组里（独立工具组）',
+  noHostPackagesRows.groups.some((group) => group.solo === true
+    && group.names.includes('unknown_owner_tool')),
+  JSON.stringify(noHostPackagesRows.groups.map((group) => ({ id: group.id, solo: group.solo, n: group.names.length }))));
+check('硬校验仍然平（包内 + 异常 + 独立 = 全量）',
+  noHostPackagesRows.balance.ok === true,
+  JSON.stringify(noHostPackagesRows.balance));
+
+// ★ 统计页：**join 不到归属也要显示统计**（按工具名兜底）。
+//   统计只认按天表（工具名 → 次数），压根不需要归属 ⇒ 必须能算出来。
+const dailyFixture = {
+  windowDays: 5,
+  days: [
+    { date: shiftLocalDateKey(localTodayKey(), -1), calls: 5, sessions: 1, tools: { fixture_tool_a: 3, fixture_tool_b: 2 } },
+    { date: shiftLocalDateKey(localTodayKey(), -2), calls: 7, sessions: 2, tools: { fixture_tool_a: 4 } },
+  ],
+};
+const statsWithoutOwnership = computeStats(dailyFixture, 5);
+check('统计在没有归属 join 的情况下照样算得出（按工具名）',
+  Boolean(statsWithoutOwnership) && statsWithoutOwnership.calls > 0
+  && Array.isArray(statsWithoutOwnership.top) && statsWithoutOwnership.top.length > 0,
+  JSON.stringify(statsWithoutOwnership));
+check('统计榜里是**工具名**（不依赖归属）',
+  Boolean(statsWithoutOwnership?.top?.[0]?.name)
+  && typeof statsWithoutOwnership.top[0].name === 'string',
+  JSON.stringify(statsWithoutOwnership?.top?.slice(0, 3)));
+
 console.log('');
 console.log(failures === 0
-  ? '结论：PASS（路由注册 + 重试 + configEditor 写盘 + 如实报错 + 实时归属表 全都对）'
+  ? '结论：PASS（路由注册 + 重试 + configEditor 写盘 + 如实报错 + 实时归属表 + 落盘兜底 + 页面分组 + 统计 全都对）'
   : `结论：FAIL（${failures} 条断言没过）`);
 process.exit(failures === 0 ? 0 : 1);

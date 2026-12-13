@@ -14,6 +14,13 @@
  *   ④ **提交前的核对名单也走适配层**：两线读到的实时名单完全一致。
  *   ⑤ **源码级**：`lib/settings-route.js` 与 `lib/tool-ownership.js` 里
  *      **不再出现 `.schemas(` 直接调用**（口径统一交给 lib/host-tools.js）。
+ *   ⑥ **没有会话上下文也能拿到非空工具表**（2026-12-13，t2）：
+ *      0.3.x 注册表宿主上「未作用域地读工具表」会抛 TOOL_REGISTRY_UNAVAILABLE
+ *      ⇒ 适配层 fail-open 成空视图 ⇒ 载荷空 ⇒ 页面整页空。
+ *      ⇒ 路由必须**退回落盘归属**（tool-ownership.json / tool-owner-cache.json /
+ *        tool-watch.json），载荷仍然非空。
+ *   ⑦ **有会话就按第一个会话的作用域读**（agents.list()[0]）。
+ *   ⑧ **宿主已经准入过（peer 在手）⇒ 不再问第二遍闸**。
  *
  * ★ 用假宿主（硬要求）：真机工具表每次升级都在变 ⇒ 读真机数据的自检必然不稳定。
  * ★ 只用 node 内置模块（node:assert），不引第三方依赖。
@@ -23,10 +30,16 @@
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { registerSettingsRoute, readLiveToolNames } from '../lib/settings-route.js';
+import {
+  registerSettingsRoute,
+  readLiveToolNames,
+  scopedHostView,
+  readPersistedOwnership,
+} from '../lib/settings-route.js';
 import { setRuntimeOwnership } from '../lib/packages.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -187,6 +200,39 @@ function makeHostCtx(hostTools) {
 /* ── 跑一遍某条线的 GET ────────────────────────────────────────────── */
 
 /**
+ * 落盘归属的**夹具目录**（自检专用，临时目录，退出时不管它）。
+ *
+ * ★ 为什么要有它：路由在没有会话时**退回落盘归属**（t2）⇒ 自检必须钉住那份数据，
+ *   否则读的是真机目录（每次升级都在变 ⇒ 自检必然不稳定）。
+ *   三份各放一个工具名，用来证明「三份都读了、并集进载荷」。
+ */
+const FIXTURE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-settings-payload-'));
+const FIXTURE_OWNERSHIP_TOOL = 'fixture_persisted_tool';
+const FIXTURE_CACHE_TOOL = 'fixture_cached_tool';
+const FIXTURE_WATCH_TOOL = 'fixture_watch_tool';
+const FIXTURE_PACKAGE = 'fixture-pkg';
+fs.writeFileSync(path.join(FIXTURE_DIR, 'tool-ownership.json'), JSON.stringify({
+  version: 3,
+  tools: { [FIXTURE_OWNERSHIP_TOOL]: FIXTURE_PACKAGE },
+  hostPackageTools: {},
+  hostToolNames: [FIXTURE_OWNERSHIP_TOOL],
+  verdicts: { [FIXTURE_PACKAGE]: 'owner' },
+  degraded: false,
+}), 'utf8');
+fs.writeFileSync(path.join(FIXTURE_DIR, 'tool-owner-cache.json'), JSON.stringify({
+  version: 2,
+  generatedAt: new Date().toISOString(),
+  fingerprint: {},
+  owners: { [FIXTURE_CACHE_TOOL]: { owner: FIXTURE_PACKAGE, scope: 'user' } },
+}), 'utf8');
+fs.writeFileSync(path.join(FIXTURE_DIR, 'tool-watch.json'), JSON.stringify({
+  at: Date.now(),
+  tools: [FIXTURE_WATCH_TOOL],
+  clientModules: [],
+  packages: [],
+}), 'utf8');
+
+/**
  * @param {'old'|'new'} line
  * @returns {{body: object, tools: any, calls: object}}
  */
@@ -197,6 +243,8 @@ function runGet(line) {
     ctx: host.ctx,
     current: { hiddenTools: [] },
     packageName: 'dsh-tool-visibility',
+    // ★ 落盘兜底读**夹具目录**（不读真机目录 ⇒ 自检稳定）。
+    dataDir: FIXTURE_DIR,
   });
   const req = makeReq({ method: 'GET' });
   const res = makeRes();
@@ -362,5 +410,188 @@ for (const rel of ['lib/settings-route.js', 'lib/tool-ownership.js']) {
 check('lib/settings-route.js import 了适配层（口径只此一处）',
   /from '\.\/host-tools\.js'/.test(fs.readFileSync(path.join(REPO, 'lib/settings-route.js'), 'utf8')),
   '没找到 host-tools.js 的 import');
+
+/* ═══════════════ ⑥ 没有会话 ⇒ 仍要拿到非空工具表 ═══════════════════ */
+
+console.log('');
+console.log('⑥ 没有会话上下文时（0.3.x 未作用域读表抛错）也能拿到非空工具表');
+
+/**
+ * 0.3.x 注册表宿主的**未作用域**读法：抛 TOOL_REGISTRY_UNAVAILABLE。
+ * ★ 真机上就是这个形状（宿主按作用域选根注册表，插件级 ctx 选不到）。
+ */
+function makeUnscopedHostTools() {
+  const calls = { getAll: 0 };
+  return {
+    calls,
+    tools: {
+      getAll(scope) {
+        calls.getAll += 1;
+        if (scope === undefined) throw new Error('TOOL_REGISTRY_UNAVAILABLE');
+        return [{ name: 'fixture_session_tool', description: '会话里的工具' }];
+      },
+      get() { throw new Error('不该调 get'); },
+    },
+  };
+}
+
+const unscoped = makeUnscopedHostTools();
+const unscopedCtx = {
+  tools: unscoped.tools,
+  // ★ 没有 agents 服务（插件级路由拿不到会话）。
+  get: (key) => {
+    if (key === 'webServer') return { register: () => {} };
+    if (key === 'connection') return { requestRejection: () => undefined };
+    return undefined;
+  },
+  effect: (fn) => { fn(); return () => {}; },
+  logger: { warn: () => {}, info: () => {} },
+};
+
+// ★ 先确认前提：**现场那一路真的读不到**（否则兜底就没被考到）。
+const unscopedView = scopedHostView(unscopedCtx);
+check('前提：未作用域地读宿主工具表读不到（known 为空）',
+  unscopedView.view.known.length === 0 && unscopedView.source === 'plugin-ctx',
+  `source=${unscopedView.source} known=${unscopedView.view.known.length} error=${unscopedView.error}`);
+
+// ★ 落盘兜底读得到三份（各自一个工具名）。
+const persisted = readPersistedOwnership({ dataDir: FIXTURE_DIR });
+check('落盘归属读得到三份（归属表 / 归属缓存 / 自己采的清单）',
+  persisted.files['tool-ownership.json'] === 'present'
+  && persisted.files['tool-owner-cache.json'] === 'present'
+  && persisted.files['tool-watch.json'] === 'present',
+  JSON.stringify(persisted.files));
+check('落盘归属的工具名是三份的并集',
+  [FIXTURE_OWNERSHIP_TOOL, FIXTURE_CACHE_TOOL, FIXTURE_WATCH_TOOL]
+    .every((name) => persisted.hostToolNames.includes(name)),
+  JSON.stringify(persisted.hostToolNames));
+check('落盘归属里「工具 → 包」的映射读得到',
+  persisted.tools[FIXTURE_OWNERSHIP_TOOL] === FIXTURE_PACKAGE
+  && persisted.tools[FIXTURE_CACHE_TOOL] === FIXTURE_PACKAGE,
+  JSON.stringify(persisted.tools));
+
+const unscopedRoute = registerSettingsRoute({
+  ctx: unscopedCtx,
+  current: { hiddenTools: [] },
+  packageName: 'dsh-tool-visibility',
+  dataDir: FIXTURE_DIR,
+  // ★ 运行时槽位也是空的（宿主还没算好归属）⇒ 只剩落盘那一路。
+  getOwnership: () => null,
+});
+const unscopedReq = makeReq({ method: 'GET' });
+const unscopedRes = makeRes();
+unscopedRoute.handler(unscopedReq, unscopedRes);
+const unscopedBody = unscopedRes.json();
+check('没有会话时 GET 仍然 200',
+  unscopedRes.statusCode === 200 && unscopedBody.ok === true,
+  `${unscopedRes.statusCode} ${unscopedRes.body}`);
+check('没有会话时工具表**非空**（落盘兜底）',
+  Array.isArray(unscopedBody.ownership?.hostToolNames)
+  && unscopedBody.ownership.hostToolNames.length > 0,
+  JSON.stringify(unscopedBody.ownership?.hostToolNames));
+check('没有会话时工具表里有落盘那三个工具名',
+  [FIXTURE_OWNERSHIP_TOOL, FIXTURE_CACHE_TOOL, FIXTURE_WATCH_TOOL]
+    .every((name) => (unscopedBody.ownership?.hostToolNames || []).includes(name)),
+  JSON.stringify(unscopedBody.ownership?.hostToolNames));
+check('没有会话时「工具 → 包」的映射也带上了',
+  unscopedBody.ownership?.tools?.[FIXTURE_OWNERSHIP_TOOL] === FIXTURE_PACKAGE,
+  JSON.stringify(unscopedBody.ownership?.tools));
+check('没有会话时「可被收」名单也非空',
+  Array.isArray(unscopedBody.restrictableNames) && unscopedBody.restrictableNames.length > 0,
+  JSON.stringify(unscopedBody.restrictableNames));
+
+/* ═══════════════ ⑦ 有会话 ⇒ 按第一个会话的作用域读 ═════════════════ */
+
+console.log('');
+console.log('⑦ 有在线会话时按第一个会话的作用域读（agents.list()[0]）');
+
+const sessionTools = {
+  getAll(scope) {
+    if (scope === undefined) throw new Error('TOOL_REGISTRY_UNAVAILABLE');
+    return [{ name: 'fixture_session_tool', description: '会话里的工具' }];
+  },
+  get() { throw new Error('不该调 get'); },
+};
+const sessionCtx = {
+  tools: unscoped.tools,
+  get: (key, strict) => {
+    if (key === 'webServer') return { register: () => {} };
+    if (key === 'connection') return { requestRejection: () => undefined };
+    // ★ agents 服务**不在 inject 里** ⇒ 只有宽松取法（strict=false）拿得到
+    //   （这正是 2026-12-13 真机上「借不到会话」的那一步）。
+    if (key === 'agents') {
+      if (strict === false) {
+        return { list: () => [{ id: 'fixture-agent', ctx: { tools: sessionTools } }] };
+      }
+      return undefined;
+    }
+    return undefined;
+  },
+  effect: (fn) => { fn(); return () => {}; },
+  logger: { warn: () => {}, info: () => {} },
+};
+
+const sessionView = scopedHostView(sessionCtx);
+check('借到了在线会话（来源 = session-list）',
+  sessionView.source === 'session-list', `source=${sessionView.source}`);
+check('会话作用域读到的是那个会话的工具表',
+  sessionView.view.known.includes('fixture_session_tool'),
+  JSON.stringify(sessionView.view.known));
+
+const sessionRoute = registerSettingsRoute({
+  ctx: sessionCtx,
+  current: { hiddenTools: [] },
+  packageName: 'dsh-tool-visibility',
+  dataDir: FIXTURE_DIR,
+  getOwnership: () => null,
+});
+const sessionReq = makeReq({ method: 'GET' });
+const sessionRes = makeRes();
+sessionRoute.handler(sessionReq, sessionRes);
+const sessionBody = sessionRes.json();
+check('有会话时 GET 的工具表里有那个会话的工具',
+  (sessionBody.ownership?.hostToolNames || []).includes('fixture_session_tool'),
+  JSON.stringify(sessionBody.ownership?.hostToolNames));
+check('有会话时**并集**保留（会话的 ＋ 落盘的）',
+  (sessionBody.ownership?.hostToolNames || []).includes(FIXTURE_OWNERSHIP_TOOL),
+  JSON.stringify(sessionBody.ownership?.hostToolNames));
+
+/* ═══════════════ ⑧ 宿主已准入（peer 在手）⇒ 不再问第二遍 ═══════════ */
+
+console.log('');
+console.log('⑧ 宿主已经准入过（peer 在手）时不再问第二遍闸');
+
+const peerHostCtx = {
+  tools: unscoped.tools,
+  get: (key) => {
+    if (key === 'webServer') return { register: () => {} };
+    // ★ 这道闸**会拒**：如果插件还去问第二遍，这个请求就该被拒。
+    if (key === 'connection') return { requestRejection: () => 403 };
+    return undefined;
+  },
+  effect: (fn) => { fn(); return () => {}; },
+  logger: { warn: () => {}, info: () => {} },
+};
+const peerRoute = registerSettingsRoute({
+  ctx: peerHostCtx,
+  current: { hiddenTools: [] },
+  packageName: 'dsh-tool-visibility',
+  dataDir: FIXTURE_DIR,
+  getOwnership: () => null,
+});
+const peerReq = makeReq({ method: 'GET' });
+const peerRes = makeRes();
+// ★ 第三个参数 = 宿主已经准入过的身份。
+peerRoute.handler(peerReq, peerRes, { id: 'fixture-peer' });
+check('宿主已准入（peer 在手）⇒ 放行（不再问第二遍）',
+  peerRes.statusCode === 200 && peerRes.json().ok === true,
+  `${peerRes.statusCode} ${peerRes.body}`);
+
+const noPeerReq = makeReq({ method: 'GET' });
+const noPeerRes = makeRes();
+peerRoute.handler(noPeerReq, noPeerRes);
+check('没有 peer 时仍走插件自己的闸（宿主那道闸说拒 ⇒ 拒）',
+  noPeerRes.statusCode === 403 && noPeerRes.json().error === 'host-rejected',
+  `${noPeerRes.statusCode} ${noPeerRes.body}`);
 
 finish('test/settings-payload.test.mjs');
