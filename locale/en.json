@@ -134,5 +134,5 @@
   "soloGroupNote": "These tools cannot be matched to a plugin yet. A plugin may have just renamed its tools — restart DSH for a more accurate grouping.",
   "ambiguousBadge": "May have been renamed",
   "ambiguousNote": "The plugin owning these tools may have renamed them — check whether you want to hide them.",
-  "ownershipSnapshotNote": "This tool list comes from the last scan snapshot ({at}), not from the host's current tool table — plugins just installed or just enabled may not be in it yet."
+  "ownershipSnapshotNote": "This ownership mapping comes from the last scan snapshot ({at}), not from the host's current mapping."
 }

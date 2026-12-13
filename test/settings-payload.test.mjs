@@ -657,7 +657,7 @@ check('交给宿主的是**原始请求**（没有整形那一层）',
 /* ═══════════════ ⑨ 对着宿主源码的回归：admit 在插件作用域会抛 ═════════ */
 
 console.log('');
-console.log('⑨ 对着宿主 0.3.0 源码的回归：插件作用域里调 connection.admit 会抛 inject 错');
+console.log('⑨ 机制回归：模拟「宿主那道闸抛错」⇒ fail-closed；真机那次抛错的原文见 docs/measurements/2026-12-13-403取证.md');
 
 // ★ 宿主 0.3.0 的 admit() 在**调用时**用 ctx 代理取 `this['connection.authentication']`
 //   （dsh-client-connection/lib/index.js:422）；插件是从**自己的作用域**调它的
@@ -665,15 +665,17 @@ console.log('⑨ 对着宿主 0.3.0 源码的回归：插件作用域里调 conn
 //   `cannot get property "connection.authentication" without inject`
 //   ⇒ 插件的门锁包装器按 fail-closed 把它变成 403 ⇒ 两页都空。
 //   ⇒ 真正的解法：**宿主已经准入过（peer 在手）就不问第二遍**。
-const HOST_THROW_TEXT = 'cannot get property "connection.authentication" without inject';
+// ★ 这是**机制模拟**，不是「真机根因的证据」：这里只验证「闸抛错 ⇒ fail-closed」。
+//   真机那次抛的**原始异常栈**（逐字）记在 docs/measurements/2026-12-13-403取证.md。
+const ADMIT_THROWS_MESSAGE = 'cannot get property "connection.authentication" without inject';
 const throwingHost = {
   tools: unscoped.tools,
   get: (key) => {
     if (key === 'webServer') return { register: () => {} };
-    // ★ 宿主那道闸：插件这边一调就抛（与真机同款）。
+    // ★ 模拟：宿主那道闸在**插件这边**一调就抛（机制模拟；真机原文见 docs/measurements/2026-12-13-403取证.md）。
     if (key === 'connection') {
       return {
-        admit() { throw new Error(HOST_THROW_TEXT); },
+        admit() { throw new Error(ADMIT_THROWS_MESSAGE); },
       };
     }
     return undefined;
@@ -691,13 +693,13 @@ const throwingRoute = registerSettingsRoute({
 const throwingPeerReq = makeReq({ method: 'GET' });
 const throwingPeerRes = makeRes();
 throwingRoute.handler(throwingPeerReq, throwingPeerRes, { id: 'fixture-peer' });
-check('⑨.1 ★ 宿主那道闸一调就抛时，有 peer 仍然 200（没问第二遍）',
+check('⑨.1 ★ 模拟：闸抛错时，有 peer 仍然 200（压根没问第二遍）',
   throwingPeerRes.statusCode === 200 && throwingPeerRes.json().ok === true,
   `${throwingPeerRes.statusCode} ${throwingPeerRes.body}`);
 const throwingNoPeerReq = makeReq({ method: 'GET' });
 const throwingNoPeerRes = makeRes();
 throwingRoute.handler(throwingNoPeerReq, throwingNoPeerRes);
-check('⑨.2 ★ 没有 peer 时：闸抛错 ⇒ fail-closed ⇒ 403（不是放行）',
+check('⑨.2 ★ 模拟：没有 peer 时闸抛错 ⇒ fail-closed ⇒ 403（不是放行）',
   throwingNoPeerRes.statusCode === 403 && throwingNoPeerRes.json().error === 'host-rejected',
   `${throwingNoPeerRes.statusCode} ${throwingNoPeerRes.body}`);
 
@@ -744,7 +746,9 @@ console.log('');
 console.log('⑪ F4：载荷带「来源 + 新鲜度」，页面能看出这是旧数据');
 
 const provenance = buildProvenance({
-  live: { source: 'session-list', view: { known: ['a', 'b'] } },
+  // ★ 这一份是「**现场什么都读不到**」的形状：没有运行时归属、没有在线会话的宿主视图
+  //   ⇒ 名单只来自落盘那份 ⇒ namesLive=false（这时页面才可以提示）。
+  live: { source: 'none', view: { known: [] } },
   runtime: null,
   persisted: { hostToolNames: ['a', 'b'], scannedAt: new Date(Date.now() - 3600_000).toISOString() },
   ownership: { hostPackageTools: { x: 'pkg' } },
@@ -763,6 +767,45 @@ check('⑪.4 provenance 带扫描时刻与距今多久',
 check('⑪.5 provenance 里有宿主包映射的条数（41 那条不是「扫描失败」）',
   provenance.hostPackageTools === 1, String(provenance.hostPackageTools));
 
+// ★★ R2-F4（2026-12-13，t13）：名单是不是**此刻**的，要单独标出来；
+//    页面只在「名单不是此刻的」时才提示，而且**只说归属那份旧**。
+const liveProvenance = buildProvenance({
+  live: { source: 'session-list', view: { known: ['a', 'b'] } },
+  runtime: { hostToolNames: ['a', 'b'], tools: { a: 'pkg' } },
+  persisted: { hostToolNames: ['a', 'b'], scannedAt: new Date(Date.now() - 3600_000).toISOString() },
+  ownership: { hostPackageTools: { x: 'pkg' } },
+});
+check('⑪.6 名单来自在线会话 ⇒ namesLive=true（页面不许说整份名单是旧的）',
+  liveProvenance.namesLive === true && liveProvenance.namesFrom.includes('session'),
+  JSON.stringify({ namesLive: liveProvenance.namesLive, namesFrom: liveProvenance.namesFrom }));
+check('⑪.7 名单只来自落盘 ⇒ namesLive=false（这时才可以提示）',
+  provenance.namesLive === false, String(provenance.namesLive));
+check('⑪.8 归属只有两档，且与真实读法一致（runtime 在 ⇒ live；不在 ⇒ snapshot）',
+  liveProvenance.ownershipFrom === 'live' && provenance.ownershipFrom === 'snapshot',
+  `${liveProvenance.ownershipFrom} / ${provenance.ownershipFrom}`);
+check('⑪.9 人话说明只说**归属**那份旧，不说整份名单是旧的',
+  !provenance.note.includes('名单') && provenance.note.includes('归属'),
+  provenance.note);
+
+// ★ 页面那一行的显示条件（同一套口径，在页面侧再钉一次）
+const { normalizeProvenance, provenanceNoteText } = await import('../lib/settings-page.js');
+const staleProv = normalizeProvenance({
+  namesFrom: ['persisted'], namesLive: false, ownershipFrom: 'snapshot',
+  scannedAt: '2026-12-13T01:00:00.000Z', ageMs: 3600_000, stale: true,
+  hostPackageTools: 41,
+});
+const liveProv = normalizeProvenance({
+  namesFrom: ['runtime', 'session', 'persisted'], namesLive: true, ownershipFrom: 'live',
+  scannedAt: '2026-12-13T01:00:00.000Z', ageMs: 3600_000, stale: true,
+  hostPackageTools: 41,
+});
+const noteText = provenanceNoteText(staleProv);
+check('⑪.10 名单不是此刻的 + 快照旧 ⇒ 页面显示那一行（说归属来自快照）',
+  typeof noteText === 'string' && noteText.length > 0 && noteText.includes('归属') && noteText.includes('2026-12-13'),
+  JSON.stringify(noteText));
+check('⑪.11 ★ 名单来自在线会话 ⇒ **一个字都不说**（不许说「不是宿主此刻的工具表」）',
+  provenanceNoteText(liveProv) === '', JSON.stringify(provenanceNoteText(liveProv)));
+
 // ★ GET 路由真的把 provenance 挂上了吗？
 const provRoute = registerSettingsRoute({
   ctx: {
@@ -780,10 +823,19 @@ const provReq = makeReq({ method: 'GET' });
 const provRes = makeRes();
 provRoute.handler(provReq, provRes, { id: 'fixture-peer' });
 const provBody = provRes.json();
-check('⑪.6 GET 的回包带 provenance（页面据此显示「这是旧数据」）',
+check('⑪.12 GET 的回包带 provenance（含 namesLive / ownershipFrom / stale）',
   Boolean(provBody && provBody.provenance && typeof provBody.provenance === 'object'
     && Array.isArray(provBody.provenance.namesFrom)
-    && typeof provBody.provenance.stale === 'boolean'),
+    && typeof provBody.provenance.stale === 'boolean'
+    && typeof provBody.provenance.namesLive === 'boolean'
+    && typeof provBody.provenance.ownershipFrom === 'string'),
+  JSON.stringify(provBody && provBody.provenance));
+check('⑪.13 provenance 自证宿主包那部分（条数 + 扫到的包数 + 来源 + 有没有出错）',
+  Boolean(provBody && provBody.provenance
+    && typeof provBody.provenance.hostPackageTools === 'number'
+    && typeof provBody.provenance.hostPackages === 'number'
+    && typeof provBody.provenance.hostPackageSource === 'string'
+    && 'hostPackageError' in provBody.provenance),
   JSON.stringify(provBody && provBody.provenance));
 
 console.log('');
