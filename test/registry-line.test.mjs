@@ -299,6 +299,8 @@ function runLiveNarrow(dir, profileDir) {
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
     env: { ...process.env, DSH_HOME: dir, DSH_PROFILE_DIR: profileDir },
+    // ★ t38：子进程一律带 windowsHide（否则跑测试时桌面会闪一堆 node 黑框）。
+    windowsHide: true,
   });
   return { status: result.status, out: `${result.stdout ?? ''}${result.stderr ?? ''}` };
 }

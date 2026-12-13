@@ -34,6 +34,22 @@ const files = fs.readdirSync(SCRIPT_DIR)
   .filter((name) => /^verify-.*\.mjs$/.test(name) || name === 'verify-client-load.cjs')
   .sort();
 
+// ★★ 2026-12-13（t38）：把**单元测试**（test/*.test.mjs）也接进这条入口。
+//
+//   为什么：test/ 下这些用例以前**没人跑** —— CI 不跑、npm test 也不跑，
+//   于是它们绿不绿没人知道（实测有若干条早就红了，也没人发现）。
+//   一条没人跑的测试等于没有测试；而「它们全绿」这句话必须是**一条可重跑的命令**。
+//
+//   ★ 为什么与自检**分开统计**、不并进上面那个 files：
+//     自检条数（verify-*.mjs + verify-client-load.cjs）是文档守卫**逐名核对**的集合，
+//     往里塞测试文件会把「文档里写的条数 / §6.1 清单」一并搞错。
+//     所以这一段的规矩是：**数量分开报，任何一条失败都让整轮失败**。
+const REPO_ROOT = path.resolve(SCRIPT_DIR, '..');
+const TEST_DIR = path.join(REPO_ROOT, 'test');
+const testFiles = fs.existsSync(TEST_DIR)
+  ? fs.readdirSync(TEST_DIR).filter((name) => /\.test\.mjs$/.test(name)).sort()
+  : [];
+
 // 一次最多摆 5 条失败行：够看清是哪条断言挂了，又不至于刷屏
 const MAX_FAIL_LINES = 5;
 
@@ -108,13 +124,72 @@ for (const name of files) {
   }
 }
 
+/* ── 单元测试（test/*.test.mjs）─────────────────────────────────────────────
+ *
+ * 用 `node --test <文件…>` 一次跑完：比逐个 spawn 快，而且它自己会给
+ * 「ℹ tests / ℹ pass / ℹ fail」这三行统计 —— 我们直接读那三行，不猜退出码含义。
+ *
+ * ★ 环境与自检一致（隔离 DSH_HOME）：测试也不许写到真机生产目录。
+ * ★ 失败时把 `✖` 行摆出来（最多 5 条），别只丢一个退出码。
+ */
+let testSummary = null;
+let testFailed = false;
+if (testFiles.length) {
+  const startedAt = Date.now();
+  const result = spawnSync(
+    process.execPath,
+    ['--test', ...testFiles.map((name) => path.join(TEST_DIR, name))],
+    {
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+      cwd: REPO_ROOT,
+      env: isolated.env,          // ★ 与自检同一套隔离环境
+      windowsHide: true,
+    },
+  );
+  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+  const stat = (label) => {
+    const m = new RegExp(`\u2139 ${label} (\\d+)`).exec(output);
+    return m ? Number(m[1]) : null;
+  };
+  const total = stat('tests');
+  const passCount = stat('pass');
+  const failCount = stat('fail');
+  const ms = Date.now() - startedAt;
+  testSummary = { files: testFiles.length, total, pass: passCount, fail: failCount, ms };
+  if (result.status === 0) {
+    console.log(`PASS  单元测试（${testFiles.length} 个文件 / ${total ?? '?'} 条用例，${ms} ms）`);
+  } else {
+    testFailed = true;
+    console.log(`FAIL  单元测试（${testFiles.length} 个文件；退出码 ${result.status}；`
+      + `用例 ${total ?? '?'}：通过 ${passCount ?? '?'} / 失败 ${failCount ?? '?'}，${ms} ms）`);
+    const bad = output.split('\n').filter((line) => /^\s*✖ /.test(line)).map((line) => line.trim());
+    for (const line of bad.slice(0, MAX_FAIL_LINES)) console.log(`      ${line}`);
+    if (bad.length > MAX_FAIL_LINES) {
+      console.log(`      …… 还有 ${bad.length - MAX_FAIL_LINES} 条，单跑 node --test "test/*.test.mjs" 看全部`);
+    }
+    if (!bad.length) {
+      // 一条 ✖ 都没匹配到（进程没起来 / 崩在解析阶段）⇒ 把输出尾部摆出来
+      for (const line of outputTail(output, MAX_FAIL_LINES)) console.log(`      ${line}`);
+    }
+    if (result.error) console.log(`      ${result.error.message}`);
+  }
+}
+
 console.log('');
 cleanupIsolatedHome(isolated);
 console.log(`共 ${files.length} 条自检：通过 ${passed}，失败 ${failed.length}`);
-if (failed.length) {
-  console.error('失败的自检：');
-  for (const f of failed) console.error(`  ✗ ${f.name}（退出码 ${f.statusText}）`);
+if (testSummary) {
+  console.log(`单元测试：${testSummary.files} 个文件 / ${testSummary.total ?? '?'} 条用例：`
+    + `通过 ${testSummary.pass ?? '?'}，失败 ${testSummary.fail ?? '?'}`);
+}
+if (failed.length || testFailed) {
+  if (failed.length) {
+    console.error('失败的自检：');
+    for (const f of failed) console.error(`  ✗ ${f.name}（退出码 ${f.statusText}）`);
+  }
+  if (testFailed) console.error('失败的单元测试：见上面 FAIL 单元测试 那一段（✖ 行是具体用例）');
   process.exit(1);
 }
-console.log('结论：PASS（全部自检零 FAIL）');
+console.log('结论：PASS（全部自检零 FAIL；单元测试全过）');
 process.exit(0);
