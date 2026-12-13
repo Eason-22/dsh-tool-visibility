@@ -50,6 +50,13 @@ import {
   resolveDiagDataDir,
 } from '../lib/settings-route.js';
 import { setRuntimeOwnership, getRuntimeOwnership } from '../lib/packages.js';
+// ★ 2026-12-13（t47）：「已选 N 个工具」的口径回归（页头药丸 / 页签 / 统计条）。
+import {
+  buildViewModel,
+  renderToHtml,
+  summarize,
+  PAGE_COPY,
+} from '../lib/settings-page.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(here, '..');
@@ -1182,6 +1189,168 @@ check('⑬.7 ★★ 形状校验**没放松**：hiddenTools 含非字符串元�
   })(),
   '含非字符串元素时没有 400');
 setRuntimeOwnership(savedOwnership);
+
+/* ═══════════════ ⑭ t47：页头那个计数 = 已勾上的**工具去重数** ═══════════════ */
+
+console.log('');
+console.log('⑭ t47：「已选 N 个工具」数的是**工具**（去重），不是包');
+
+// ★★ 2026-12-13（t47，用户拍板）：产品的本体是**工具**，包只是方便一次多选的手段
+//   ⇒ 页头药丸 / 页签上的计数必须是「已勾上的**工具去重数**」。
+// ★ 夹具**故意**让 3 个包覆盖的工具有重叠（2/14/14，其中 1 个工具两边都有）：
+//   · 不去重 ⇒ 30（多算）· 按包算 ⇒ 3（老口径，用户报错的那套）· 去重后 ⇒ 29 ✔
+const OVERLAP_GROUPS = [
+  {
+    id: 'fa-pkg-a', prefix: 'fa-pkg-a', package: 'fa-pkg-a', solo: false, locked: false, calls: 2,
+    names: ['fa-a1', 'fa-a2'],
+    tools: [{ id: 'fa-a1', calls: 1 }, { id: 'fa-a2', calls: 1 }],
+  },
+  {
+    id: 'fa-pkg-b', prefix: 'fa-pkg-b', package: 'fa-pkg-b', solo: false, locked: false, calls: 14,
+    names: Array.from({ length: 14 }, (_, i) => `fa-b${i + 1}`),
+    tools: Array.from({ length: 14 }, (_, i) => ({ id: `fa-b${i + 1}`, calls: 1 })),
+  },
+  {
+    id: 'fa-pkg-c', prefix: 'fa-pkg-c', package: 'fa-pkg-c', solo: false, locked: false, calls: 14,
+    // ★ 首个工具 fa-b14 与 fa-pkg-b 重叠（同一个工具被两个组都报了）。
+    names: ['fa-b14', ...Array.from({ length: 13 }, (_, i) => `fa-c${i + 1}`)],
+    tools: [{ id: 'fa-b14', calls: 1 }, ...Array.from({ length: 13 }, (_, i) => ({ id: `fa-c${i + 1}`, calls: 1 }))],
+  },
+];
+const OVERLAP_NAMES = OVERLAP_GROUPS.flatMap((group) => group.names);
+const OVERLAP_ROWS = {
+  packages: [],
+  tools: [],
+  anomalies: [],
+  groups: OVERLAP_GROUPS,
+  balance: null,
+  toolCalls: Object.fromEntries(OVERLAP_NAMES.map((name) => [name, 1])),
+};
+
+/** 渲染一页，取页头药丸（「已选 N 个工具」）与页签上的文字。 */
+function renderCountTexts(rows, selection) {
+  const html = renderToHtml(buildViewModel({
+    rows,
+    selection,
+    query: '',
+    unrestrictableNames: [],      // 判定层说「没有不让收的」⇒ 夹具是确定的
+  }));
+  const pill = /id="dt-resident-count"[^>]*>([^<]*)</.exec(html)?.[1] ?? '';
+  const tab = /class="dt-tab-count"[^>]*>([^<]*)</.exec(html)?.[1] ?? '';
+  return { pill, tab };
+}
+
+const allChecked = renderCountTexts(OVERLAP_ROWS, { hiddenTools: [] });
+
+check('⑭.1 夹具真的重叠了（三个组的工具名加起来 30 个，但**不同的**工具只有 29 个）',
+  OVERLAP_NAMES.length === 30 && new Set(OVERLAP_NAMES).size === 29,
+  '30 个名 / 29 个不同',
+  `${OVERLAP_NAMES.length} / ${new Set(OVERLAP_NAMES).size}`);
+
+check('⑭.2 ★★ 页头药丸 === 「已选 29 个工具」（3 个包覆盖 2/14/14 个工具，其中 1 个重叠 ⇒ 去重）',
+  allChecked.pill === `${PAGE_COPY.selectedLabel} 29 ${PAGE_COPY.toolsUnitShort}`,
+  `${PAGE_COPY.selectedLabel} 29 ${PAGE_COPY.toolsUnitShort}`,
+  allChecked.pill || '(没找到)');
+
+check('⑭.3 ★★ 不许按包算（3 ≠ 29）也不许不去重（30 ≠ 29）',
+  !allChecked.pill.includes(' 3 ') && !allChecked.pill.includes(' 30 '),
+  '29（不是 3、不是 30）',
+  allChecked.pill || '(没找到)');
+
+check('⑭.4 ★★ 页签上的计数 === 「已选 29 个工具」（与页头药丸同一个数、同一个口径）',
+  allChecked.tab === PAGE_COPY.tabToolsCount.replace('{n}', '29'),
+  PAGE_COPY.tabToolsCount.replace('{n}', '29'),
+  allChecked.tab || '(没找到)');
+
+// ★ 混选（包 + 单个工具）不许重复计数：收起 1 个工具 ⇒ 29 − 1 = 28。
+const mixedOne = renderCountTexts(OVERLAP_ROWS, { hiddenTools: ['fa-c1'] });
+check('⑭.5 ★ 工具与包混选**不许重复计数**（单独收起 1 个工具 ⇒ 28）',
+  mixedOne.pill === `${PAGE_COPY.selectedLabel} 28 ${PAGE_COPY.toolsUnitShort}`,
+  `${PAGE_COPY.selectedLabel} 28 ${PAGE_COPY.toolsUnitShort}`,
+  mixedOne.pill || '(没找到)');
+
+// ★ 取消勾选一个包 ⇒ 数字同步下降：收起 fa-pkg-c 的 13 个**独有**工具
+//   （fa-b14 也在 fa-pkg-b 里 ⇒ 它仍然常驻）⇒ 29 − 13 = 16。
+const pkgCTools = OVERLAP_GROUPS[2].names.filter((name) => name !== 'fa-b14');
+const unchecked = renderCountTexts(OVERLAP_ROWS, { hiddenTools: pkgCTools });
+check('⑭.6 ★ 取消勾选一个包 ⇒ 数字同步下降（收起 fa-pkg-c 的 13 个独有工具 ⇒ 16）',
+  unchecked.pill === `${PAGE_COPY.selectedLabel} 16 ${PAGE_COPY.toolsUnitShort}`,
+  `${PAGE_COPY.selectedLabel} 16 ${PAGE_COPY.toolsUnitShort}`,
+  unchecked.pill || '(没找到)');
+
+// ★ 老形状（一行一个包）那条路也必须按**工具**算：勾 fa-pkg-alpha（3 个工具）+ 1 个独立工具。
+const legacySum = summarize({
+  packages: [{ kind: 'package', id: 'fa-pkg-alpha', tools: ['fa-l1', 'fa-l2', 'fa-l3'], calls: 10 }],
+  tools: [{ kind: 'tool', id: 'fa-solo-1', tools: ['fa-solo-1'], calls: 6 }],
+  anomalies: [],
+}, { packages: ['fa-pkg-alpha'], tools: ['fa-solo-1'] });
+check('⑭.7 ★ 老形状那条路也按**工具**算（3 + 1 = 4 个工具，不是 2 个包）',
+  legacySum.residentTools === 4 && legacySum.residentTools !== 2,
+  4,
+  legacySum.residentTools);
+
+/* ── ⑭.8 变异自测（AGENTS.md §13：每条新机制必须带「故意改坏 ⇒ 必红」）─────────
+ *
+ * ★ 把「已选 N 个工具」的计数**改回包数**（整组勾上算 1 项）⇒ 本文件必须当场变红。
+ *   注入只发生在**临时副本**里（lib/ + locale/ + test/ 各拷一份），真仓一个字不改。
+ * ★ 递归防护：副本里再跑这个变异自测会无限套娃 ⇒ 子进程带 DTV_COUNT_MUTATE_CHILD=1，
+ *   副本里看到这个变量就**跳过**变异自测（它只负责证明「改坏了会红」）。
+ */
+const COUNT_MUTATION_NEEDLE =
+  '    // ★★ t47「工具为本体」：这一行是「已选 N 个工具」的计数入口 —— 整组勾上按**组内工具数**算（不是 1）。\n'
+  + '    residentTools += groupResident;';
+const COUNT_MUTATION_REPLACEMENT =
+  '    /* 变异：改回「包数」口径（整组勾上算 1 项）。 */\n'
+  + '    residentTools += (groupResident === names.length ? 1 : groupResident);';
+
+if (!process.env.DTV_COUNT_MUTATE_CHILD) {
+  const { spawnSync } = await import('node:child_process');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-count-mutate-'));
+  let mutationResult = { ok: false, detail: '（没跑）' };
+  try {
+    const copyDir = (from, to) => {
+      fs.mkdirSync(to, { recursive: true });
+      for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+        if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+        const src = path.join(from, entry.name);
+        const dst = path.join(to, entry.name);
+        if (entry.isDirectory()) copyDir(src, dst);
+        else if (entry.isFile()) fs.copyFileSync(src, dst);
+      }
+    };
+    copyDir(path.join(REPO, 'lib'), path.join(tmp, 'lib'));
+    copyDir(path.join(REPO, 'locale'), path.join(tmp, 'locale'));
+    copyDir(path.join(REPO, 'test'), path.join(tmp, 'test'));
+    const target = path.join(tmp, 'lib', 'settings-page.js');
+    const pristine = fs.readFileSync(target, 'utf8');
+    const hitCount = pristine.split(COUNT_MUTATION_NEEDLE).length - 1;
+    if (hitCount !== 1) {
+      mutationResult = { ok: false, detail: `needle 在实现里出现 ${hitCount} 次（必须恰好 1 次）` };
+    } else {
+      fs.writeFileSync(target, pristine.replace(COUNT_MUTATION_NEEDLE, COUNT_MUTATION_REPLACEMENT), 'utf8');
+      const run = spawnSync(process.execPath, [path.join(tmp, 'test', 'settings-payload.test.mjs')], {
+        cwd: tmp,
+        encoding: 'utf8',
+        timeout: 300000,
+        windowsHide: true,          // ★ Windows 上不带这个 ⇒ 每调一次弹一个黑框
+        env: { ...process.env, DTV_COUNT_MUTATE_CHILD: '1' },
+      });
+      const output = `${run.stdout ?? ''}${run.stderr ?? ''}`;
+      // ★ 红 = 退出码非 0 **且** 报出了那条「页头药丸 === 已选 29 个工具」的失败行。
+      const red = run.status !== 0 && output.includes('⑭.2');
+      mutationResult = {
+        ok: red,
+        detail: `退出码 ${run.status}；第一条失败：${(output.split('\n').find((l) => l.includes('[不过]')) || '(没有失败行)').trim().slice(0, 160)}`,
+      };
+    }
+  } catch (err) {
+    mutationResult = { ok: false, detail: `变异自测自己抛错了：${err?.message ?? err}` };
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  check('⑭.8 ★★ 变异自测：把计数改回**包数** ⇒ 本文件当场变红（证明这条回归不是摆设）',
+    mutationResult.ok, '副本退出码非 0 且报出 ⑭.2 那条失败', mutationResult.detail);
+}
 
 console.log('');
 finish('test/settings-payload.test.mjs');

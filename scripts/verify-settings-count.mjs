@@ -144,7 +144,11 @@ check(
   fakeRowCalls,
   sum1.totalCalls,
 );
-check('①.3 已选项数 === 2（一个包 + 一个工具）', sum1.selectedCount === 2, 2, sum1.selectedCount);
+// ★★ 2026-12-13（t47，用户拍板）：**工具为本体** —— 「已选」数的是**工具**，不是包。
+//   老口径那个「已选项数」（整组勾上算 1 项）连字段带算法一起删了，
+//   现在**只有 residentTools 一个数**（页头药丸、页签、统计条用的都是它）。
+check('①.3 ★ 已选的**工具数** === 4（包 α 覆盖 3 个工具 + 独立工具 1 个）—— 不是包数 2',
+  sum1.residentTools === 4 && sum1.residentTools !== 2, 4, sum1.residentTools);
 check('①.4 常驻调用数 === 16（包 α 的 10 + 独立工具的 6）', sum1.residentCalls === 16, 16, sum1.residentCalls);
 check('①.5 常驻工具数 === 4（包 α 的 3 + 独立工具的 1）', sum1.residentTools === 4, 4, sum1.residentTools);
 check('①.6 隐藏工具数 === 2（包 β 的 1 + 归属异常的 1）', sum1.hiddenTools === 2, 2, sum1.hiddenTools);
@@ -155,6 +159,81 @@ check(
   sum1.coverage,
 );
 check('①.8 有统计数据时 hasStats === true', sum1.hasStats === true, true, sum1.hasStats);
+
+/* ═══════════════ ①' 「已选 N 个工具」= 工具**去重**数（t47）═══════════════ */
+
+console.log('');
+console.log("①' 「已选 N 个工具」：按工具算、且**去重**（夹具自带重叠）");
+
+// ★★ 2026-12-13（t47，用户拍板）：产品的本体是**工具**，包只是方便一次多选的手段
+//   ⇒ 页头那个计数必须是「已勾上的**工具去重数**」，不是「勾了几个包」。
+// ★ 夹具**故意**让 3 个包覆盖的工具有重叠（2/14/14，其中 1 个工具两边都有）：
+//   · 不去重 ⇒ 30（多算）
+//   · 按包算 ⇒ 3（老口径 —— 用户报错的那套）
+//   · 去重后 ⇒ 29 ✔
+const OVERLAP_GROUPS = [
+  {
+    id: 'fa-pkg-a', prefix: 'fa-pkg-a', package: 'fa-pkg-a', solo: false, locked: false,
+    names: ['fa-a1', 'fa-a2'],
+    tools: [{ id: 'fa-a1', calls: 1 }, { id: 'fa-a2', calls: 1 }],
+  },
+  {
+    id: 'fa-pkg-b', prefix: 'fa-pkg-b', package: 'fa-pkg-b', solo: false, locked: false,
+    names: Array.from({ length: 14 }, (_, i) => `fa-b${i + 1}`),
+    tools: Array.from({ length: 14 }, (_, i) => ({ id: `fa-b${i + 1}`, calls: 1 })),
+  },
+  {
+    id: 'fa-pkg-c', prefix: 'fa-pkg-c', package: 'fa-pkg-c', solo: false, locked: false,
+    // ★ 首个工具 fa-b14 与 fa-pkg-b 重叠（同一个工具被两个组都报了）。
+    names: ['fa-b14', ...Array.from({ length: 13 }, (_, i) => `fa-c${i + 1}`)],
+    tools: [{ id: 'fa-b14', calls: 1 }, ...Array.from({ length: 13 }, (_, i) => ({ id: `fa-c${i + 1}`, calls: 1 }))],
+  },
+];
+const OVERLAP_ROWS = { packages: [], tools: [], anomalies: [], groups: OVERLAP_GROUPS };
+const overlapNames = OVERLAP_GROUPS.flatMap((group) => group.names);
+const overlapSlots = overlapNames.length;                                   // 30（不去重会算出来的数）
+const overlapDistinct = new Set(overlapNames).size;                         // 29（真正不同的工具数）
+const overlapSum = summarize(OVERLAP_ROWS, { hiddenTools: [] }, { source: 'groups' });
+
+check(
+  "①'.1 夹具真的重叠了（三个组的工具名加起来 30 个，但**不同的**工具只有 29 个）",
+  overlapSlots === 30 && overlapDistinct === 29,
+  '30 个名 / 29 个不同',
+  `${overlapSlots} / ${overlapDistinct}`,
+);
+check(
+  "①'.2 ★★ 已勾的工具数 === 29（3 个包覆盖 2/14/14 个工具，其中 1 个重叠 ⇒ **去重**）",
+  overlapSum.residentTools === 29,
+  29,
+  overlapSum.residentTools,
+);
+check(
+  "①'.3 ★★ 不许按包算（3 个包 ≠ 29 个工具；也不许不去重算成 30）",
+  overlapSum.residentTools !== 3 && overlapSum.residentTools !== 30,
+  '29（不是 3、不是 30）',
+  overlapSum.residentTools,
+);
+check("①'.4 隐藏工具数 === 0（全勾上）", overlapSum.hiddenTools === 0, 0, overlapSum.hiddenTools);
+
+// ★ 混选（包 + 单个工具）不许重复计数：收起 1 个工具 ⇒ 29 − 1 = 28。
+const mixedSum = summarize(OVERLAP_ROWS, { hiddenTools: ['fa-c1'] }, { source: 'groups' });
+check(
+  "①'.5 ★ 工具与包混选**不许重复计数**（单独收起 1 个工具 ⇒ 29 − 1 = 28）",
+  mixedSum.residentTools === 28,
+  28,
+  mixedSum.residentTools,
+);
+
+// ★ 取消勾选一个包 ⇒ 数字同步下降：收起 fa-pkg-c 的 13 个**独有**工具
+//   （fa-b14 也在 fa-pkg-b 里 ⇒ 它仍然常驻）⇒ 29 − 13 = 16。
+const pkgCTools = OVERLAP_GROUPS[2].names.filter((name) => name !== 'fa-b14');
+const uncheckedSum = summarize(OVERLAP_ROWS, { hiddenTools: pkgCTools }, { source: 'groups' });
+check(
+  "①'.6 ★ 取消勾选一个包 ⇒ 数字同步下降（收起 fa-pkg-c 的 13 个独有工具 ⇒ 29 − 13 = 16）",
+  uncheckedSum.residentTools === 16,
+  16,
+  uncheckedSum.residentTools,
+);
 
 /* ═══════════════ ② buildRows：三类之和 === 全量 ═══════════════ */
 
@@ -250,7 +329,9 @@ check(
   sum2.residentTools + sum2.hiddenTools,
 );
 check('④.5 已知答案：隐藏工具数 === 1（只有归属异常那个工具没被勾上）', sum2.hiddenTools === 1, 1, sum2.hiddenTools);
-check('④.6 已知答案：已选项数 === 2', sum2.selectedCount === 2, 2, sum2.selectedCount);
+// ★★ 2026-12-13（t47）：「已选」数的是**工具**（去重），不是包。
+check('④.6 ★ 已知答案：已选的工具数 === 4（**按工具**算，不是包数 2）',
+  sum2.residentTools === 4 && sum2.residentTools !== 2, 4, sum2.residentTools);
 check(
   '④.7 已知答案：覆盖率 === 12/14',
   Math.abs(sum2.coverage - 12 / 14) < 1e-12,
@@ -279,11 +360,20 @@ check(
   `${PAGE_COPY.hiddenLabel} 1 ${PAGE_COPY.hiddenUnit}`,
   barText || '(摘要条没找到)',
 );
+// ★★ 2026-12-13（t47）：药丸上的数字是**工具数**（去重）——
+//   文案必须是「已选 N 个工具」，不是「已选 N 项」（项 = 包，是老口径）。
 check(
-  '④.11 页面上的已选项数 === 2',
-  pillText.includes(`2 ${PAGE_COPY.countSuffix}`),
-  `2 ${PAGE_COPY.countSuffix}`,
+  '④.11 ★★ 页面上的药丸 === 「已选 4 个工具」（工具数，不是「已选 2 项」）',
+  pillText.includes(`${PAGE_COPY.selectedLabel} 4 ${PAGE_COPY.toolsUnitShort}`),
+  `${PAGE_COPY.selectedLabel} 4 ${PAGE_COPY.toolsUnitShort}`,
   pillText || '(没找到)',
+);
+// ★ 页签上的计数与页头药丸**同一个数、同一个口径**（t47）。
+check(
+  '④.12 ★★ 页签上的计数 === 「已选 4 个工具」（与页头药丸同一个数）',
+  textOf(findByClass(vm, 'dt-tab-count')).includes(PAGE_COPY.tabToolsCount.replace('{n}', '4')),
+  PAGE_COPY.tabToolsCount.replace('{n}', '4'),
+  textOf(findByClass(vm, 'dt-tab-count')) || '(没找到)',
 );
 
 finish('verify-settings-count');

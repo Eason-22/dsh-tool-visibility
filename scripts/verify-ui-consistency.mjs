@@ -124,12 +124,25 @@ const MUTATIONS = [
     expect: '①.2 全选时覆盖率必须是 100.0% —— 期望 100.0%，实际',
   },
   {
-    name: 'M3 统计条算「已选 N 项」的那一行（summarizeGroups）',
-    needle: '    else selectedCount += groupResident;',
-    comment: '    /* 变异：这一行已删 */',
+    name: 'M3 「已选 N 个工具」的计数入口（summarizeGroups 的 residentTools 那一行）',
+    // ★★ 2026-12-13（t47，用户拍板）：**工具为本体** ——
+    //   「已选 N 个工具」数的是**工具**（整组勾上 ⇒ 该组每个工具各算 1），
+    //   老口径那套「整组勾上算 1 项」（包数）连字段带算法一起删了。
+    // ★ needle **绑两行**（标记行 + 计数那一行），不是绑某一行字面 ——
+    //   将来重构把这块挪走或改名 ⇒ needle 找不到 ⇒ 脚本当场报「没找到要注释掉的那一行」
+    //   （响亮地红），**不会**退化成一条「改了没影响」的假变异；
+    //   脚本还会查 needle 在文件里**只出现一次**（多处命中 ⇒ 变异打错地方 ⇒ 直接判失败）。
+    needle: '    // ★★ t47「工具为本体」：这一行是「已选 N 个工具」的计数入口 —— 整组勾上按**组内工具数**算（不是 1）。\n'
+      + '    residentTools += groupResident;',
+    // ★ 变异 = **改回包数**（整组勾上算 1 项）。
+    //   同时把「总数」也设成同一个数 ⇒「隐藏数 / 覆盖率」不受影响 ——
+    //   否则 ①.1（隐藏数归零）会先红，测到的就不是「已选数是工具数」这一条了。
+    comment: '    /* 变异：改回「包数」口径（整组勾上算 1 项）。总数也设成同一个数 ⇒ 隐藏数不受影响。 */\n'
+      + '    residentTools += (groupResident === names.length ? 1 : groupResident);\n'
+      + '    totalTools = residentTools;',
     // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
-    //   needle 改的是「已选 N 项」的**半选分支** ⇒ 这条钉的是 ①.9（只勾一个工具时 = 1）。
-    expect: '①.9 统计条上的「已选 N 项」必须等于列表里实际勾上的项数（只点名 fa-pkg-alpha 组里的一个工具时 = 1） —— 期望 列表里实际勾上 1 项，实际',
+    //   这条钉的是 ①.5（页头药丸上的「已选 N 个工具」= 列表里实际勾上的工具数）。
+    expect: '①.5 页头的「已选 N 个工具」必须等于列表里实际勾上的**工具数**',
   },
   {
     name: 'M4 判定「这个工具是不是常驻」的那一行（summarizeGroups）',
@@ -360,13 +373,20 @@ function runMutationSelfTest() {
     if (!controlOk) console.log(controlOut);
 
     for (const m of MUTATIONS) {
-      const idx = orig.indexOf(m.needle);
-      if (idx < 0) {
-        // ★ needle 失效必须**响亮**失败：找不到那一行 ⇒ 整轮判失败，不许假装绿。
-        console.log(`  [FAIL] ${m.name} —— 没找到要注释掉的那一行（实现改了？自检该同步改）`);
+      // ★★ 2026-12-13（t47）：needle 必须**恰好命中一次** ——
+      //   · 0 次 ⇒ 实现改了、needle 失效 ⇒ 变异会变成「改了没影响」的假变异（白测）⇒ 直接判失败；
+      //   · ≥2 次 ⇒ 变异会打在不 intended 的那一处 ⇒ 同样判失败。
+      //   （findIndex 取的是第一处 ⇒ needle 指错地方 = 变异与断言不对应 = 白测。）
+      const hitCount = orig.split(m.needle).length - 1;
+      if (hitCount !== 1) {
+        console.log(
+          `  [FAIL] ${m.name} —— needle 在实现里出现 ${hitCount} 次（必须恰好 1 次：`
+          + `${hitCount === 0 ? '实现改了？自检该同步改' : '指错地方了'}）`,
+        );
         bad += 1;
         continue;
       }
+      const idx = orig.indexOf(m.needle);
       fs.writeFileSync(target, orig.slice(0, idx) + m.comment + orig.slice(idx + m.needle.length));
       const run = runCopy();
       const out = `${run.stdout ?? ''}${run.stderr ?? ''}`;
@@ -628,7 +648,7 @@ function summaryBarNumbers(html) {
   return { coverage: nums[0], residentTools: nums[1], hiddenTools: nums[2], all: nums };
 }
 
-/** 「已选 N 项」那个药丸里的数字。 */
+/** 「已选 N 个工具」那个药丸（页头右上角）里的数字。 */
 function selectedCountFromHtml(html) {
   const m = /id="dt-resident-count"[^>]*>([^<]*)</.exec(String(html));
   if (!m) return null;
@@ -666,16 +686,17 @@ function groupHeaderSpan(html, label) {
 }
 
 /**
- * 「列表里实际勾上了几项」——**从渲染结果里数**（不看算法内部变量）。
- * 口径：整组都勾上了算 1 项；只勾了一部分的那组，按勾上的工具个数算。
+ * 「列表里实际勾上了几个**工具**」——**从渲染结果里数**（不看算法内部变量）。
+ *
+ * ★★ 2026-12-13（t47，用户拍板）：口径 = **工具数**（勾着的工具行有几个就是几个）。
+ *   老口径是「整组都勾上算 1 项、零散那组按勾上的工具数算」——那是**包数**口径，
+ *   连字段带算法一起删了（产品的本体是工具，包只是方便一次多选的手段）。
  */
 function selectedCountFromList(html) {
   let n = 0;
   for (const sec of groupSections(html)) {
     const tools = toolCheckboxesIn(sec.section);
-    if (!tools.length) continue;
-    const on = tools.filter((t) => t.checked).length;
-    n += (on === tools.length) ? 1 : on;
+    n += tools.filter((t) => t.checked).length;
   }
   return n;
 }
@@ -1108,7 +1129,8 @@ async function runAssertions() {
   // ★ 2026-12-07 按包分组：packages 里装的是**包名**（不是工具名前缀）⇒ 这就是「勾一个包组」。
   const SEL_ALPHA = { packages: ['fa-pkg-alpha'], tools: [], allPackages: false, allTools: false };
   // ★ 只点名勾 fa-pkg-alpha 组里的**一个**工具 ⇒ 这一组是「半选」：
-  //   「已选 N 项」必须按**勾上的工具个数**算（= 1），不能按组数算（= 1 也不对，是 1 个工具）。
+  //   「已选 N 个工具」必须按**勾上的工具个数**算（= 1）—— 一个工具就是一个工具，
+  //   不能按组数算（t47：工具为本体，包只是方便一次多选的手段）。
   const SEL_PARTIAL = { packages: [], tools: ['alpha_one'], allPackages: false, allTools: false };
 
   const htmlAll = renderPage(rowsA, SEL_ALL, statsA);
@@ -1164,19 +1186,19 @@ async function runAssertions() {
   );
 
   check(
-    `①.5 统计条上的「已选 N 项」必须等于列表里实际勾上的项数（全选时 = 组数 ${groupsA.length}）`,
+    `①.5 页头的「已选 N 个工具」必须等于列表里实际勾上的**工具数**（全选时 = ${listToolCount}）`,
     selectedCountFromHtml(htmlAll) === selectedCountFromList(htmlAll)
-      && selectedCountFromHtml(htmlAll) === groupsA.length,
-    `列表里实际勾上 ${selectedCountFromList(htmlAll)} 项`,
-    `统计条显示 ${selectedCountFromHtml(htmlAll)} 项`,
+      && selectedCountFromHtml(htmlAll) === listToolCount,
+    `列表里实际勾上 ${selectedCountFromList(htmlAll)} 个工具`,
+    `页头药丸显示 ${selectedCountFromHtml(htmlAll)} 个工具`,
   );
 
   check(
-    '①.6 统计条上的「已选 N 项」必须等于列表里实际勾上的项数（只勾 fa-pkg-alpha 组时 = 1）',
+    '①.6 页头的「已选 N 个工具」必须等于列表里实际勾上的**工具数**（只勾 fa-pkg-alpha 组时 = 3）',
     selectedCountFromHtml(htmlAlpha) === selectedCountFromList(htmlAlpha)
-      && selectedCountFromHtml(htmlAlpha) === 1,
-    `列表里实际勾上 ${selectedCountFromList(htmlAlpha)} 项`,
-    `统计条显示 ${selectedCountFromHtml(htmlAlpha)} 项`,
+      && selectedCountFromHtml(htmlAlpha) === 3,
+    `列表里实际勾上 ${selectedCountFromList(htmlAlpha)} 个工具`,
+    `页头药丸显示 ${selectedCountFromHtml(htmlAlpha)} 个工具`,
   );
 
   check(
@@ -1196,11 +1218,11 @@ async function runAssertions() {
   );
 
   check(
-    '①.9 统计条上的「已选 N 项」必须等于列表里实际勾上的项数（只点名 fa-pkg-alpha 组里的一个工具时 = 1）',
+    '①.9 页头的「已选 N 个工具」必须等于列表里实际勾上的**工具数**（只点名 fa-pkg-alpha 组里的一个工具时 = 1）',
     selectedCountFromHtml(htmlPartial) === selectedCountFromList(htmlPartial)
       && selectedCountFromHtml(htmlPartial) === 1,
-    `列表里实际勾上 ${selectedCountFromList(htmlPartial)} 项`,
-    `统计条显示 ${selectedCountFromHtml(htmlPartial)} 项`,
+    `列表里实际勾上 ${selectedCountFromList(htmlPartial)} 个工具`,
+    `页头药丸显示 ${selectedCountFromHtml(htmlPartial)} 个工具`,
   );
 
   /* ═══════════════ ② 算出来的必须画出来 ═══════════════ */
