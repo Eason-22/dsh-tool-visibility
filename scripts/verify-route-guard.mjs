@@ -171,31 +171,45 @@ async function post(handler, changes) {
 
 setRuntimeOwnership(null);
 
-/* ═══════════════ ① 提交了不存在的工具名 ⇒ 拒绝写入，配置一个字不变 ═══════════════ */
+/* ═══════════════ ① 提交了不存在的工具名 ⇒ 剔掉它、保存成功、如实回报 ═══════════ */
 
 console.log('');
-console.log('① 提交不存在的工具名：拒绝写入，一个字都不许写出去');
+console.log('① 提交不存在的工具名：剔掉它照存，并如实回报剔了哪些（t35）');
 
+// ★ 2026-12-13（t35）：口径**从「整份拒绝」改成「剔掉陈旧名 + 如实回报」** ——
+//   t27 真机事故：配置里攒下 151 条 hiddenTools，其中一大批是**陈旧名**
+//   （没装/没加载的插件留下的）⇒ 整份拒绝把用户在设置页的保存**卡死**（400 unknown-tool）。
+//   ⇒ 现在：只剔不在宿主当前工具表里的，表里的**一个都不许动**，剔掉的写进响应。
 const ghostHost = makeHost({ toolNames: ['ops_bash', 'dsh_codekg_query'] });
 const ghostHandler = mount(ghostHost);
 const ghostRes = await post(ghostHandler, { hiddenTools: ['ops_bash', 'ghost_tool_xyz'] });
 const ghostBody = ghostRes.json();
 
-check('①.1 拒绝写入（4xx）', ghostRes.statusCode >= 400 && ghostRes.statusCode < 500,
+check('①.1 ★ 保存**成功**（200，不再被陈旧名卡住）',
+  ghostRes.statusCode === 200 && ghostBody.ok === true,
   `${ghostRes.statusCode} ${ghostRes.body}`);
-check('①.2 错误码是 unknown-tool', ghostBody.error === 'unknown-tool', ghostRes.body);
-check('①.3 响应里有中文说明', /[一-龥]/.test(String(ghostBody.detail)), String(ghostBody.detail));
-check('①.4 说明里点名了那个不存在的工具名',
-  String(ghostBody.detail).includes('ghost_tool_xyz'), String(ghostBody.detail));
-check('①.5 响应里把那批对不上的名字摆出来',
-  Array.isArray(ghostBody.unknown) && ghostBody.unknown.includes('ghost_tool_xyz'),
-  JSON.stringify(ghostBody.unknown));
-check('①.6 ★ 一个字都没写出去（configEditor.edit 一次都没被调）',
-  ghostHost.editCalls.length === 0, `${ghostHost.editCalls.length} 次`);
-check('①.7 ★ 配置一个字没变（hiddenTools 还是原来那份）',
+check('①.2 ★ 响应里如实回报剔了几个',
+  ghostBody.staleNamesRemoved === 1, JSON.stringify(ghostBody.staleNamesRemoved));
+check('①.3 ★ 响应里把那批对不上的名字摆出来',
+  Array.isArray(ghostBody.staleNames) && ghostBody.staleNames.includes('ghost_tool_xyz'),
+  JSON.stringify(ghostBody.staleNames));
+check('①.4 ★ **存在**的名字一个没动（写进配置的是 ops_bash）',
+  ghostHost.editCalls.length === 1
+  && JSON.stringify(ghostHost.editCalls[0].next.hiddenTools) === JSON.stringify(['ops_bash']),
+  JSON.stringify(ghostHost.editCalls[0]?.next?.hiddenTools));
+check('①.5 ★ 陈旧名**没有**被写进配置',
   Array.isArray(ghostHost.entry.options.config.hiddenTools)
-  && ghostHost.entry.options.config.hiddenTools.length === 0,
+  && !ghostHost.entry.options.config.hiddenTools.includes('ghost_tool_xyz'),
   JSON.stringify(ghostHost.entry.options.config.hiddenTools));
+check('①.6 ★ 配置真的写下去了（configEditor.edit 被调了一次）',
+  ghostHost.editCalls.length === 1, `${ghostHost.editCalls.length} 次`);
+check('①.7 ★ 剔除名单也进了诊断（不许静默丢弃）',
+  (() => {
+    const diag = JSON.parse(fs.readFileSync(path.join(SELF_CHECK_DATA_DIR, 'settings-route-diag.json'), 'utf8'));
+    return diag.staleNamesRemoved === 1
+      && Array.isArray(diag.staleNames) && diag.staleNames.includes('ghost_tool_xyz');
+  })(),
+  '诊断文件里没有剔除名单');
 
 /* ═══════════════ ② 提交的工具名确实存在 ⇒ 正常写入 ═══════════════════════════ */
 
@@ -273,8 +287,12 @@ const slotOk = await post(slotHandler, { hiddenTools: ['slot_tool'] });
 check('④.2 运行时归属表（hostToolNames）里的名字 ⇒ 放行',
   slotOk.statusCode === 200, `${slotOk.statusCode} ${slotOk.body}`);
 const slotGhost = await post(slotHandler, { hiddenTools: ['not_in_slot_tool'] });
-check('④.3 不在实时表里的名字 ⇒ 照样拒绝（表读到了就不许放行）',
-  slotGhost.statusCode === 400 && slotGhost.json().error === 'unknown-tool',
+// ★ 2026-12-13（t35）：表读到了 ⇒ **剔掉那个不在表里的名字**（不是整份拒绝），
+//   并如实回报剔了它（老口径是「照样拒绝」—— 那正是把用户卡死的那条）。
+check('④.3 不在实时表里的名字 ⇒ 剔掉它照存，并如实回报（t35）',
+  slotGhost.statusCode === 200
+  && slotGhost.json().staleNamesRemoved === 1
+  && (slotGhost.json().staleNames || []).includes('not_in_slot_tool'),
   `${slotGhost.statusCode} ${slotGhost.body}`);
 setRuntimeOwnership(null);
 
@@ -326,6 +344,6 @@ setRuntimeOwnership(null);
 
 console.log('');
 console.log(failures === 0
-  ? '结论：PASS（不存在的名字被拒 / 真实的名字放行 / 读不到表被拒，三种情形全对）'
+  ? '结论：PASS（不存在的名字被剔掉并如实回报 / 真实的名字原样放行 / 读不到表仍然拒，三种情形全对）'
   : `结论：FAIL（${failures} 条断言没过）`);
 process.exit(failures === 0 ? 0 : 1);

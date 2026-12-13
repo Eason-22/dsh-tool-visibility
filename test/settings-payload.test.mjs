@@ -49,7 +49,7 @@ import {
   writeSettingsRouteDiag,
   resolveDiagDataDir,
 } from '../lib/settings-route.js';
-import { setRuntimeOwnership } from '../lib/packages.js';
+import { setRuntimeOwnership, getRuntimeOwnership } from '../lib/packages.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(here, '..');
@@ -97,6 +97,12 @@ function makeReq({ method = 'GET', headers = {}, remoteAddress = '127.0.0.1' } =
     },
     emit(event, ...args) {
       for (const fn of listeners.get(event) || []) fn(...args);
+    },
+    // ★ 2026-12-13（t35）：POST 的夹具要能把请求体喂进去
+    //   （路由那边是 readJsonBody(req) ⇒ 监听 data/end 两个事件）。
+    feed(text) {
+      this.emit('data', text);
+      this.emit('end');
     },
   };
 }
@@ -494,20 +500,26 @@ const unscopedBody = unscopedRes.json();
 check('没有会话时 GET 仍然 200',
   unscopedRes.statusCode === 200 && unscopedBody.ok === true,
   `${unscopedRes.statusCode} ${unscopedRes.body}`);
-check('没有会话时工具表**非空**（落盘兜底）',
+// ★★ 2026-12-13（t29 之后的口径）：**没有在线会话 ⇒ 没有快照 ⇒ 名单就是空的**，
+//   **不许**拿落盘那份顶上（缓存里的名字可能是已卸载的幽灵 ⇒ 页面会误标「不让藏」）。
+//   ⇒ 判据从「非空（落盘兜底）」改成「空 ＋ 明说 unavailable」。
+check('没有会话时工具表**为空**（t29：没有快照就没有名单，不许兜底）',
   Array.isArray(unscopedBody.ownership?.hostToolNames)
-  && unscopedBody.ownership.hostToolNames.length > 0,
+  && unscopedBody.ownership.hostToolNames.length === 0,
   JSON.stringify(unscopedBody.ownership?.hostToolNames));
-check('没有会话时工具表里有落盘那三个工具名',
+check('没有会话时落盘那三个工具名**一个都不出现**（禁兜底：幽灵名字不许进名单）',
   [FIXTURE_OWNERSHIP_TOOL, FIXTURE_CACHE_TOOL, FIXTURE_WATCH_TOOL]
-    .every((name) => (unscopedBody.ownership?.hostToolNames || []).includes(name)),
+    .every((name) => !(unscopedBody.ownership?.hostToolNames || []).includes(name)),
   JSON.stringify(unscopedBody.ownership?.hostToolNames));
-check('没有会话时「工具 → 包」的映射也带上了',
-  unscopedBody.ownership?.tools?.[FIXTURE_OWNERSHIP_TOOL] === FIXTURE_PACKAGE,
+check('没有会话时「工具 → 包」的映射也是空的（按快照过滤后没有名字可配）',
+  Object.keys(unscopedBody.ownership?.tools || {}).length === 0,
   JSON.stringify(unscopedBody.ownership?.tools));
-check('没有会话时「可被收」名单也非空',
-  Array.isArray(unscopedBody.restrictableNames) && unscopedBody.restrictableNames.length > 0,
+check('没有会话时「可被收」名单也是空的（拿不到就一个都不标）',
+  Array.isArray(unscopedBody.restrictableNames) && unscopedBody.restrictableNames.length === 0,
   JSON.stringify(unscopedBody.restrictableNames));
+check('没有会话时 namesSource=unavailable（页面据此显示「快照不可用」）',
+  unscopedBody.namesSource === 'unavailable' || unscopedBody.ownership?.namesSource === 'unavailable',
+  `${unscopedBody.namesSource} / ${unscopedBody.ownership?.namesSource}`);
 
 /* ═══════════════ ⑦ 有会话 ⇒ 按第一个会话的作用域读 ═════════════════ */
 
@@ -515,8 +527,14 @@ console.log('');
 console.log('⑦ 有在线会话时按第一个会话的作用域读（agents.list()[0]）');
 
 const sessionTools = {
+  // ★★ 2026-12-13（t35）：**会话自己的**工具表，无参读法也要答得出来 ——
+  //   真机形状：会话的 tools 是「会话根 + 各级 include」，无参读法给的是**全量目录**
+  //   （dsh-tools 的 AgentToolRegistry 注释：「The unscoped view lists every registered
+  //   tool」）；只有**插件级 ctx** 那份才会在无参读法上抛 TOOL_REGISTRY_UNAVAILABLE
+  //   （它选不到根）⇒ 之前这份夹具把两者的形状混成了一份，
+  //   于是适配层记下 error、载荷按「读不到」处理 ⇒ 断言看着像代码坏了，其实是夹具不像真机。
   getAll(scope) {
-    if (scope === undefined) throw new Error('TOOL_REGISTRY_UNAVAILABLE');
+    if (scope === undefined) return [{ name: 'fixture_session_tool', description: '会话里的工具' }];
     return [{ name: 'fixture_session_tool', description: '会话里的工具' }];
   },
   get() { throw new Error('不该调 get'); },
@@ -561,9 +579,14 @@ const sessionBody = sessionRes.json();
 check('有会话时 GET 的工具表里有那个会话的工具',
   (sessionBody.ownership?.hostToolNames || []).includes('fixture_session_tool'),
   JSON.stringify(sessionBody.ownership?.hostToolNames));
-check('有会话时**并集**保留（会话的 ＋ 落盘的）',
-  (sessionBody.ownership?.hostToolNames || []).includes(FIXTURE_OWNERSHIP_TOOL),
+// ★ 2026-12-13（t29）：名单**只有一份**（在线会话的宿主工具视图）⇒ 落盘那份**不并进来**
+//   （以前是 runtime + live + persisted 三份并集 ⇒ 两份不同源 ⇒ 页面相减冒出假「不让藏」）。
+check('有会话时落盘那份**不并进来**（名单只有一份：会话的宿主工具视图）',
+  !(sessionBody.ownership?.hostToolNames || []).includes(FIXTURE_OWNERSHIP_TOOL),
   JSON.stringify(sessionBody.ownership?.hostToolNames));
+check('有会话时 namesSource=live（这一轮拿到的是在线会话的工具表）',
+  sessionBody.namesSource === 'live' || sessionBody.ownership?.namesSource === 'live',
+  `${sessionBody.namesSource} / ${sessionBody.ownership?.namesSource}`);
 
 /* ═══════════════ ⑧ 宿主已准入（peer 在手）⇒ 不再问第二遍 ═══════════ */
 
@@ -753,8 +776,13 @@ const provenance = buildProvenance({
   persisted: { hostToolNames: ['a', 'b'], scannedAt: new Date(Date.now() - 3600_000).toISOString() },
   ownership: { hostPackageTools: { x: 'pkg' } },
 });
-check('⑪.1 provenance 说得出工具名从哪一路来',
-  Array.isArray(provenance.namesFrom) && provenance.namesFrom.includes('persisted'),
+// ★ 2026-12-13（t29）：工具名单**只有一份**（在线会话的宿主工具视图）⇒
+//   「现场什么都读不到」时那一路是 unavailable，**不再有 persisted 那一路**。
+check('⑪.1 provenance 说得出工具名从哪一路来（t29：读不到就是 unavailable）',
+  Array.isArray(provenance.namesFrom) && provenance.namesFrom.includes('unavailable'),
+  JSON.stringify(provenance.namesFrom));
+check('⑪.1b provenance **不再**有 persisted 那一路（名单只有一份）',
+  !provenance.namesFrom.includes('persisted'),
   JSON.stringify(provenance.namesFrom));
 check('⑪.2 没有运行时归属时 ⇒ 归属来自上一次扫描的快照',
   provenance.ownershipFrom === 'snapshot', provenance.ownershipFrom);
@@ -859,9 +887,26 @@ const JUDGED_UNRESTRICTABLE = ['judged_keep_one', 'judged_keep_two', 'judged_kee
 const HOST_RESTRICTABLE_FIXTURE = ['alpha', 'beta', 'gamma'];
 
 // ── 路由侧：载荷带的是**判定层那份**，不是相减出来的 ──
+// ★ 2026-12-13（t35）：这份夹具的宿主工具表要**包含判定层给的那几个名字** ——
+//   t29 之后载荷里的每一份名单都要**是快照的子集**（按快照过滤），
+//   判定层给的名单若不在快照里 ⇒ 被过滤掉 ⇒ 这条断言测的就不是「路由不自己相减」了。
+const judgedToolNames = [...HOST_RESTRICTABLE_FIXTURE, ...JUDGED_UNRESTRICTABLE];
 const judgedRoute = registerSettingsRoute({
   ctx: {
-    tools: makeOldHostTools().tools,
+    tools: {
+      view(scope) {
+        const registrations = new Map(judgedToolNames.map((name) => [
+          name,
+          { definition: { name, description: `${name} 工具` } },
+        ]));
+        return {
+          visible: new Map(registrations),
+          registrations,
+          knownNames: [...judgedToolNames],
+          restrictableNames: new Set(HOST_RESTRICTABLE_FIXTURE),
+        };
+      },
+    },
     get: (key) => (key === 'webServer' ? { register: () => {} } : undefined),
     effect: (fn) => { fn(); return () => {}; },
     logger: { warn: () => {}, info: () => {} },
@@ -1028,6 +1073,89 @@ check('⑫.17 槽位装进判定层那份后逐名一致',
   JSON.stringify([...(getUnrestrictableSlot() || [])].sort()) === JSON.stringify([...JUDGED_UNRESTRICTABLE].sort()),
   JSON.stringify(getUnrestrictableSlot()));
 setUnrestrictableSlot(null);
+
+/* ═══════════════ ⑬ t35：保存不被「陈旧工具名」卡住 ═════════════════════ */
+
+console.log('');
+console.log('⑬ t35：配置里混着已不存在的工具名 ⇒ 保存必须成功，且如实回报剔了哪些');
+
+/**
+ * ★ 2026-12-13（t27 真机事故）：配置里攒下 151 条 hiddenTools，其中一大批是**陈旧名**
+ *   （没装/没加载的插件留下的：create_worktree、cua_driver_native__* …）。
+ *   以前那道闸把整份保存**卡死**（400 unknown-tool）⇒ 用户在设置页存不进去。
+ *   ⇒ 现在：只剔不在宿主当前工具表里的，表里的一个不动，剔掉的**如实回报**。
+ */
+const LIVE_TOOLS = Array.from({ length: 50 }, (_, i) => `live_tool_${i}`);
+const STALE_TOOLS = Array.from({ length: 101 }, (_, i) => `stale_tool_${i}`);
+const MIXED_HIDDEN = [...LIVE_TOOLS, ...STALE_TOOLS];
+
+// 宿主此刻的工具表 = 只有那 50 个（其余 101 个是陈旧名）。
+const saveTools = {
+  view(scope) {
+    const registrations = new Map(LIVE_TOOLS.map((name) => [
+      name,
+      { definition: { name, description: `${name} 工具` } },
+    ]));
+    return {
+      visible: new Map(registrations),
+      registrations,
+      knownNames: [...LIVE_TOOLS],
+      restrictableNames: new Set(LIVE_TOOLS),
+    };
+  },
+};
+const saveHost = makeHostCtx(saveTools);
+// 运行时归属槽位也钉成同一批（核对名单的第三路来源，别让别的用例的残留影响这一段）。
+const savedOwnership = getRuntimeOwnership();
+setRuntimeOwnership({
+  degraded: false,
+  tools: Object.fromEntries(LIVE_TOOLS.map((name) => [name, FIXTURE_PACKAGE])),
+  hostPackageTools: {},
+  hostToolNames: [...LIVE_TOOLS],
+  verdicts: { [FIXTURE_PACKAGE]: 'owner' },
+});
+const saveRoute = registerSettingsRoute({
+  ctx: saveHost.ctx,
+  current: { hiddenTools: [] },
+  packageName: 'dsh-tool-visibility',
+  dataDir: FIXTURE_DIR,
+});
+
+const saveReq = makeReq({ method: 'POST', headers: { 'content-type': 'application/json' } });
+const saveRes = makeRes();
+saveRoute.handler(saveReq, saveRes);
+saveReq.feed(JSON.stringify({ changes: { hiddenTools: MIXED_HIDDEN } }));
+await new Promise((resolve) => setImmediate(resolve));
+await new Promise((resolve) => setImmediate(resolve));
+const saveBody = saveRes.json();
+
+check('⑬.1 ★ 保存**成功**（200，不被陈旧名卡住）',
+  saveRes.statusCode === 200 && saveBody.ok === true,
+  `${saveRes.statusCode} ${String(saveRes.body).slice(0, 200)}`);
+check('⑬.2 ★ 写进配置的名字**一个陈旧的都没有**',
+  saveHost.entry.options.config.hiddenTools.length === LIVE_TOOLS.length
+  && saveHost.entry.options.config.hiddenTools.every((name) => LIVE_TOOLS.includes(name)),
+  JSON.stringify(saveHost.entry.options.config.hiddenTools.slice(0, 5)));
+check('⑬.3 ★ **存在**的名字一个都没动（逐名对得上，顺序也不变）',
+  JSON.stringify(saveHost.entry.options.config.hiddenTools) === JSON.stringify(LIVE_TOOLS),
+  JSON.stringify(saveHost.entry.options.config.hiddenTools.slice(0, 5)));
+check('⑬.4 ★ 响应里如实回报剔了几个',
+  saveBody.staleNamesRemoved === STALE_TOOLS.length,
+  JSON.stringify(saveBody.staleNamesRemoved));
+check('⑬.5 ★ 响应里如实回报剔的是哪些（逐名完整）',
+  Array.isArray(saveBody.staleNames)
+  && saveBody.staleNames.length === STALE_TOOLS.length
+  && STALE_TOOLS.every((name) => saveBody.staleNames.includes(name)),
+  JSON.stringify((saveBody.staleNames || []).slice(0, 3)));
+check('⑬.6 ★ 剔除名单也进了诊断（不许静默丢弃）',
+  (() => {
+    const diag = JSON.parse(fs.readFileSync(path.join(FIXTURE_DIR, 'settings-route-diag.json'), 'utf8'));
+    return diag.staleNamesRemoved === STALE_TOOLS.length
+      && Array.isArray(diag.staleNames)
+      && STALE_TOOLS.every((name) => diag.staleNames.includes(name));
+  })(),
+  '诊断文件里没有剔除名单');
+setRuntimeOwnership(savedOwnership);
 
 console.log('');
 finish('test/settings-payload.test.mjs');

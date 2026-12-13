@@ -136,5 +136,6 @@
   "soloGroupNote": "这些工具暂时认不出属于哪个插件。可能是插件刚更新过工具名——重启 DSH 后分组会更准。",
   "ambiguousBadge": "可能改过名",
   "ambiguousNote": "这几个工具所属的插件可能改过名，请确认要不要收起。",
-  "ownershipSnapshotNote": "这份归属来自上一次扫描的快照（{at}），不是宿主此刻算出来的归属。"
+  "ownershipSnapshotNote": "这份归属来自上一次扫描的快照（{at}），不是宿主此刻算出来的归属。",
+  "staleNamesRemoved": "有 {n} 个已不存在的工具名已清理（它们不在宿主当前的工具表里，留着会存不进去）"
 }
