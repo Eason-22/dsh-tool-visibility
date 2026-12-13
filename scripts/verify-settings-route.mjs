@@ -90,10 +90,15 @@ const check = (name, ok, detail) => {
 
 /* ── mock：最小 HTTP req / res ─────────────────────────────────────────── */
 
-function makeReq({ method = 'POST', headers = {}, remoteAddress = '127.0.0.1' } = {}) {
+function makeReq({ method = 'POST', headers = {}, remoteAddress = '127.0.0.1', url } = {}) {
   const listeners = new Map();
   return {
     method,
+    // ★ t52：GET 默认走 `?refresh=1`（现场重建），通道逻辑的断言全部走这一条；
+    //   要测「快照秒回」的用例显式传 url（不带 refresh），见 ⑯。
+    url: url !== undefined
+      ? url
+      : (method === 'GET' ? '/dsh-tool-visibility/settings?refresh=1' : '/dsh-tool-visibility/settings'),
     headers,
     socket: { remoteAddress },
     on(event, fn) {
@@ -1092,4 +1097,47 @@ console.log('');
 console.log(failures === 0
   ? '结论：PASS（路由注册 + 重试 + configEditor 写盘 + 如实报错 + 实时归属表 + 落盘兜底 + 页面分组 + 统计 全都对）'
   : `结论：FAIL（${failures} 条断言没过）`);
+/* ── ⑯ 保存即快照（t52，用户报障）───────────────────────────────────────────
+ * 症状：保存成功（走宿主表单通道）→ 重开设置页仍是旧值；用户再点保存就把旧值写回磁盘。
+ * 判据（可判定）：POST 之后，**不带 ?refresh=1** 的 GET 必须返回刚保存的那份名单。
+ * 变异：删掉 GET 的快照分支（退回读启动缓存）⇒ ⑯.2 必红。
+ */
+console.log('');
+console.log('⑯ 保存即快照：POST 之后 GET（不刷新）必须返回刚保存的值');
+
+const snapProbe = ['snap_probe_tool'];
+const snapPostReq = makeReq({ method: 'POST', headers: { 'content-type': 'application/json' } });
+const snapPostRes = makeRes();
+handler(snapPostReq, snapPostRes);
+snapPostReq.feed(JSON.stringify({ changes: { hiddenTools: snapProbe } }));
+await tick();
+check('⑯.1 POST 返回 200', snapPostRes.statusCode === 200, snapPostRes.body);
+
+const snapGetReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings' });
+const snapGetRes = makeRes();
+handler(snapGetReq, snapGetRes);
+await tick();
+const snapBody = snapGetRes.json();
+check('⑯.2 GET（不刷新）返回的是**刚保存的**名单（不是启动那一刻的旧值）',
+  Array.isArray(snapBody?.value?.hiddenTools)
+  && snapBody.value.hiddenTools.includes('snap_probe_tool'),
+  JSON.stringify(snapBody?.value?.hiddenTools));
+check('⑯.3 快照是单文件、落在夹具目录里（下次打开直接读它）',
+  fs.existsSync(path.join(FIXTURE_DIR, 'settings-snapshot.json')),
+  path.join(FIXTURE_DIR, 'settings-snapshot.json'));
+
+// ⑯.4 ★ 真 bug 的那条路：**宿主表单通道保存成功后，必须再走一次插件路由**。
+//   以前表单 set() 成功就直接 return ⇒ 没人更新路由那份数据 ⇒ 页面重开读到旧值，
+//   用户再点保存就把旧值写回磁盘（偏好被真的吃掉）。
+const formCalls = [];
+const formCtx = { configForms: { get: () => ({ set: async () => true }) } };
+const formFetch = async (url, init) => {
+  formCalls.push({ url, init });
+  return { status: 200, json: async () => ({ ok: true, value: { hiddenTools: [] } }) };
+};
+const formSave = await saveResidentConfig(formCtx, { packages: [], tools: [] }, { fetch: formFetch });
+check('⑯.4 表单通道保存成功后**还要走一次插件路由**（否则重开读到旧值）',
+  formSave.ok === true && formSave.channel === 'config-form' && formCalls.length >= 1,
+  `channel=${formSave.channel} 路由调用=${formCalls.length}`);
+
 process.exit(failures === 0 ? 0 : 1);
