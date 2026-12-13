@@ -76,8 +76,13 @@ const usagePath = path.join(SCRIPTS, 'usage-raw.json');
  * 读宿主算好的那份运行时归属（<DSH_HOME>/storages/dsh-tool-visibility/tool-ownership.json）。
  * 读不到 ⇒ 空结果（浏览器半侧退回「没有归属」，**不猜**）。
  */
-function readOwnershipPayload() {
+function readOwnershipPayload(verdictsOverride = null) {
   const empty = { degraded: true, tools: {}, hostPackageTools: {}, hostToolNames: [], verdicts: {} };
+  // ★ t36：`--check` 时用产物里烘好的判定表，**不读**宿主实时文件 ——
+  //   否则 __DT_OWNERSHIP__.verdicts 还会跟着宿主重扫变（这是第二处活数据通道，实测踩到）。
+  if (verdictsOverride) {
+    return { degraded: false, tools: {}, hostPackageTools: {}, hostToolNames: [], verdicts: verdictsOverride };
+  }
   try {
     if (!fs.existsSync(ownershipPath)) return empty;
     const parsed = JSON.parse(readText(ownershipPath));
@@ -175,9 +180,83 @@ function loadLocaleDictionaries() {
   return { zh, en };
 }
 
+/**
+ * 从产物源码里取出某个 `const NAME = <JSON>;` 的值。
+ *
+ * ★ 为什么不能只写一条正则：JSON 字符串里可能出现 `;`、`{`、`}`。
+ *   所以这里定位到标记之后的**第一个 `{`**，再做括号配对（跳过字符串），最后 JSON.parse。
+ *
+ * @param {string} source 产物源码
+ * @param {string} name 常量名（如 '__DT_VERDICTS__'）
+ * @returns {any|null} 解析不出来 ⇒ null（调用方按「产物里没有」处理）
+ */
+function extractBakedJson(source, name) {
+  const marker = 'const ' + name + ' = ';
+  const at = source.indexOf(marker);
+  if (at < 0) return null;
+  const start = source.indexOf('{', at + marker.length);
+  if (start < 0) return null;
+  let depth = 0;
+  for (let i = start; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === '"') {                       // 跳过字符串（JSON 只有双引号）
+      i += 1;
+      while (i < source.length) {
+        if (source[i] === '\\') { i += 2; continue; }
+        if (source[i] === '"') break;
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        try { return JSON.parse(source.slice(start, i + 1)); } catch { return null; }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * `--check` 时把「判定表」这个**唯一会随宿主实时状态变的输入**钉住：
+ * 从**已入库的产物**里读回它当初烘的 verdicts 与 meta。
+ *
+ * ★ 为什么必须这么做（2026-12-13 t36，CI 随机红）：
+ *   判定表来自宿主实时写的 `<DSH_HOME>/storages/dsh-tool-visibility/tool-ownership.json`。
+ *   宿主每重扫一次（装了/卸了插件、宿主升级带进新官方包…），那份文件的 verdicts 与
+ *   fingerprint 就会变（实测 168 → 173 个包）⇒ `--check` 重跑构建会得到不同的输出
+ *   ⇒ 报「产物过期」——而**代码与词条一个字都没改**。在 CI 里这就是随机炸弹，
+ *   下一次发版红，别人会误判成产物问题。
+ *
+ *   ⇒ `--check` 只回答一个问题：**编译输入（源码 / 词条 / 构建逻辑）变了吗**？
+ *     所以它把「随时会变的那个输入」换回产物里那份，再比字节。
+ *     判定表本身是否比磁盘新，是**运行期数据新鲜度**问题，不参与这里的判定
+ *     （页面在运行时本来就会拿实时归属覆盖首帧）。
+ *
+ * @returns {{verdicts: object|null, fingerprint: string|null, source: string}|null}
+ *   产物不存在 / 没烘过 ⇒ null（调用方退回读实时文件，与以前一致）
+ */
+function readBakedOwnershipFromArtifact() {
+  try {
+    if (!fs.existsSync(OUT_CLIENT)) return null;
+    const source = readText(OUT_CLIENT);
+    const verdicts = extractBakedJson(source, '__DT_VERDICTS__');
+    const meta = extractBakedJson(source, '__DT_VERDICTS_META__');
+    if (verdicts === null && meta === null) return null;
+    return {
+      verdicts: verdicts && typeof verdicts === 'object' ? verdicts : null,
+      fingerprint: meta && typeof meta.fingerprint === 'string' ? meta.fingerprint : null,
+      source: path.relative(ROOT, OUT_CLIENT).split(path.sep).join('/'),
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function main() {
   const checkOnly = process.argv.includes('--check');
-
   const { DEFAULTS } = await import(pathToFileURL(path.join(LIB, 'policy.js')).href);
   const { officialBundleSourceNote } = await import(pathToFileURL(path.join(LIB, 'official-bundles.js')).href);
   // ★ 官方包判定按**作者标识**（包名以 @deepseek-ai/ 开头）——
@@ -227,7 +306,17 @@ async function main() {
   //   ★ 扫描时刻（scannedAt）**只打印、不烘进产物**：它是易变数据
   //     （宿主每次重扫判定表都会刷新），烘进去会让产物在每次重启后都判「过期」。
   let ownershipFingerprint = null;
-  if (fs.existsSync(ownershipPath)) {
+  // ★★ 2026-12-13（t36）：`--check` 时**不读**宿主实时扫描结果，改用产物里已经烘好的那份。
+  //   不这样做的后果（真实踩到）：宿主重扫一次判定表（168 → 173 个包）⇒ `--check` 判「产物过期」，
+  //   而代码与词条一个字都没改 ⇒ CI 里随机红，下一次发版会被误判成产物问题。
+  //   ⇒ `--check` 只回答「编译输入变了吗」，判定表的新鲜度归运行期（页面会用实时归属覆盖首帧）。
+  const bakedForCheck = checkOnly ? readBakedOwnershipFromArtifact() : null;
+  if (bakedForCheck) {
+    verdicts = bakedForCheck.verdicts;
+    ownershipFingerprint = bakedForCheck.fingerprint;
+    console.log(`[build-settings-client] --check：判定表输入取自已入库的产物（${bakedForCheck.source}），不读宿主实时扫描结果`);
+    console.log(`[build-settings-client]   取回的判定表：${verdicts ? Object.keys(verdicts).length + ' 个包' : '（产物里没有 verdicts）'}；指纹：${ownershipFingerprint ?? '（产物里没有 fingerprint）'}`);
+  } else if (fs.existsSync(ownershipPath)) {
     try {
       const parsed = JSON.parse(readText(ownershipPath));
       verdicts = parsed && typeof parsed.verdicts === 'object' ? parsed.verdicts : null;
@@ -275,7 +364,7 @@ async function main() {
    * 稳定的那部分只有 verdicts（包判定表）：它由**内容**决定（包名 → owner/absent/unknown），
    *   内容不变指纹就不变（见上面 __DT_VERDICTS_META__ 的说明）。
    */
-  const live = readOwnershipPayload();
+  const live = readOwnershipPayload(bakedForCheck && bakedForCheck.verdicts ? bakedForCheck.verdicts : null);
   const ownershipPayload = {
     degraded: false,         // 不烘运行时降级态（那也是运行时的）
     tools: {},               // 运行时数据 —— 由 loadLiveRows() 填

@@ -46,6 +46,7 @@
  * ★ 退出码：0 = 没发现自检污染生产目录；1 = 有污染（红）；2 = 变异模式没抓住（机制失效）。
  */
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -88,22 +89,28 @@ fs.writeFileSync(prod, JSON.stringify({ mutated: true, at: new Date().toISOStrin
 console.log('  [变异] 已直写生产目录：' + prod);
 `;
 
-/** 变异模式第二种探针：**覆盖**已有生产文件（老事故 F1 的形态：不新增、只覆盖）。
- *  ★ 它**不还原** —— 还原由 meta-check 负责（meta-check 手上有原文件的字节 ⇒ 能还原）。
- *    为什么不由探针自己还原：探针还原后**内容一模一样** ⇒ 只剩 mtime 变了（弱信号），
- *    而 mtime 变化宿主自己也会产生（读数没变、时间戳变了）⇒ 那条判据会既漏判又误判。
- *    ⇒ 让 mock **留在**生产目录里（内容变了 = 强信号）⇒ meta-check 判红 ⇒ meta-check 还原。 */
+/** 变异模式第二种探针：**覆盖**已有生产文件，且写进去的字节**与它在隔离目录里写的一模一样**
+ *  —— 这正是老事故 F1 的形态（自检的 mock 假读数落进了生产目录）。
+ *
+ *  ★ 为什么这样造而不再造「随便一段内容」：t36 之后的判据是
+ *    「生产目录里的新内容 == 自检在隔离目录里写出的字节」才算铁证。
+ *    随便写一段宿主也可能写的内容，那不是「本仓代码」的痕迹 —— 拿它判红就是随机红。
+ *  ★ 它**不还原** —— 还原由 meta-check 负责（meta-check 手上有原文件的字节）。 */
 const MUTATION_OVERWRITE_PROBE = `import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+// ① 先写进**隔离目录**：这是「自检自己写的字节」的留痕。
+const iso = process.env.DSH_TOOL_VISIBILITY_DIR;
+const marker = JSON.stringify({ mock: 't36-mutation-overwrite', at: 'fixed' });
+if (iso) fs.writeFileSync(path.join(iso, 'isolation-mock.json'), marker, 'utf8');
+// ② 再把**同样的字节**写进生产目录里一个既有文件（老事故 F1 的形态：不新增、只覆盖）。
 const prod = path.join(
   process.env.USERPROFILE || os.homedir(),
   '.dsh', 'storages', 'dsh-tool-visibility', 'stats-route-diag.json',
 );
-fs.writeFileSync(prod, JSON.stringify({ mutated: true, at: new Date().toISOString() }), 'utf8');
-console.log('  [变异] 已覆盖生产目录里的已有文件（内容变了）：' + prod);
-// ★ 等一下再退出：并发观察者按固定间隔采样 ⇒ 写与观察之间要留够一个采样周期。
-await new Promise((resolve) => setTimeout(resolve, 800));
+fs.writeFileSync(prod, marker, 'utf8');
+console.log('  [变异] 已把隔离目录里的同一份 mock 覆盖进生产目录：' + prod);
+await new Promise((resolve) => setTimeout(resolve, 300));
 `;
 
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -176,12 +183,15 @@ async function runIsolationPass(plan) {
 /**
  * 判红：哪些生产目录变化是**自检**造成的。
  *
- * ★ 判据（每一条都对应一条实测出来的真事）：
- *   ① **新增/删除文件** ⇒ 红（宿主自己不会增删生产目录里的文件；自检会）。
- *   ② **内容变了** ⇒ 问三个问题：
- *      a) 与某个自检在隔离目录里写出的文件**内容完全一致** ⇒ 自检的 mock 落进了生产目录 ⇒ 红（铁证）；
- *      b) 并发观察者记录到它**在「没有自检在跑」的时刻**也变过 ⇒ 宿主写的 ⇒ 不判红（但报出来）；
- *      c) 两条都不成立 ⇒ 没人能解释这次变化 ⇒ 红（宁可误报也不放过）。
+ * ★★ 2026-12-13（t36）：判据只剩两条，都必须是**本仓代码**的痕迹 ——
+ *   ① **新增/删除文件** ⇒ 红（宿主只重写既有文件，从不增删）；
+ *   ② 变了内容的文件，其**新内容**能在「自检自己在隔离目录里写出的字节」里找到（按 sha256）⇒ 红。
+ *   其余一律当宿主自己的写，**只报不判红**。
+ *
+ *   ★ 为什么删掉旧的第 ③ 条（「没人能解释 ⇒ 红」）：生产目录是**活目录**，
+ *     桌面宿主一轮跑批里重写 runtime.json 十几次；并发观察者按固定间隔采样，
+ *     **漏一次事件**就会把纯宿主写入判成「没人能解释」⇒ 随机红 ⇒ 这条判据就废了。
+ *     会自己红、又会自己绿的检查，比没有检查更糟。
  *
  * @param {object} pass runIsolationPass 的结果
  * @param {Array<{t: number, file: string, kind: string}>} events 并发观察者的事件
@@ -191,63 +201,44 @@ function judgePollution(pass, events) {
   const red = [];
   const hostChurn = [];
   const leaked = [];
-  // 观察者事件按文件归类：哪些落在自检时间窗内、哪些落在窗外、分布在几个时间窗里。
-  const counts = new Map();          // 文件 → 事件总数
-  const insideCounts = new Map();    // 文件 → 落在自检时间窗内的事件数
-  const outsideCounts = new Map();   // 文件 → 落在窗外的事件数
-  const windowHits = new Map();      // 文件 → 出现过变化的自检时间窗（去重）
-  for (const event of events) {
-    const owner = pass.windows.find((w) => event.t >= w.from && event.t <= w.to);
-    counts.set(event.file, (counts.get(event.file) ?? 0) + 1);
-    if (owner) {
-      insideCounts.set(event.file, (insideCounts.get(event.file) ?? 0) + 1);
-      const set = windowHits.get(event.file) ?? new Set();
-      set.add(owner.name);
-      windowHits.set(event.file, set);
-    } else {
-      outsideCounts.set(event.file, (outsideCounts.get(event.file) ?? 0) + 1);
-    }
-  }
-  // ① 新增/删除 ⇒ 红
+  // ★★ 2026-12-13（t36）判据重做：**只认「本仓代码写了没有」**。
+  //
+  //   旧判据还有一条「内容变了、但观察者没法解释是谁写的 ⇒ 判红」。那条会随机红：
+  //   生产目录是**活目录**（桌面宿主一轮跑批里重写 runtime.json 十几次），
+  //   观察者按固定间隔采样，**漏一次事件**就会把一个纯宿主写入判成「没人能解释」。
+  //   一条会自己红、又会自己绿的检查等于没有判据。
+  //
+  //   现在的红条件只有两条，都是**本仓代码**留下的痕迹：
+  //     ① 生产目录里**多了/少了文件** —— 宿主只重写既有文件，不会增删；
+  //     ② 某个变了内容的文件，其**新内容**能在「自检自己在隔离目录里写出的内容」里找到
+  //        （按内容 sha256 比，不按文件名 —— 文件名可能被改成别的，这正是老事故的形态）。
+  //   其余（内容变了但找不到我们的痕迹）⇒ 一律当宿主自己的写，**只报不判红**。
+  //
+  //   ★ 代价（如实写）：如果哪天真出现「本仓代码直接覆盖生产目录里一个既有文件、
+  //     且写的内容它自己没在隔离目录里写过」，这条判据抓不住。换来的是**永不随机红**。
+  //     补那道缺口的正路是 t22 的本机路径 lint（禁止硬编码生产目录）+ 隔离基座。
+  const writtenByUs = new Set((pass.isolatedWrites ?? []).map((w) => w.sha256).filter(Boolean));
+
+  // 观察者事件只用来解释「谁在写」，不再参与判红。
+  const counts = new Map();
+  for (const event of events) counts.set(event.file, (counts.get(event.file) ?? 0) + 1);
+
+  // ① 增删 ⇒ 红
   for (const file of pass.diff.added) red.push(`生产目录多了文件：${file}`);
   for (const file of pass.diff.removed) red.push(`生产目录少了文件：${file}`);
-  // ② 内容变了 ⇒ 分辨是谁写的
+
+  // ② 内容变了 ⇒ 只有「能对上我们自己写的字节」才红
   for (const item of pass.diff.changed) {
     const file = item.path;
-    const contentChanged = item.what.includes('内容变了');
-    // ②a 与某个自检在隔离目录里写出来的文件内容一模一样 ⇒ mock 落进了生产目录（铁证）
-    const sameAsIsolated = pass.isolatedWrites.find((write) => write.file === file
-      && write.sha256 === pass.after.get(file)?.sha256);
-    if (sameAsIsolated) {
-      red.push(`生产目录里的 ${file} 内容与 ${sameAsIsolated.script} 在隔离目录里写出的**完全一致** ⇒ mock 落进了生产目录`);
+    const afterSha = pass.after.get(file)?.sha256;
+    if (afterSha && writtenByUs.has(afterSha)) {
+      red.push(`生产目录里的 ${file} 的新内容与自检在隔离目录里写出的**完全一致** ⇒ 本仓代码写了生产目录`);
       leaked.push(file);
       continue;
     }
     const seen = counts.get(file) ?? 0;
-    const inside = insideCounts.get(file) ?? 0;
-    const windowsSeen = windowHits.get(file) ?? new Set();
-    // ②b **只有 mtime 变了**（内容一模一样）⇒ 弱信号 ⇒ **不判红**，只报出来。
-    //   ★ 为什么弱：宿主自己也会重写内容相同的文件（读数没变、只有时间戳变了），
-    //     实测（同事在真机上跑）：stats-route-diag.json 就属于这一类 ——
-    //     若把它判红，本机就会恒红 ⇒ 判据就废了。
-    if (!contentChanged) {
-      hostChurn.push(`${file}（${item.what.join('、')}）—— 内容没变、只有时间戳变了 ⇒ 弱信号，不判红`);
-      continue;
-    }
-    // ②c 内容变了 ⇒ 强信号 ⇒ 找宿主写的证据
-    //   ① 观察者看到它的每一次变化都落在「没有自检在跑」的时刻 ⇒ 宿主写的
-    //   ② 观察者看到它被反复改了（不同时间窗 / 次数≥3）⇒ 周期性写入 ⇒ 宿主写的
-    if (seen > 0 && inside === 0) {
-      hostChurn.push(`${file}（${item.what.join('、')}）—— 观察者看到它的 ${seen} 次变化全都落在「没有自检在跑」的时刻 ⇒ 宿主自己写的`);
-      continue;
-    }
-    if (windowsSeen.size >= 2 || seen >= 3) {
-      hostChurn.push(`${file}（${item.what.join('、')}）—— 观察者看到它被改了 ${seen} 次（分布在 ${windowsSeen.size} 个时间窗里）⇒ 周期性写入（宿主自己写的）`);
-      continue;
-    }
-    // ③ 没人能解释 ⇒ 判红
-    red.push(`生产目录里的 ${file} **内容变了**（${item.what.join('、')}），`
-      + `但观察者只看到它被改了 ${seen} 次（其中 ${inside} 次落在自检在跑的时间窗里），隔离目录里也没有同样的内容 ⇒ 判红`);
+    hostChurn.push(`${file}（${item.what.join('、')}）—— 内容变了但找不到本仓代码的痕迹`
+      + `（观察者记到 ${seen} 次变化）⇒ 按宿主自己写的处理，不判红`);
   }
   return { red, hostChurn, leaked };
 }
@@ -291,7 +282,89 @@ console.log('自检隔离 meta-check（机制 A）：跑完全部自检后，生
 console.log(`生产目录：${PROD}`);
 console.log('隔离基座：scripts/lib/isolation.mjs（每条自检各自一个临时 DSH_HOME + 临时 DSH_TOOL_VISIBILITY_DIR；真机的 sessions/profiles 只读联接）');
 
-if (MUTATION_MODE) {
+/**
+ * 夹具：**宿主在自检窗口内写生产目录** ⇒ 不许红。
+ *
+ * ★ 为什么用「纯函数夹具」而不是真去写一次生产目录：
+ *   生产目录是用户在用的活数据，为了自检去写它一次，本身就是我们一直在治的病。
+ *   这里直接把「快照前后」造成对象喂给 judgePollution —— 判定逻辑是纯函数，测得一样真。
+ *
+ * 四个用例：
+ *   ① 宿主重写 runtime.json（内容变了、没有我们的痕迹）⇒ **不红**
+ *   ② 宿主只改时间戳（mtime 变了、内容没变）⇒ **不红**
+ *   ③ 生产目录多了一个文件 ⇒ 红（结构性变化，宿主不会增删）
+ *   ④ 内容变了且等于自检在隔离目录写出的字节 ⇒ 红（老事故 F1 的形态）
+ */
+function fixtures() {
+  console.log('== verify-selftest-isolation --fixtures：宿主在窗口内写 runtime.json ⇒ 不许红 ==');
+  const sha = (text) => createHash('sha256').update(text).digest('hex');
+  const snap = (entries) => new Map(entries.map(([name, text]) => [name, { sha256: sha(text) }]));
+  const cases = [];
+  const base = [['runtime.json', '{"version":"0.1.6"}'], ['tool-ownership.json', '{"fingerprint":"a"}']];
+
+  // ① 宿主重写 runtime.json
+  cases.push({
+    label: '① 宿主重写 runtime.json（内容变了、找不到我们的痕迹）⇒ 不判红',
+    pass: {
+      diff: { added: [], removed: [], changed: [{ path: 'runtime.json', what: ['内容变了', 'mtime 变了'] }] },
+      before: snap(base),
+      after: snap([['runtime.json', '{"version":"0.1.6","gate":"host-peer"}'], ['tool-ownership.json', '{"fingerprint":"a"}']]),
+      isolatedWrites: [],
+    },
+    events: [{ t: 0, file: 'runtime.json', kind: 'changed' }],
+    expectRed: false,
+  });
+  // ② 只改时间戳
+  cases.push({
+    label: '② 宿主只改时间戳（内容没变）⇒ 不判红',
+    pass: {
+      diff: { added: [], removed: [], changed: [{ path: 'tool-ownership.json', what: ['mtime 变了'] }] },
+      before: snap(base), after: snap(base), isolatedWrites: [],
+    },
+    events: [],
+    expectRed: false,
+  });
+  // ③ 多了一个文件
+  cases.push({
+    label: '③ 生产目录多了一个文件 ⇒ 必须判红',
+    pass: {
+      diff: { added: ['isolation-probe.json'], removed: [], changed: [] },
+      before: snap(base), after: snap(base), isolatedWrites: [],
+    },
+    events: [],
+    expectRed: true,
+  });
+  // ④ 内容等于自检在隔离目录写出的字节
+  const leaked = '{"mock":"fixture","at":"fixed"}';
+  cases.push({
+    label: '④ 内容变了且与自检在隔离目录写出的字节一致 ⇒ 必须判红',
+    pass: {
+      diff: { added: [], removed: [], changed: [{ path: 'stats-route-diag.json', what: ['内容变了'] }] },
+      before: snap([...base, ['stats-route-diag.json', '{"kind":"stats-get"}']]),
+      after: snap([...base, ['stats-route-diag.json', leaked]]),
+      isolatedWrites: [{ script: 'verify-mutation-overwrite.mjs', file: 'isolation-mock.json', sha256: sha(leaked) }],
+    },
+    events: [],
+    expectRed: true,
+  });
+
+  let ok = true;
+  for (const c of cases) {
+    const verdict = judgePollution(c.pass, c.events);
+    const gotRed = verdict.red.length > 0;
+    const pass = gotRed === c.expectRed;
+    if (!pass) ok = false;
+    console.log(`  [${pass ? '过' : '不过'}] ${c.label} —— 实际判红：${gotRed}${gotRed ? '（' + verdict.red[0] + '）' : ''}`);
+  }
+  console.log(ok
+    ? '结论：通过 —— 宿主重写生产目录不判红；本仓代码的痕迹（增删 / 同样的字节）照样判红'
+    : '结论：不过 —— 判定没按预期区分「宿主的写」和「我们的写」');
+  process.exit(ok ? 0 : 1);
+}
+
+if (process.argv.includes('--fixtures')) {
+  fixtures();
+} else if (MUTATION_MODE) {
   // ── 变异模式：让某条自检忽略隔离、直写生产目录 ⇒ 本 meta-check 必须变红 ──
   console.log('');
   console.log('== 变异自测：临时让某条自检忽略隔离、直写生产目录，看 meta-check 会不会当场变红 ==');
@@ -353,7 +426,7 @@ console.log(`生产目录文件数：跑之前 ${pass.before.size} 个 → 跑�
 const verdict = judgePollution(pass, events);
 if (verdict.hostChurn.length) {
   console.log('');
-  console.log(`生产目录另有 ${verdict.hostChurn.length} 个文件变了，但**观察者证明这些变化是宿主自己写的**（要么全部落在「没有自检在跑」的时刻，要么是反复的周期性写入）⇒ 不判红：`);
+  console.log(`生产目录另有 ${verdict.hostChurn.length} 个文件变了，但**找不到本仓代码的痕迹**（生产目录是活目录，宿主自己会重写）⇒ 不判红：`);
   for (const line of verdict.hostChurn) console.log(`  （信息）${line}`);
 }
 if (verdict.red.length) {
@@ -367,6 +440,6 @@ if (verdict.red.length) {
 
 console.log('');
 console.log(`结论：通过（跑完 ${pass.results.length} 条自检，生产目录没有新增/删除任何文件；`
-  + `${verdict.hostChurn.length} 个文件的变化由并发观察者证明是宿主自己写的；`
+  + `${verdict.hostChurn.length} 个文件的变化找不到本仓代码的痕迹（按宿主自己写的处理）；`
   + `隔离目录收到自检的写 ${pass.isolatedWriteTotal} 处）`);
 process.exit(0);
