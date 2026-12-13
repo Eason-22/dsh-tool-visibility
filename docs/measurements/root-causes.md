@@ -148,6 +148,42 @@ url 与 transport 从头到尾没被读过；而真机复现时那次调用**在
 ★ 这条与 RC-2026-1213-0x 一类「守卫在、但没咬住」同源：**断言必须钉在可观察的结果上**
 （下游真的收到了什么），不能只钉「没报错、跑过一次」。
 
+## CodeKG 收口的区间口径（2026-12-13，t42 记账）
+
+> 这张卡不是「根因」，是把 **CodeKG 收口到底覆盖了哪一段**记清楚，免得下次把「某条 run 收口了」
+> 误读成「这一整批改动都复核过了」。
+
+### 1. `20261213-091436-aecba2` 覆盖的是区间，不是单条改动
+
+· 它是 t40 收口时 facelift 的那次 finish：基线在我动手**之前**（stash 后 rebuild 拍的），
+  finish 时把「工作树当前字节 vs 基线」整段比了一遍 ⇒ `changes_total=99`。
+· 那 99 里**不只有 t40 的五个文件**：当时主检出还有别人的在制品（t34/t35 的 settings-route、
+  locale、test 等）⇒ 这张卡实际覆盖 **「86702a0 之后到工作树」的整体区间**，t40 只是其中一段。
+· 因此**不要**把它当成「t40 专属收口」。要做 t40 专属收口，得用 `86702a0^` 作基线、只带 t40 的
+  五个文件重跑一次（那是一条独立动作，本次没做）。
+
+### 2. freshness 的语义（工具当前口径）
+
+· 工具只给两档：`baseline_freshness ∈ { fresh, stale }`（另有 `builder_version_mismatch` 单独一档）。
+  - `fresh` = 拍基线那一刻，图谱指纹与源码树一致（`fingerprint_current_ok=true`）；
+  - `stale` = 图谱比源码旧（或工作树 dirty 没进指纹）⇒ 基线不能当「改动前」用。
+· **「renew」不是本工具的概念**：没有任何参数叫 renew；要「重拍基线」就是
+  `codekg_rebuild` → `workflow start`（新 run_id），旧的按 `cancel --cause stale-baseline` 作废。
+· `finish` 时如果 freshness 不是 `fresh`，工具**拒绝给 verdict**（exit 5 过期 / exit 6 未知）⇒
+  「finish 成功」本身已经包含「基线是 fresh 的」这层保证。
+
+### 3. 老 pending 已清理（可复核）
+
+```bash
+# 任何人都能在仓里重跑：应当输出「没有未收口的 run」
+codekg_workflow(action="status", repo="<插件目录>")
+```
+
+· 2026-12-13T10:09:19~20Z：那 4 条历史实验遗留（`20261207-014903-d4b3d8` / `20261207-112457-50da75` /
+  `20261209-004631-d691df` / `20261210-075347-91dbe3`）已按 `cancel --cause abandoned --reason 历史实验遗留` 作废。
+· 当前 `status` 读数为 `count=0`（未收口 0 条）、`cancelled_count=14`（not-started 1 / superseded 4 /
+  stale-baseline 4 / abandoned 5）。**「无 pending」这句话现在有据可查**，不是口头保证。
+
 ## 新增一条记录怎么做
 
 1. 先把**证据**做出来：仓内的一份实测记录（`docs/measurements/<日期>-<主题>.md`），

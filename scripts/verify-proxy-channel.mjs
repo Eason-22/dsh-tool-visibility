@@ -137,15 +137,19 @@ const MUTATIONS = [
     file: 'lib/index.js',
     // ★ 只动「解析结果落进 callArgs」这一行：字符串分支还在、只是**结果被丢掉**
     //   （旧断言只看 ok/ran ⇒ 这种丢失它看不出来）。
-    needle: 'if (parsed && typeof parsed === \'object\' && !Array.isArray(parsed)) callArgs = parsed;',
-    comment: '/* 变异：解析结果丢弃 */',
+    // ★ t42：外层解析挪进 parseInvokeArguments ⇒ needle 跟着挪。
+    //   变异只模拟「**非空**对象文本的参数被静默丢成空参」——
+    //   全关会把 ③.2 那些用 '{}' 的旧断言先打红，反而证明不了 ⑪.2 自己咬得住。
+    needle: 'if (parsed && typeof parsed === \'object\' && !Array.isArray(parsed)) return { ok: true, value: parsed };',
+    comment: 'if (parsed && typeof parsed === \'object\' && !Array.isArray(parsed)) return { ok: true, value: Object.keys(parsed).length ? {} : parsed };',
     expect: '⑪.2 arguments 是 **JSON 字符串**',
   },
   {
     name: 'R32-1 把「对象形式参数」整支关掉（下游收到空参）',
     file: 'lib/index.js',
-    needle: '} else if (rawArgs && typeof rawArgs === \'object\' && !Array.isArray(rawArgs)) {',
-    comment: '} else if (false) {',
+    // ★ t42：同上 —— 对象的合法分支现在是 helper 里的那条 return。
+    needle: 'if (raw && typeof raw === \'object\' && !Array.isArray(raw)) return { ok: true, value: raw };',
+    comment: 'if (false) return { ok: true, value: raw };',
     expect: '⑪.1 arguments 是**对象**',
   },
   {
@@ -181,6 +185,13 @@ const MUTATIONS = [
     needle: "if (name !== ENVELOPE_OUTER_TOOL) {",
     comment: 'if (false) {',
     expect: '⑪.10b 真目标自己的参数里也有 tool+arguments',
+  },
+  {
+    name: 't42 拆掉「信封内层 arguments 类型闸」（内层与外层不再同一套判定）',
+    file: 'lib/index.js',
+    needle: 'if (!innerSpec.ok) {',
+    comment: 'if (false) {',
+    expect: '⑪.12 Envelope 内层 arguments',
   },
 ];
 
@@ -1769,6 +1780,33 @@ if (ownInvoke) {
     'ok=false、下游没跑、文案含「形状不对」',
     `ok=${JSON.stringify(tooDeep.res?.ok)}，下游跑了=${tooDeep.ran}，文案=${tooDeepText.slice(0, 70) || '（空）'}`,
   );
+
+
+  // ⑥ ★★ 2026-12-13（t42 / R41-1）：**走 Envelope 形状**验证「内层 arguments 的类型判定与外层同一套」。
+  //   以前内层自己一套：null 被当「无参」继续跑（下游收到 {}）、数字/数组只是 break ⇒ 与外层不一致。
+  const innerTypeCases = [
+    { label: '数字', value: 123, expectWord: '类型不对' },
+    { label: 'null', value: null, expectWord: '类型不对' },
+    { label: '数组', value: [1, 2, 3], expectWord: '类型不对' },
+    { label: '解析出来不是对象的 JSON 文本', value: '"just-a-string"', expectWord: '不是对象' },
+    { label: '不合法 JSON 文本', value: '{not json', expectWord: '不是合法 JSON' },
+  ];
+  for (const c2 of innerTypeCases) {
+    const before = ownHost.executeCalls.length;
+    const res = await ownInvoke.execute(
+      { tool: META_TOOLS[0], arguments: { tool: GHOST_TOOL, arguments: c2.value } },
+      { agent: ownAgent, signal: new AbortController().signal },
+    );
+    const ran = ownHost.executeCalls.length > before;
+    const noteText = String(res?.note || res?.detail || res?.text || '');
+    check(
+      `⑪.12 Envelope 内层 arguments 是**${c2.label}** ⇒ 明确报错、下游一次不跑、文案说清（与外层同一套判定）`,
+      res?.ok === false && ran === false && noteText.includes('信封内层的 arguments')
+        && noteText.includes(c2.expectWord),
+      `ok=false、下游没跑、文案含「信封内层的 arguments」与「${c2.expectWord}」`,
+      `ok=${JSON.stringify(res?.ok)}，下游跑了=${ran}，文案=${noteText.slice(0, 80) || '（空）'}`,
+    );
+  }
 
 } else {
   check('⑪ 解信封四条回归', false, '能跑（有代理工具）', ownApplyError || '（没有代理工具）');
