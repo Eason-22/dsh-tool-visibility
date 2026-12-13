@@ -23,6 +23,7 @@ import {
   OWNERSHIP_FIELDS,
   pickOwnership,
   registerSettingsRoute,
+  buildProvenance,
 } from '../lib/settings-route.js';
 import { LOCAL_CONFIG_KEYS } from '../lib/policy.js';
 import {
@@ -1040,6 +1041,27 @@ check('⑮.7 ★ 宿主工具表**读不到**时仍然 503 fail-closed（核对�
     return ok;
   })(),
   '读不到工具表时没有 503');
+
+/* ── 名单来源的自洽（2026-12-13，t39）──────────────────────────────────── */
+
+console.log('');
+console.log('⑮ 口径自洽：namesFrom 与 namesLive 必须说同一件事');
+/*
+ * ★ 这条修的是 t29 留下的**口径不自洽**：来源标签换成了 `live`，但 namesLive 的判据还认
+ *   session / host-view ⇒ 真机出现 `namesFrom=["live"]` 却 `namesLive=false`（页面据此说
+ *   「不是此刻的工具表」，与事实相反）。
+ */
+{
+  const LIVE_SOURCES = new Set(['live', 'session', 'host-view']);
+  const online = buildProvenance({ live: null, runtime: null, persisted: null, namesSource: 'live' });
+  const offline = buildProvenance({ live: null, runtime: null, persisted: null, namesSource: 'unavailable' });
+  const sameStory = (p) => p.namesFrom.some((n) => LIVE_SOURCES.has(n)) === p.namesLive;
+  check(
+    'namesFrom 与 namesLive 自洽（有「此刻」来源 ⇔ namesLive=true；unavailable ⇔ false）',
+    sameStory(online) && sameStory(offline) && online.namesLive === true && offline.namesLive === false,
+    `online: ${JSON.stringify(online.namesFrom)}/namesLive=${online.namesLive}；offline: ${JSON.stringify(offline.namesFrom)}/namesLive=${offline.namesLive}`,
+  );
+}
 
 console.log('');
 console.log(failures === 0
