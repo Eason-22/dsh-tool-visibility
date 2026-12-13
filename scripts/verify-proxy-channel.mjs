@@ -171,20 +171,25 @@ const MUTATIONS = [
     expect: '⑪.8 自指形状',
   },
   {
-    name: 't39 去掉「必须同时有 arguments 才算信封」这条保护 ⇒ 自指真错不再被拦',
+    // ★★ 2026-12-13（t46）：原来这里守的是「内层没有 arguments 就拒」那条旧守卫，
+    //   但那条守卫在 t46 已改成「只拦自指」（R43-1），它不再是「真错拦截」的承重件 ——
+    //   真正让「剥完还停在代理名」被拦下的是下面这行 shapeBroken。
+    //   所以这条变异跟着换靶：关掉 shapeBroken ⇒ 形状错误那条路整条消失。
+    name: 't46 让「剥完还停在代理名」不再算形状错误（真错拦截整条失效）',
     file: 'lib/index.js',
-    needle: "if (!Object.prototype.hasOwnProperty.call(callArgs, 'arguments')) {",
-    comment: 'if (false) {',
-    // ★ 实测：这条保护一去掉，自指形状（arguments 里只有 tool）会被当成信封剥成空参，
-    //   于是「真错仍拦」那条（⑪.4）先红 —— 正好证明这条保护是**真错拦截**的承重件。
-    expect: '⑪.4 真正写错的形状',
+    needle: 'const shapeBroken = OWN_TOOL_NAMES.has(name) && (nestedTool.found || envelopeUnwrapped);',
+    comment: 'const shapeBroken = false;',
+    // ⑪.3b（越权形状）与 ⑪.4（自指真错）都走这条路；⑪.3b 在文件里更靠前 ⇒ 它是第一条红。
+    expect: '⑪.3b 把**清单工具名**当信封外层',
   },
   {
-    name: 't39 去掉「剥到非代理名就停」⇒ 把真目标的参数当第三层信封误拆',
+    name: 't39 去掉「剥到非代理名就停」⇒ 把真目标自己的参数当信封继续误拆',
     file: 'lib/index.js',
     needle: "if (name !== ENVELOPE_OUTER_TOOL) {",
     comment: 'if (false) {',
-    expect: '⑪.10b 真目标自己的参数里也有 tool+arguments',
+    // ★ t46 之后第一条红变成 ⑪.10（它的内层参数 {tool:…} 没有 arguments，不再被旧守卫挡住，
+    //   于是被当成信封剥成空参）；⑪.10b 随后也红。两条都属于「不误拆」这一族。
+    expect: '⑪.10 目标工具的参数里只有 tool',
   },
   {
     name: 't42 拆掉「信封内层 arguments 类型闸」（内层与外层不再同一套判定）',
@@ -193,6 +198,16 @@ const MUTATIONS = [
     comment: 'if (false) {',
     expect: '⑪.12 Envelope 内层 arguments',
   },
+  {
+    name: 't46 把 no-arguments 守卫改回「内层没有 arguments 就拒」（真机最常见形状被误拒）',
+    file: 'lib/index.js',
+    needle: 'if (!hasInnerArgs && innerTool === name) {',
+    comment: 'if (!hasInnerArgs) {',
+    expect: '⑪.13 真机形状',
+    // ★ 这三条是「真错仍拦 / 不误拆」的护栏：它们**不许**跟着红，否则这条变异证明不了自己命中的是 ⑪.13。
+    notExpect: ['⑪.4 真正写错的形状', '⑪.10 目标工具的参数里只有 tool', '⑪.10b 真目标自己的参数里也有 tool+arguments'],
+  },
+
 ];
 
 function runMutationSelfTest() {
@@ -251,9 +266,15 @@ function runMutationSelfTest() {
       const failLines = out.split('\n').filter((l) => l.includes('[FAIL]'));
       // ★ 只认**第一条** [FAIL]（最先被变异打红的那条断言）。
       const firstFail = failLines[0] ?? '';
-      const red = run.status !== 0 && firstFail.includes(m.expect);
+      // ★★ 2026-12-13（t46）：可选的 notExpect —— 「这些断言**不许**变红」。
+      //   为什么需要：有些变异会让「真错拦截 / 不误拆」那几条一起红，那就证明不了
+      //   变异命中的是目标那条断言。只对 [FAIL] 行判（[过] 行本来就含同样的文案）。
+      const failText = failLines.join('\n');
+      const absentMissing = (m.notExpect || []).filter((tag) => failText.includes(tag));
+      const red = run.status !== 0 && firstFail.includes(m.expect) && absentMissing.length === 0;
       console.log(`  [${red ? '过' : '不过'}] ${m.name} —— 注释掉那一行后，自检退出码 ${run.status}`);
       console.log(`      第一条红：${firstFail.trim() || '（一条 [FAIL] 都没有）'}`);
+      if (absentMissing.length) console.log(`      ✗ 这些断言本该**不变红**，却也红了：${absentMissing.join(' / ')}`);
       for (const line of failLines) console.log(`      ${line.trim()}`);
       if (!red) bad += 1;
       fs.writeFileSync(target, orig);
@@ -1626,6 +1647,11 @@ if (ownInvoke) {
   const objForm = await callProxy({ tool: GHOST_TOOL, arguments: probeArgs() });
   const objForwarded = lastForwardedArgs();
   check(
+        // ★★★ 2026-12-13（t46 / R43-1 教训，写在这里防同类覆盖缺口再犯）：
+        //   **凡是宿主可能省略的键**（`arguments`、「空参数」这类），回归必须**各覆盖一条理想形状 + 一条真机形状**。
+        //   这不是形式主义：⑪.1~⑪.3 当时全都自带了 arguments（理想形状），于是「模型按 schema 省略 arguments」
+        //   这条真机最常见的形状**一条用例都没有**，t39 的守卫把真机调用整批拒掉也照样全绿。
+        //   ⇒ 以后新增任何「解信封 / 参数搬运」用例，先问一句：宿主真机上**少给一个键**会长什么样？
     '⑪.1 arguments 是**对象** ⇒ 代理成功，且**参数真的转发到了下游**（探针键到达）',
     objForm.res?.ok === true && objForm.ran === true
       && Boolean(objForwarded) && objForwarded[PROBE_KEY] === PROBE_VALUE,
@@ -1807,6 +1833,21 @@ if (ownInvoke) {
       `ok=${JSON.stringify(res?.ok)}，下游跑了=${ran}，文案=${noteText.slice(0, 80) || '（空）'}`,
     );
   }
+
+
+  // ⑦ ★★★ 2026-12-13（t46 / R43-1）：**真机最常见形状** —— 内层**没有** arguments 键。
+  //   0.3.0 宿主把整条调用记录包一层，模型按 schema（required 只有 tool）省略 arguments ⇒
+  //   内层就是 { tool: '<目标>' }。t39 的守卫把它当成「不是信封」直接 break ⇒ 真机被拒成
+  //   「形状不对」而 tool 字段明明是对的（真机 evidence：invokeEnvelopeUnwrapped 5→8 但全部 ok=false）。
+  const noArgEnvelope = await runEnvelope({ tool: META_TOOLS[0], arguments: { tool: GHOST_TOOL } });
+  check(
+    '⑪.13 真机形状：内层**只有 tool、没有 arguments** ⇒ 照常解封执行、下游收到空参 {}（不再误判「形状不对」）',
+    noArgEnvelope.res?.ok === true && noArgEnvelope.ran === true
+      && Boolean(noArgEnvelope.forwarded)
+      && Object.keys(noArgEnvelope.forwarded).length === 0,
+    'ok=true、下游跑了、下游收到 {}',
+    `ok=${JSON.stringify(noArgEnvelope.res?.ok)}，下游跑了=${noArgEnvelope.ran}，转发参数=${JSON.stringify(noArgEnvelope.forwarded)}`,
+  );
 
 } else {
   check('⑪ 解信封四条回归', false, '能跑（有代理工具）', ownApplyError || '（没有代理工具）');
