@@ -84,6 +84,20 @@ function makeRes() {
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
+/**
+ * 自检用的**临时数据目录**（诊断读数落这儿，退出前删掉）。
+ *
+ * ★★ 为什么必须有（2026-12-13，审查 F1）：设置路由注册时会往
+ *   `<dataDir>/settings-route-diag.json` 落一份诊断读数。不给 dataDir ⇒
+ *   它按默认口径写到**生产目录**（`~/.dsh/storages/dsh-tool-visibility`），
+ *   把真机那份诊断覆盖成自检的**假读数** ⇒ 真机排查时看到的是假数据。
+ *   ⇒ 自检一律指到临时目录（绝不碰生产目录）。
+ */
+const SELF_CHECK_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'toolvis-route-admit-'));
+process.on('exit', () => {
+  try { fs.rmSync(SELF_CHECK_DATA_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
+});
+
 /* ── mock：一个像样的宿主 ctx（webServer / configEditor / tools / connection）── */
 
 /**
@@ -160,12 +174,20 @@ function makeHost({ gate = () => undefined, withConnection = true, lock = 'old',
 /**
  * 把路由挂到假宿主上，返回它的 handler。
  * ★ warn 会被**记进 host.warns**（门锁缺失那条日志的内容要拿来断言）。
+ *
+ * ★★ 2026-12-13（t9，审查 F1）：自检**一律写临时目录** ——
+ *   设置路由在注册那一刻会往 `<dataDir>/settings-route-diag.json` 落一份诊断读数。
+ *   不给 dataDir ⇒ 它会按默认口径写到**生产目录**（`~/.dsh/storages/dsh-tool-visibility`）
+ *   ⇒ 把自检的**假读数**盖掉真机那份诊断（真机排查时看到的就是假数据）。
+ *   ⇒ 这里统一给一个**临时目录**，并在退出前删掉。
  */
 function mount(host, register = registerSettingsRoute) {
   register({
     ctx: host.ctx,
     current: { hiddenTools: [] },
     packageName: 'dsh-tool-visibility',
+    // ★ 自检的诊断一律落临时目录（绝不碰生产目录）。
+    dataDir: SELF_CHECK_DATA_DIR,
     warn: (...args) => { host.warns.push(String(args[0] ?? '')); },
     info: () => {},
   });
@@ -791,12 +813,20 @@ console.log('⑫ 宿主已准入（peer 在手）时，两条路由都不再问�
 // ★ 场景：宿主的 webServer 在把请求交给路由**之前**就自己判过一次准入
 //   （路由默认策略 'required' ⇒ 必须有一个活着的 Peer 才轮到 handler），
 //   并把那个 Peer 作为**第三个参数**递给 handler ⇒ 手上有 peer = 宿主已经放行。
-// ★ 为什么以前是 403（真机实测：带合法浏览器 Cookie 请求 /stats 与 /settings 都 403 host-rejected）：
-//   插件把**原始 IncomingMessage**递给宿主那道闸，而宿主自己判过的是
-//   `{...request, url: request.url.href}`（url 是绝对地址）⇒ 同一份请求、两种形状 ⇒ 判成拒。
-// ⇒ 现在：有 peer 就信宿主那道（它已经判过了）；没有 peer 仍旧问（老宿主 / 自检）。
+//
+// ★★ 2026-12-13 真机定位到的**真因**（不是「请求形状不对」）：
+//   插件**第二次**去问宿主那道闸（`connection.admit(request)`）时，宿主抛了：
+//     Error: cannot get property "connection.authentication" without inject
+//       at Proxy.admit (dsh-client-connection/lib/index.js:422)
+//   ⇒ 宿主 0.3.0 的 admit() 在**调用时**用 ctx 代理取 `this['connection.authentication']`，
+//     而插件是从**自己的作用域**调它的 ⇒ 那个属性在插件的作用域里看不见 ⇒ cordis 抛错
+//     ⇒ 插件的门锁包装器按 fail-closed 把它变成 403 ⇒ 设置页与统计页两页都空。
+//   ⇒ 结论：**宿主已经准入过的请求，根本不该再问第二遍** —— 手里有 peer 就直接放行。
+//   ⇒ 这条断言就是把「第二次调用会抛」这件事钉住：假宿主让 admit 抛同一个错，
+//     有 peer ⇒ 200（没问）；没 peer ⇒ 403（问了、抛了、fail-closed）。
+const THROW_TEXT = 'cannot get property "connection.authentication" without inject';
 
-// ① 统计路由：peer 在手 ⇒ 即使宿主那道闸会说「拒」，也照样放行（200）。
+// ① 统计路由：peer 在手 ⇒ 即使宿主那道闸会抛/会拒，也照样放行（200）。
 const statsPeerHost = makeStatsHost({ lock: 'old', gate: () => 403 });
 const statsPeerReq = makeReq({ method: 'GET', headers: {} });
 const statsPeerRes = makeRes();
@@ -830,21 +860,28 @@ check('⑫.3b ★ 没有 peer 时设置路由仍走门锁（403）',
   settingsNoPeerRes.statusCode === 403 && settingsNoPeerRes.json().error === 'host-rejected',
   `${settingsNoPeerRes.statusCode} ${settingsNoPeerRes.body}`);
 
-// ④ 交给宿主的那份请求形状 = 宿主自己那份（url 是绝对地址）—— 两条路由同一口径。
-let seenTrustFacts = null;
-const shapeHost = makeHost({
+// ④ ★★ 真因那条：宿主那道闸在**插件这边**调不通（admit 抛 cordis 的 inject 错）。
+//   · 有 peer ⇒ 不问 ⇒ 200（哪怕那道闸一调就抛）。
+//   · 没 peer ⇒ 问了 ⇒ 抛 ⇒ fail-closed ⇒ 403。
+const throwingHost = makeHost({
   lock: 'new',
-  gate: (request) => { seenTrustFacts = request; return { peer: { id: 'fixture-peer' } }; },
+  gate: () => { throw new Error(THROW_TEXT); },
 });
-const shapeHandler = mount(shapeHost);
-await get(shapeHandler);
-check('⑫.4 ★ 交给宿主的请求形状 = 宿主自己那份（url 是绝对地址，不是相对路径）',
-  Boolean(seenTrustFacts) && typeof seenTrustFacts.url === 'string'
-  && /^https?:\/\//.test(seenTrustFacts.url),
-  JSON.stringify(seenTrustFacts && { url: seenTrustFacts.url, method: seenTrustFacts.method, transport: seenTrustFacts.transport }));
+const throwingHandler = mount(throwingHost);
+const throwingPeerReq = makeReq({ method: 'GET', headers: {} });
+const throwingPeerRes = makeRes();
+throwingHandler(throwingPeerReq, throwingPeerRes, { id: 'fixture-peer' });
+await tick();
+check('⑫.4 ★★ 宿主那道闸在插件这边会抛（真机同款错）时，有 peer 仍然 200（没问第二遍）',
+  throwingPeerRes.statusCode === 200 && throwingPeerRes.json().ok === true,
+  `${throwingPeerRes.statusCode} ${throwingPeerRes.body}`);
+const throwingNoPeerRes = await get(throwingHandler);
+check('⑫.4b ★★ 没有 peer 时：闸抛错 ⇒ fail-closed ⇒ 403（不是放行）',
+  throwingNoPeerRes.statusCode === 403 && throwingNoPeerRes.json().error === 'host-rejected',
+  `${throwingNoPeerRes.statusCode} ${throwingNoPeerRes.body}`);
 
 // ⑤ 统计路由也用同一份门锁实现（index.js 从 ./settings-route.js 导入 resolveHostGate）
-//    ⇒ 整形与「peer 在手就不问」这两条**只有一份实现**。
+//    ⇒ 「peer 在手就不问」这一条**只有一份实现**。
 check('⑫.5 ★ 统计路由与设置路由用同一份门锁实现（index.js 导入 resolveHostGate）',
   /import\s*\{[^}]*resolveHostGate[^}]*\}\s*from\s*'\.\/settings-route\.js'/.test(indexSrc)
   && (settingsRouteSrc.match(/export function resolveHostGate/g) || []).length === 1,
