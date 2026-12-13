@@ -35,6 +35,18 @@ import { fileURLToPath } from 'node:url';
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const pluginDir = path.resolve(scriptDir, '..');
 
+// ★ 2026-12-13（t23）：这条检查**只对「宿主真正加载的那个目录」有意义**。
+//   工作树（.agents/worktrees/xxx）里 profile 软链指向**主检出** ⇒ 结构性不适用
+//   （实测：主检出里 exit 0，工作树里 exit 2）—— 与代码对错无关。
+//   ⇒ 判据**一个字不改**（该红还是红），只在工作树里多打一句「为什么红」，
+//     免得下一个人把它当成「代码坏了」去修。
+//   ★ CI 侧按 HOST_ONLY 跳过它（见 .github/scripts/run-ci-checks.sh 头的理由）。
+const IN_WORKTREE = pluginDir.split(path.sep).join('/').includes('/.agents/worktrees/');
+if (IN_WORKTREE) {
+  console.log('（提示：当前目录是工作树。这条检查只对宿主真正加载的那个目录有意义 ——');
+  console.log('  工作树里 profile 软链指向主检出，结构性不适用；CI 已按 HOST_ONLY 跳过它。）');
+}
+
 /** 退出码：0 过；2 没装/是副本/指错；3 哈希不一致；4 profile JSON 有 BOM 或坏掉。 */
 function exitWith(code, ...lines) {
   for (const line of lines) console.log(line);

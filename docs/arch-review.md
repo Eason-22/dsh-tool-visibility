@@ -256,9 +256,9 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 
 ## 6. 自检覆盖空洞
 
-`scripts/` 下 55 个 `verify-*.mjs`（+ 1 个 `verify-client-load.cjs`，共 **56 条**）由 `scripts/run-all-checks.mjs` 统一跑（`run-all-checks.mjs:31-34` 按 `/^verify-.*\.mjs$/` 收集 + `verify-client-load.cjs`）。
+`scripts/` 下的 `verify-*.mjs`（+ 1 个 `verify-client-load.cjs`）由 `scripts/run-all-checks.mjs` 统一跑（`run-all-checks.mjs:31-34` 按 `/^verify-.*\.mjs$/` 收集 + `verify-client-load.cjs`）。**条数以 `node scripts/verify-artifact-freshness.mjs --counts` 的输出为准**，不写死数字。
 
-### 6.1 56 条自检各自覆盖什么
+### 6.1 每条自检各自覆盖什么（清单与磁盘逐名一致，由守卫核对）
 
 | 自检 | 覆盖的路径 |
 |---|---|
@@ -293,7 +293,7 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-removed-tools.mjs` | 已删工具（`tool_search` / `tool_visibility_search` / `tool_visibility_inspect`）真的不在注册 |
 | `verify-client-load.cjs` | 浏览器半侧产物能加载 |
 
-**2026-12 新增的 21 条**（补进这张表，让「56 条」与磁盘上真实存在的文件一一对应）：
+**2026-12 新增的这批**（补进这张表，让表里的清单与磁盘上真实存在的文件逐名一一对应）：
 
 | 自检 | 覆盖的路径 |
 |---|---|

@@ -44,7 +44,10 @@ import { fileURLToPath } from 'node:url';
 import {
   DIAGNOSTIC_CONTRACT,
   DIAGNOSTIC_RULES,
+  SNAPSHOT,
   contractPaths,
+  contractPathsForSnapshot,
+  checkDiagnoseShape,
 } from '../lib/diagnostics.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -281,6 +284,30 @@ function diagnoseLiteralRange(code, at) {
   return null;
 }
 
+/**
+ * 从**契约文件文本**里抽顶层键（运行时读文件，不写死清单）。
+ *
+ * ★ 为什么还要读文本：变异注入只改**副本里的文件**，脚本内存里的契约还是真的 ⇒
+ *   「契约少一个键」这类变异只有读**文本**才看得见（这正是 M3 要抓的形态）。
+ *
+ * @param {string} file 契约文件路径
+ * @returns {string[]}
+ */
+function readContractTopKeys(file) {
+  let src = '';
+  try { src = fs.readFileSync(file, 'utf8'); } catch { return []; }
+  const start = src.indexOf('export const DIAGNOSTIC_CONTRACT');
+  if (start < 0) return [];
+  const end = src.indexOf('\n};', start);
+  const block = src.slice(start, end < 0 ? src.length : end);
+  const keys = [];
+  for (const line of block.split(/\r?\n/)) {
+    const m = line.match(/^  ([A-Za-z][A-Za-z0-9]*):\s*\{/);
+    if (m) keys.push(m[1]);
+  }
+  return keys;
+}
+
 /* =====================================================================
  * 六、真机读数（宿主实读的 runtime.json 直接作为输入）
  * ================================================================== */
@@ -305,6 +332,26 @@ function readJson(file) {
  * ================================================================== */
 /** M1 注入的标记（读取端读一个契约里没有的键）—— 用来判「这处变异被抓住了吗」。 */
 const MUTATION_M1_MARKER = 'thisKeyIsNotInTheContract';
+/** M3 注入的标记（契约里删掉一个真实存在的键）—— 判「这处变异被抓住了吗」。 */
+const MUTATION_M3_KEY = 'hostLine';
+
+/**
+ * M3：在**契约文件**的副本里删掉一个真实存在的键。
+ *
+ * ★ 为什么这处变异有意义：契约少一个键 ⇒ 快照里那个键就变成「契约外的键」⇒
+ *   校验必须当场判红。它守的是「契约不许悄悄缺项」——这正是 t23 要修的那类事故
+ *   （契约与两张快照的口径对不上）的反向证明。
+ *
+ * @param {string} text 契约文件原文
+ * @returns {string}
+ */
+function mutateContractDropKey(text) {
+  const lines = text.split('\n');
+  const idx = lines.findIndex((line) => new RegExp('^\\s{2}' + MUTATION_M3_KEY + ':').test(line));
+  if (idx < 0) return text;
+  lines.splice(idx, 1);
+  return lines.join('\n');
+}
 
 function buildMutatedSet(files, producerAbs, producerText) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-diagnostics-'));
@@ -314,6 +361,10 @@ function buildMutatedSet(files, producerAbs, producerText) {
     const dest = path.join(tmp, rel);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     let text = fs.readFileSync(abs, 'utf8');
+    // M3：契约文件（lib/diagnostics.js）里删掉一个真实存在的键。
+    if (path.basename(abs) === 'diagnostics.js') {
+      text = mutateContractDropKey(text);
+    }
     if (abs === producerAbs) {
       const marker = DIAGNOSTIC_RULES.producerDiscovery.marker;
       const at = text.indexOf(marker);
@@ -503,7 +554,10 @@ function runChecks(fileList, options = {}) {
   }
 
   // ⑤ 宿主实读的 runtime.json：出现的每个键都在契约里；声明了来源的值对得上。
+  //   ★ 2026-12-13（t23）：**两张快照两个口径** —— runtime 快照按 runtime 核，
+  //     boot 快照按 boot 核（boot 不要求 runtime-only 的键）。
   let snapshotKeys = 0;
+  let bootKeys = 0;
   if (snapshot && snapshot.ok) {
     const diag = snapshot.value?.diagnose ?? null;
     if (diag && typeof diag === 'object') {
@@ -511,6 +565,9 @@ function runChecks(fileList, options = {}) {
       for (const key of extra) fail(`runtime.json 里出现了契约里没有的键：${key}`);
       check('runtime.json 里出现的每个 diagnose 键都在契约里', extra.length === 0, extra.join(' | '));
       snapshotKeys = Object.keys(diag).length;
+      // ★ runtime 快照必须**按 runtime 口径**核：该有的键一个都不能少。
+      const rtShape = checkDiagnoseShape(diag, { snapshot: SNAPSHOT.RUNTIME });
+      check('runtime.json 按 runtime 口径核：该有的键一个不少', rtShape.ok, `missing=${rtShape.missing.join('、') || '（无）'}`);
 
       // ⑤b 声明了来源的字段：值必须与源文件对得上（死读数 ⇒ 恒 0 ⇒ 对不上）。
       const sources = declared.filter((entry) => entry.spec && entry.spec.source);
@@ -543,6 +600,72 @@ function runChecks(fileList, options = {}) {
     note('本机没有 runtime.json（宿主没写过诊断）—— 快照那半边跳过');
   }
 
+  // ⑤d **契约文本** vs runtime 快照：契约里少写一个键 ⇒ 快照里那个键就没人管 ⇒ 红。
+  //   ★ 这一条是 M3 变异的靶子（副本里把契约的某个键删掉 ⇒ 这里当场报出来）。
+  {
+    const contractFile = fileList.find((f) => path.basename(f) === 'diagnostics.js');
+    if (contractFile && snapshot && snapshot.ok) {
+      const diag = snapshot.value?.diagnose ?? null;
+      const declaredInText = readContractTopKeys(contractFile);
+      if (declaredInText.length === 0) {
+        fail('契约文件里一个键都没抽到 —— 契约守卫已失效（抽键规则坏了）');
+      } else if (diag && typeof diag === 'object') {
+        const undeclared = Object.keys(diag).filter((key) => !declaredInText.includes(key));
+        for (const key of undeclared) fail(`契约里没有的键（快照里有、契约文本里没声明）：${key}`);
+        check('契约文本声明的键覆盖了 runtime 快照里的每个键', undeclared.length === 0, undeclared.join(' | '));
+      }
+    }
+  }
+
+  // ⑤c **boot 快照**：按 boot 口径核（2026-12-13，t23）。
+  //   ★ 这一条守的是真机事故：boot.json 的 diagnoseContract 曾报
+  //     missing:["protectedPackages","protectBreakdown"] —— 那是拿 runtime 口径核 boot 快照。
+  //   ⇒ 这里按 boot 口径核；并且**反向证明分口径有效**（boot 快照按 runtime 核必须不过）。
+  {
+    const bootFile = path.join(pluginStorageDir(), 'boot.json');
+    if (!fs.existsSync(bootFile)) {
+      note('本机没有 boot.json（宿主没写过开机记录）—— boot 那半边跳过');
+    } else {
+      const parsed = readJson(bootFile);
+      if (!parsed.ok) {
+        fail(`boot.json 读不了：${parsed.error}`);
+      } else {
+        const bootDiag = parsed.value?.diagnose ?? null;
+        const recorded = parsed.value?.diagnoseContract ?? null;
+        if (!bootDiag || typeof bootDiag !== 'object') {
+          fail('boot.json 里没有 diagnose 段 —— 开机诊断没写出来');
+        } else {
+          bootKeys = Object.keys(bootDiag).length;
+          // ① boot 快照里的键必须在契约里（且属于 boot 该有的那些）。
+          const bootAllowed = new Set(contractPathsForSnapshot(SNAPSHOT.BOOT).map((entry) => entry.path));
+          const bootTopAllowed = new Set([...bootAllowed].map((p2) => p2.split('.')[0]));
+          const bootExtra = Object.keys(bootDiag).filter((key) => !bootTopAllowed.has(key));
+          for (const key of bootExtra) fail(`boot.json 里出现了契约里没有的键：${key}`);
+          check('boot.json 里出现的每个 diagnose 键都在契约里', bootExtra.length === 0, bootExtra.join(' | '));
+          // ② boot 快照按 boot 口径核：该有的一个不少。
+          const bootShape = checkDiagnoseShape(bootDiag, { snapshot: SNAPSHOT.BOOT });
+          check('boot.json 按 boot 口径核：该有的键一个不少', bootShape.ok,
+            `missing=${bootShape.missing.join('、') || '（无）'}`);
+          // ③ 生产端自己写下的对账结论必须是 ok（真机事故就是这一条红）。
+          if (recorded && typeof recorded === 'object') {
+            check('boot.json 的 diagnoseContract.ok === true（生产端开机对账通过）',
+              recorded.ok === true, JSON.stringify(recorded));
+            check('boot.json 的 diagnoseContract.snapshot === "boot"（写清了是哪张快照）',
+              recorded.snapshot === SNAPSHOT.BOOT, String(recorded.snapshot));
+          } else {
+            note('boot.json 里没有 diagnoseContract（这份是旧代码写的，等重启后再看）');
+          }
+          // ④ 反向证明：拿 boot 快照按 runtime 口径核**必须不过** ——
+          //    证明「分口径」真的在区分，而不是把判据放宽成「什么都算过」。
+          const asRuntime = checkDiagnoseShape(bootDiag, { snapshot: SNAPSHOT.RUNTIME });
+          check('反向证明：boot 快照按 runtime 口径核会报 missing（分口径有效，不是放宽判据）',
+            asRuntime.ok === false && asRuntime.missing.length > 0,
+            asRuntime.ok ? '按 runtime 核居然也过了 —— 分口径没起作用' : `missing=${asRuntime.missing.join('、')}`);
+        }
+      }
+    }
+  }
+
   return {
     findings,
     counts: {
@@ -550,6 +673,7 @@ function runChecks(fileList, options = {}) {
       readPoints: readPoints.length,
       files: fileList.length,
       snapshotKeys,
+      bootKeys,
       aliases: [...new Set([...aliasesByFile.values()].flat())].length,
     },
   };
@@ -592,7 +716,7 @@ function main() {
     const mutated = buildMutatedSet(files, producer.abs, producer.text);
     tmpDir = mutated.tmp;
     fileList = mutated.copies;
-    console.log(`  注入到副本里：M1 = 读取端读一个契约里没有的键；M2 = 读错对象（顶层 hostPackages）`);
+    console.log(`  注入到副本里：M1 = 读取端读一个契约里没有的键；M2 = 读错对象（顶层 hostPackages）；M3 = 契约里删掉 ${MUTATION_M3_KEY}`);
     console.log('');
   }
 
@@ -606,14 +730,16 @@ function main() {
   //   没抓住 ⇒ 退出码非 0（这条检查已经瞎了）。
   if (mutate) {
     const caught = result.findings.filter((finding) => finding.kind === 'fail'
-      && (finding.text.includes(MUTATION_M1_MARKER) || finding.text.includes('没经过契约声明的那一段')));
+      && (finding.text.includes(MUTATION_M1_MARKER)
+        || finding.text.includes('没经过契约声明的那一段')
+        || finding.text.includes('契约里没有的键')));
     console.log('');
-    console.log(`变异被抓住：${caught.length} 处（M1 = 读取端读一个契约里没有的键；M2 = 读错来源段那条死读数）`);
+    console.log(`变异被抓住：${caught.length} 处（M1 = 读取端读一个契约里没有的键；M2 = 读错来源段那条死读数；M3 = 契约里删掉一个真实存在的键）`);
     if (caught.length < 2) {
       console.error('verify-diagnostics-contract：变异没被抓住 —— 这条检查已经瞎了');
       process.exit(1);
     }
-    console.log('结论：两处变异都被抓住（注入只发生在临时目录的副本里，真仓一个字没改）');
+    console.log('结论：三处变异都被抓住（注入只发生在临时目录的副本里，真仓一个字没改）');
     process.exit(0);
   }
 
@@ -623,6 +749,7 @@ function main() {
   console.log(`读点：${counts.readPoints} 处（扫出来的，不是手抄的）`);
   console.log(`诊断别名：${counts.aliases} 个（运行时发现）`);
   console.log(`runtime.json 里的 diagnose 键：${counts.snapshotKeys} 个`);
+  console.log(`boot.json 里的 diagnose 键：${counts.bootKeys} 个（按 boot 口径核）`);
   console.log('');
 
   for (const finding of result.findings) {
@@ -631,7 +758,12 @@ function main() {
   }
   console.log('');
 
-  const failCount = result.findings.filter((f) => f.kind === 'fail').length;
+  // ★★ 2026-12-13（t23）修一条**假绿**：`check()` 的失败原本只进 `fails` 数组，
+  //   而这里只看 `result.findings` ⇒ **check 失败的断言不影响退出码**（脚本会显示
+  //   「N 条断言全部通过」而实际有断言没过）。这正是「守卫在，但没咬住」那一类。
+  //   ⇒ 两个失败通道都要算，并且把 check 的失败逐条打出来。
+  for (const text2 of fails) console.log(`  [FAIL] ${text2}`);
+  const failCount = result.findings.filter((f) => f.kind === 'fail').length + fails.length;
   if (failCount) {
     console.error(`verify-diagnostics-contract（诊断字段契约）：不过 —— ${failCount} 处对不上`);
     process.exit(1);

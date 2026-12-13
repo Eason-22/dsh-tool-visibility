@@ -11,7 +11,7 @@ git clone https://github.com/Eason-22/dsh-tool-visibility.git
 cd dsh-tool-visibility
 npm install --no-audit --no-fund   # 本仓没有 lock 文件，只能 npm install
 npm run build                      # 生成 lib/client.js（浏览器半侧）
-npm test                           # 跑全部 56 条自检
+npm test                           # 跑全部自检（条数以 `node scripts/verify-artifact-freshness.mjs --counts` 的输出为准，别写死）
 ```
 
 - **Node 版本**：`>=22`（见 `package.json` 的 `engines.node`）。

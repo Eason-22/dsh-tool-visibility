@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # CI 里跑的自检集合（与 scripts/run-all-checks.mjs 的口径一致，但有两层例外，见文件头 ①②）：
-#   ① 完全排除（不跑、不计数、不输出）：verify-host-link —— 只在宿主真正加载的目录里才有意义
+#   ① 环境专属（跳过并计数）：verify-host-link —— 只在宿主真正加载的目录里才有意义（2026-12-13 t23 改口径）
 #   ② 需要真实宿主 ⇒ 跳过并计数：其余「读本机 DSH 数据 / profile」的那几条
 #
 # ★ 为什么不直接跑 `node scripts/run-all-checks.mjs`：
@@ -35,21 +35,19 @@ if [ -f package-lock.json ] && ! git ls-files --error-unmatch package-lock.json 
   rm -f package-lock.json
 fi
 
-# ── ① 完全排除（CI 里**不跑、不计数、不输出**）────────────────────────────
+# ── ① 环境专属：需要「宿主真正加载的那个目录」才能问的问题 ──────────────────
 #
-# ★ verify-host-link.mjs —— 2026-12-11 用户拍板：「CI 检查里面去掉软链这条」。
-#   为什么必须**彻底排除**，而不是留在下面的 HOST_ONLY 里「跳过」：
-#     · 这条检查比对的是「profile 的 node_modules/dsh-tool-visibility 软链**指向哪个目录**」，
-#       只有站在**宿主真正加载的那个目录**里跑才有意义；
-#     · 在独立工作树（.agents/worktrees/xxx）或 CI runner 上，源码目录与软链目标天生不同
-#       ⇒ 它的结论**永远是失败**，但与代码对错**毫无关系**（结构性误报）。
-#       实测：pristine HEAD 的干净副本在工作树里同样 exit 2，父目录里 exit 0。
-#     · 所以它不是「环境不具备 ⇒ 跳过」，而是「在这里问这个问题本身就是错的」⇒ 连 SKIP 都不该占一行。
-#   ★ 文件 `scripts/verify-host-link.mjs` **保留不动**：本地要验「改完到底生不生效」时手动跑它
-#     （`node scripts/verify-host-link.mjs`，在宿主真正加载的那个目录里跑）。
-#   ★ 它也不再计入 total / skipped / failed 任何一项 —— 想把它加回 CI 之前先问：
-#     这个 runner 上，「插件目录 == 宿主软链目标」成立吗？不成立就别加。
-EXCLUDED="verify-host-link.mjs"
+# ★ verify-host-link.mjs（2026-12-13 t23 改口径：EXCLUDED → HOST_ONLY）：
+#   · 它比对的是「profile 的 node_modules/dsh-tool-visibility 软链**指向哪个目录**」，
+#     只有站在**宿主真正加载的那个目录**里跑才有意义。
+#   · CI runner 上没有 profile 软链 ⇒ 环境不具备；
+#     独立工作树（.agents/worktrees/xxx）里 profile 指向**主检出** ⇒ 结构性不适用
+#     （实测：主检出里 exit 0，工作树里 exit 2 —— 与代码对错无关）。
+#   · 所以按 HOST_ONLY 口径处理：**跳过并计数**（占一行 SKIP，把原因打出来），
+#     不再「连 SKIP 都不占一行」——那样下一次没人知道它被跳过了。
+#   ★ 判据一个字都没改软：脚本本身在主检出里仍然必须 exit 0（本地手动跑它验「改完生不生效」）。
+#   ★ 想把它加回 CI 之前先问：这个 runner 上「插件目录 == 宿主软链目标」成立吗？不成立就别加。
+EXCLUDED=""
 
 # ── ② 需要真实 DSH 宿主才能取证的自检（CI 里跳过，理由见上）─────────────────
 #
@@ -73,7 +71,7 @@ EXCLUDED="verify-host-link.mjs"
 #   **能在 CI 上执行的检查**白名单掉了（这条门本来就该在 CI 上必然执行）。
 #   ★ 它读的那份「磁盘上的判定表」在干净的 runner 上**没有** ⇒ 那半边会判成
 #     「没法核对（不是过期）」⇒ 只提醒不判红（脚本自己的三档判定，见脚本头）。
-HOST_ONLY="verify-live-narrow.mjs verify-protect-list.mjs verify-host-table-epoch.mjs verify-config-schema.mjs verify-default-all-resident.mjs verify-profile-overlay.mjs verify-ownership-live.mjs verify-package-origin.mjs verify-volatile-form.mjs"
+HOST_ONLY="verify-host-link.mjs verify-live-narrow.mjs verify-protect-list.mjs verify-host-table-epoch.mjs verify-config-schema.mjs verify-default-all-resident.mjs verify-profile-overlay.mjs verify-ownership-live.mjs verify-package-origin.mjs verify-volatile-form.mjs"
 
 # 失败行的识别口径：与 scripts/run-all-checks.mjs 一致
 #   ^\s*\[FAIL\] —— 带缩进的方括号写法

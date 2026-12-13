@@ -235,7 +235,7 @@ Apart from these three, every other tool is yours to tick or untick freely.
 
 ## Self-checks
 
-There are now **56** self-checks under `scripts/` (55 `verify-*.mjs` + 1 `verify-client-load.cjs`), and one command runs them all:
+All self-checks under `scripts/` run with one command — **the count comes from the script itself** (`node scripts/verify-artifact-freshness.mjs --counts`), never from a number written here:
 
 ```bash
 node scripts/run-all-checks.mjs            # run them all, report pass/fail per script, print the total at the end
@@ -244,7 +244,7 @@ node scripts/run-all-checks.mjs --verbose  # also print each script's output
 
 Any script with a non-zero exit code means it did not pass. **The rule: when `verify-host-link` does not pass, you may not claim "the change took effect"** — that means the host is running a different copy.
 
-To run one on its own (the 56 below are the real contents of `ls scripts/verify-*`, one for one with the files in the repository):
+To run one on its own (the list below is the real contents of `ls scripts/verify-*`, one for one with the files in the repository — a guard checks that name by name):
 
 ```bash
 node scripts/verify-artifact-freshness.mjs        # the package verdict table baked into the artifact lib/client.js must be detected when stale
@@ -281,6 +281,8 @@ node scripts/verify-protect-list.mjs              # no dead names in the protect
 node scripts/verify-protect.mjs                   # self-check for the protect list's diagnostics breakdown
 node scripts/verify-proxy-channel.mjs             # the "proxy channel" regression guard (the proxy must not lock itself out)
 node scripts/verify-realtime-restrict.mjs         # when the plugin is enabled/disabled at runtime, the narrowing criterion keeps up
+node scripts/verify-rename-inference.mjs          # rename inference: same package 1-out-1-in counts as a rename (the new name inherits the old state); anything ambiguous is never guessed
+node scripts/verify-resident-consistency.mjs      # the settings page and the judgement layer agree tool-by-tool (0 divergence)
 node scripts/verify-removed-tools.mjs             # deleted tools (tool_search / tool_visibility_search / tool_visibility_inspect) really are not registered
 node scripts/verify-route-admit.mjs               # the host admission gate: a request with no session is refused and nothing is written; no gate at all means 503; removing the gate turns these red
 node scripts/verify-route-guard.mjs              # the host-side route's "tool name validation" self-check
@@ -289,6 +291,7 @@ node scripts/verify-save-fallback.mjs             # the local fallback config.js
 node scripts/verify-save-guard.mjs                # save guard self-check
 node scripts/verify-save-reason.mjs               # when saving fails, the reason says which link broke
 node scripts/verify-selftest-isolation.mjs        # self-check isolation: after every self-check runs, the production directory is byte-for-byte unchanged
+node scripts/verify-settings-newtool-ui.mjs       # settings page: "new tools default" switch (resident by default), attribution-missing note only on the solo group, "possibly renamed" badge only when ambiguous is non-empty
 node scripts/verify-settings-count.mjs            # settings page "counts": is the tool count on a package row correct
 node scripts/verify-settings-groups.mjs           # settings page groups by prefix, groups expand for per-tool untick, list comes from the host tool table
 node scripts/verify-settings-route.mjs            # the host-side settings route really registers with webServer

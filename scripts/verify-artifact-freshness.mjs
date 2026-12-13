@@ -1276,6 +1276,64 @@ function guardSentencePatterns() {
  * 文档条数守卫：文档里写的自检条数 == 磁盘上真实条数。
  * @returns {{ok:boolean, failures:string[]}}
  */
+/**
+ * 入口文档必须指向脚本输出（**不许再写死条数**）。
+ *
+ * ★ 2026-12-13（t23）机制修正：以前「条数写死 16 处」，每加一条自检就要改 16 个文件。
+ *   ⇒ 判据换成：入口文档里必须有这句指针（`--counts`），条数以脚本输出为准。
+ *   ★ 这不是放宽：数字若又被人写回去，下面的逐处核对照旧会红（防回潮）。
+ *
+ * @returns {{ok: boolean, reasons: string[]}}
+ */
+function guardCountPointer() {
+  const token = 'verify-artifact-freshness.mjs --counts';
+  const required = ['README.md', 'docs/README.zh.md', 'CONTRIBUTING.md'];
+  const reasons = [];
+  for (const rel of required) {
+    let text = '';
+    try { text = fs.readFileSync(path.join(ROOT, rel), 'utf8'); } catch { reasons.push(`读不到 ${rel}（指针没法核对）`); continue; }
+    if (!text.includes(token)) {
+      reasons.push(`${rel} 里没有条数指针（应写「条数以 \`node scripts/${token}\` 的输出为准」，而不是写死数字）`);
+    }
+  }
+  return { ok: reasons.length === 0, reasons };
+}
+
+/**
+ * README 的「单跑某一条」清单必须与真实清单**逐名一致**。
+ *
+ * ★ 为什么按名字而不是按数字：数字会漂（加一条自检就全错），名字不会 ——
+ *   少列一条 / 多列一条都能当场指出来。
+ *
+ * @param {string} rel 相对路径（README.md / docs/README.zh.md）
+ * @param {string[]} realList 真实清单
+ * @returns {{ok: boolean, listed: number, reasons: string[]}}
+ */
+function checkReadmeList(rel, realList) {
+  const reasons = [];
+  let text = '';
+  try { text = fs.readFileSync(path.join(ROOT, rel), 'utf8'); } catch { return { ok: false, listed: 0, reasons: [`读不到 ${rel}（清单没法核对）`] }; }
+  const lines = text.split(/\r?\n/);
+  // 清单起点：中文/英文两种说法（运行时发现，不写死整句）。
+  const startMarker = rel.includes('.zh.') ? '要单跑某一条' : 'To run one on its own';
+  const start = lines.findIndex((line) => line.includes(startMarker));
+  if (start < 0) return { ok: false, listed: 0, reasons: [`${rel}：找不到清单起点（${startMarker}）`] };
+  let i = start;
+  while (i < lines.length && !/^\s*```/.test(lines[i])) i += 1;
+  if (i >= lines.length) return { ok: false, listed: 0, reasons: [`${rel}：清单起点之后没有代码块`] };
+  i += 1;
+  const listed = new Set();
+  for (; i < lines.length && !/^\s*```/.test(lines[i]); i += 1) {
+    const m = lines[i].match(/node\s+scripts\/(verify-[\w.-]+\.mjs|verify-client-load\.cjs)/);
+    if (m) listed.add(m[1]);
+  }
+  const missing = realList.filter((name) => !listed.has(name));
+  const extra = [...listed].filter((name) => !realList.includes(name));
+  if (missing.length) reasons.push(`${rel} 的清单少列 ${missing.length} 条：${missing.join('、')}`);
+  if (extra.length) reasons.push(`${rel} 的清单多列 ${extra.length} 条（磁盘上不存在）：${extra.join('、')}`);
+  return { ok: reasons.length === 0, listed: listed.size, reasons };
+}
+
 function checkDocCounts() {
   const failures = [];
   console.log('== 文档条数守卫：文档里写的自检条数 == 磁盘上真实条数 ==');
@@ -1422,14 +1480,22 @@ function checkDocCounts() {
     failures.push(reason);
   }
 
-  // —— 守卫自己不许瞎掉 ——
-  const currentClaims = claims.filter((c) => !c.historical);
+  // —— 守卫自己不许瞎掉（2026-12-13 t23：条数改成**以脚本输出为准**）——
+  //   ★ 为什么不再要求「文档里必须写数字」：每加一条自检就要改 16 个文件，
+  //     那是**机制缺陷**（写死的数字迟早写错，且改漏一处就变成假话）。
+  //   ⇒ 现在要求的是**指针**：入口文档必须指向脚本输出（不许再写死数字）。
+  //     数字若又被人写回去 ⇒ 下面那一段照旧逐处核对（防回潮）。
+  const pointer = guardCountPointer();
+  console.log(`条数指针（入口文档指向脚本输出，不写死数字）：${pointer.ok ? '在' : '缺'}`);
+  if (!pointer.ok) {
+    for (const reason of pointer.reasons) {
+      console.log(`  [FAIL] ${reason}`);
+      failures.push(reason);
+    }
+  }
   if (claims.length === 0) {
-    const reason = '一处「声称条数」的行都没扫到 —— 守卫已失效（扫描规则坏了，或文档里不再有条数声明）';
-    console.log(`  [FAIL] ${reason}`);
-    failures.push(reason);
-  } else if (currentClaims.length === 0) {
-    const reason = '只扫到历史快照，没有当前口径的条数声明可核对 —— 守卫已失效';
+    // ★ 连历史快照都没有 ⇒ 扫描规则坏了（历史文档里不可能一条都没有）。
+    const reason = '一处「声称条数」的行都没扫到（连历史快照都没有）—— 守卫已失效（扫描规则坏了）';
     console.log(`  [FAIL] ${reason}`);
     failures.push(reason);
   }
@@ -1465,6 +1531,21 @@ function checkDocCounts() {
     }
   }
 
+  // —— README 清单逐名核对（2026-12-13 t23：判据从「数字相等」升级成「逐名一致」）——
+  console.log('');
+  console.log('README 清单对照（README.md / docs/README.zh.md）：');
+  for (const rel of ['README.md', 'docs/README.zh.md']) {
+    const listCheck = checkReadmeList(rel, realList);
+    if (!listCheck.ok) {
+      for (const reason of listCheck.reasons) {
+        console.log(`  [FAIL] ${reason}`);
+        failures.push(reason);
+      }
+      continue;
+    }
+    console.log(`  ${rel}：列了 ${listCheck.listed} 条，与真实清单逐名一致（缺 0 / 多 0）`);
+  }
+
   console.log('');
   if (failures.length) {
     console.log(`结论：不过 —— 文档条数守卫有 ${failures.length} 处对不上（详见上面 [FAIL] 行）`);
@@ -1474,6 +1555,101 @@ function checkDocCounts() {
   return { ok: true, failures };
 }
 
+
+/**
+ * 变异自测（--doc-mutate）：三种「把文档改错」都必须红。
+ *
+ * ★ 2026-12-13（t23）：判据升级成「逐名一致」之后，必须证明它**真的会红** ——
+ *   否则「守卫在」只是句空话。
+ *   ① 把一个**错数字**写回文档（防回潮：数字若又写回来，必须与真实条数一致）
+ *   ② 从 §6.1 表里删掉一行（清单必须与磁盘逐名一致）
+ *   ③ 从 README 清单里删掉一行（同上）
+ *   ★ 注入只在临时副本里做（仓复制一份），真仓一个字不改；跑完即删。
+ */
+function docMutate() {
+  // os / fs / path 都在文件头 import 过了（ESM 里没有 require）。
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-doc-mutate-'));
+  const skip = new Set(['node_modules', '.git', '.agents', '.agent-teams', 'dist', 'build', 'coverage']);
+  const copyDir = (src, dst) => {
+    for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+      if (skip.has(entry.name)) continue;
+      const s = path.join(src, entry.name);
+      const d = path.join(dst, entry.name);
+      if (entry.isDirectory()) { fs.mkdirSync(d, { recursive: true }); copyDir(s, d); }
+      else if (entry.isFile()) fs.copyFileSync(s, d);
+    }
+  };
+  const results = [];
+  try {
+    const repo = path.join(tmp, 'repo');
+    fs.mkdirSync(repo, { recursive: true });
+    copyDir(ROOT, repo);
+    const script = path.join(repo, 'scripts', 'verify-artifact-freshness.mjs');
+    const runGuard = () => spawnSync(process.execPath, [script, '--doc-counts'], { encoding: 'utf8', cwd: repo, timeout: 300000 });
+
+    // ① 写回一个错数字
+    {
+      const file = path.join(repo, 'CONTRIBUTING.md');
+      const original = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, original + '\n<!-- 变异注入：写回一个错数字 -->\n自检一共 999 条。\n', 'utf8');
+      const r = runGuard();
+      const out = (r.stdout || '') + (r.stderr || '');
+      results.push({ name: '① 写回一个错数字（999 条）', red: r.status !== 0 && out.includes('[FAIL]'), status: r.status });
+      fs.writeFileSync(file, original, 'utf8');
+    }
+    // ② §6.1 表删一行
+    {
+      const file = path.join(repo, 'docs', 'arch-review.md');
+      const original = fs.readFileSync(file, 'utf8');
+      const lines = original.split(/\r?\n/);
+      const idx = lines.findIndex((line) => /^\|\s*`verify-[^`]+\.(mjs|cjs)`/.test(line));
+      if (idx >= 0) lines.splice(idx, 1);
+      fs.writeFileSync(file, lines.join('\n'), 'utf8');
+      const r = runGuard();
+      const out = (r.stdout || '') + (r.stderr || '');
+      results.push({ name: '② §6.1 表删一行', red: r.status !== 0 && out.includes('少列'), status: r.status });
+      fs.writeFileSync(file, original, 'utf8');
+    }
+    // ③ README 清单删一行
+    {
+      const file = path.join(repo, 'README.md');
+      const original = fs.readFileSync(file, 'utf8');
+      const lines = original.split(/\r?\n/);
+      // ★ 必须删**清单块里面**的那一行：清单块之前的示例里也有 verify-* 命令，
+      //   删那里不影响清单 ⇒ 守卫不该红（实测踩过：第一版删的是块外的行，假绿）。
+      const marker = lines.findIndex((line) => line.includes('To run one on its own'));
+      let fence = marker;
+      while (fence >= 0 && fence < lines.length && !/^\s*```/.test(lines[fence])) fence += 1;
+      let idx = -1;
+      if (fence >= 0 && fence < lines.length) {
+        for (let k = fence + 1; k < lines.length && !/^\s*```/.test(lines[k]); k += 1) {
+          if (/node\s+scripts\/verify-[\w.-]+\.mjs/.test(lines[k])) { idx = k; break; }
+        }
+      }
+      if (idx >= 0) lines.splice(idx, 1);
+      fs.writeFileSync(file, lines.join('\n'), 'utf8');
+      const r = runGuard();
+      const out = (r.stdout || '') + (r.stderr || '');
+      results.push({ name: '③ README 清单删一行', red: r.status !== 0 && out.includes('少列'), status: r.status });
+      fs.writeFileSync(file, original, 'utf8');
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log('== 变异自测：把文档改错，看条数/清单守卫会不会当场变红 ==');
+  let bad = 0;
+  for (const r of results) {
+    console.log(`  [${r.red ? '过' : '不过'}] ${r.name} —— 守卫退出码 ${r.status}`);
+    if (!r.red) bad += 1;
+  }
+  console.log('');
+  if (bad === 0) {
+    console.log(`变异自测：${results.length} 处改坏全部被抓住（每一处都当场变红）。`);
+    process.exit(0);
+  }
+  console.log(`变异自测：${bad}/${results.length} 处改坏没被抓住 —— 守卫漏了。`);
+  process.exit(1);
+}
 
 function main() {
   console.log('== verify-artifact-freshness：产物里的包判定表是不是最新的 ==');
@@ -1605,7 +1781,18 @@ function selftest() {
   }
 }
 
-if (process.argv.includes('--doc-counts')) {
+if (process.argv.includes('--counts')) {
+  // ★ 只打印那一行（2026-12-13，t23）：文档里要引用的就是它 —— 条数以脚本输出为准。
+  const list = enumerateSelfChecks();
+  const mjs = list.filter((n) => n.endsWith('.mjs')).length;
+  const cjs = list.filter((n) => n.endsWith('.cjs')).length;
+  console.log(`自检条数：${list.length} 条（${mjs} 个 verify-*.mjs + ${cjs} 个 verify-client-load.cjs）`);
+  process.exit(0);
+} else if (process.argv.includes('--doc-mutate')) {
+  // ★ 变异自测（2026-12-13，t23）：证明「条数/清单」这两道守卫真的咬得住。
+  //   三种改坏方式都必须红；注入只在**临时副本**里做，真仓一个字不改。
+  docMutate();
+} else if (process.argv.includes('--doc-counts')) {
   // 只跑文档条数守卫（不碰产物新鲜度那套）。
   // 给「在临时副本上做正向证明」用：把仓库复制到临时目录、改坏副本里的数字，
   // 然后 `node <副本>/scripts/verify-artifact-freshness.mjs --doc-counts` 跑这一条。
