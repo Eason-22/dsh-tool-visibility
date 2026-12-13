@@ -9,8 +9,13 @@
  *        旧实例写的 `registered:true` ⇒ **「诊断绿、实际 404」**。
  *   ② **可达性不是恒真**：释放之前 true、释放之后 false（恒真 ⇒ 必红）。
  *   ③ **陈旧快照认得出来**：上一份落盘诊断属于**已退出的实例**（instanceId 不同）⇒
- *      这一轮必须显式标出来，**不许**把旧快照当现状。
+ *      这一轮必须显式标出来，**不许**把旧快照当现状。**诊断侧也必须带这个标记**
+ *      （读诊断文件的人同样会把旧快照当现状）。
  *   ④ **不自己重装**：释放之后**不**把路由偷偷装回去（官方路径下重新 apply 会重新注册）。
+ *   ⑤ **稳态零写入**：状态没变、读数一样 ⇒ 诊断文件**一个字都不写**
+ *      （mtime 不变、体积不变、目录里文件数不增）；状态一变（释放/门锁判了拒）⇒ 立刻写。
+ *   ⑥ **两条路由一份口径**：统计路由走**同一个**账本实现（同一个写者），
+ *      释放那一刻同样如实记 `registered:false/reachable:false/reason:'route-released'`。
  *
  * ★ 为什么这条测试存在：路由注册是官方文档写明的生命周期资源
  *   （cordis-tutorial/02-lifecycle-and-effects.md：「resources managed outside those APIs
@@ -19,7 +24,7 @@
  *   我们改不了官方生命周期，但**能保证诊断不骗人**。
  *
  * ★ 只用 node 内置模块（node:assert），不引第三方依赖。
- * ★ 变异自测（--mutate）：把上面三条判据逐个改坏 ⇒ 守卫必须当场变红
+ * ★ 变异自测（--mutate）：把上面五条判据逐个改坏 ⇒ 守卫必须当场变红
  *   （注入只在**临时副本**里做，真仓一个字不改）。
  *
  * 退出码：0 = 全部通过；1 = 有断言没过。
@@ -35,12 +40,19 @@ import {
   registerSettingsRoute,
   SETTINGS_ROUTE_PATH,
   SETTINGS_ROUTE_DIAG_FILE,
+  ROUTE_DIAG_FILES,
 } from '../lib/settings-route.js';
+import { registerStatsRoute } from '../lib/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 let failures = 0;
 let checks = 0;
+/** 同步睡一小会儿（比 mtime 分辨率高 ⇒ 任何一次写盘都能被看出来）。 */
+const sleepSync = (ms) => {
+  const shared = new Int32Array(new SharedArrayBuffer(4));
+  Atomics.wait(shared, 0, 0, ms);
+};
 const check = (name, ok, detail) => {
   checks += 1;
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : ` —— ${detail}`}`);
@@ -97,6 +109,11 @@ function makeHost({ dataDir }) {
   const entry = { options: { id: 'dsh-tool-visibility', config: { hiddenTools: [] } } };
   const editor = { entries: () => [entry], edit: async () => {} };
   const webServer = {
+    // ★ 公开 getter（真机形态：dsh-host-webserver/src/index.ts 的 getOrigin()/port/protocol）——
+    //   诊断要记「这条路由挂在哪个宿主上」⇒ 端口每次启动都变 ⇒ 不能写死。
+    getOrigin: () => 'http://127.0.0.1:0',
+    port: 0,
+    protocol: 'http',
     register: (route) => {
       if (registered.some((r) => r.kind === route.kind && r.path === route.path)) {
         throw new Error(`webserver: duplicate ${route.kind} route "${route.path}"`);
@@ -240,6 +257,98 @@ export function runRouteLifecycleTests() {
     check('④.6 诊断文件里这一轮的实例标识与那个退出的不是同一个',
       staleDiag.instanceId !== departedId, String(staleDiag.instanceId));
 
+    /* ── ⑤ 稳态零写入：状态没变 ⇒ 一个字都不写（mtime 不变、文件数不变）────── */
+
+    const steadyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-route-steady-'));
+    const steadyFile = path.join(steadyDir, SETTINGS_ROUTE_DIAG_FILE);
+    const steadyHost = makeHost({ dataDir: steadyDir });
+    const steadyRoute = registerSettingsRoute({
+      ctx: steadyHost.ctx,
+      current: { hiddenTools: [] },
+      packageName: 'dsh-tool-visibility',
+      dataDir: steadyDir,
+    });
+    // ★ 先打一次 GET 让内容**沉下来**（注册那一刻写的是 kind:'registered'，
+    //   第一次 GET 写的是 kind:'settings-get' ⇒ 那一次**该写**；
+    //   「稳态」指的是**内容不再变**之后）。
+    const firstRes = makeRes();
+    steadyRoute.handler(makeReq({ method: 'GET' }), firstRes);
+    check('⑤.0 ★ 第一次 GET（内容从「已注册」变成「取数」）⇒ 落了一笔',
+      fs.existsSync(steadyFile), '文件不在');
+    const filesBefore = fs.readdirSync(steadyDir).length;
+    sleepSync(20);
+    const mtimeBefore = fs.statSync(steadyFile).mtimeMs;
+    const sizeBefore = fs.statSync(steadyFile).size;
+    // ★ 再连着打两次 GET（读数一样）⇒ 不许写盘（mtime 不变、体积不变、文件数不变）。
+    for (let i = 0; i < 2; i += 1) {
+      const r = makeRes();
+      steadyRoute.handler(makeReq({ method: 'GET' }), r);
+    }
+    sleepSync(20);
+    const mtimeAfter = fs.statSync(steadyFile).mtimeMs;
+    const filesAfter = fs.readdirSync(steadyDir).length;
+    check('⑤.1 ★ 稳态（状态没变、读数一样）⇒ 诊断文件 mtime 不变',
+      mtimeAfter === mtimeBefore, `${mtimeBefore} → ${mtimeAfter}`);
+    check('⑤.2 ★ 稳态 ⇒ 目录里文件数不增',
+      filesAfter === filesBefore, `${filesBefore} → ${filesAfter}`);
+    check('⑤.3 ★ 稳态 ⇒ 文件体积不变',
+      fs.statSync(steadyFile).size === sizeBefore, String(sizeBefore));
+    const steadyDiag = JSON.parse(fs.readFileSync(steadyFile, 'utf8'));
+    check('⑤.4 ★ 稳态 ⇒ 诊断里状态仍是「挂上了、可达」',
+      steadyDiag.registered === true && steadyDiag.reachable === true,
+      `${steadyDiag.registered}/${steadyDiag.reachable}`);
+    check('⑤.5 ★ 稳态 ⇒ 诊断里带宿主 webServer 的身份（origin/port/protocol）',
+      steadyDiag.webServer && typeof steadyDiag.webServer.origin === 'string'
+      && steadyDiag.webServer.port === 0 && steadyDiag.webServer.protocol === 'http',
+      JSON.stringify(steadyDiag.webServer));
+    check('⑤.6 ★ 诊断里带「这一份快照是不是陈旧」的标记（诊断侧也要能认）',
+      typeof steadyDiag.snapshotStale === 'boolean', JSON.stringify(steadyDiag.snapshotStale));
+    // ★ 状态一变 ⇒ 必须写（不然「释放即记录」就断了）
+    sleepSync(20);
+    const mtimeBeforeRelease = fs.statSync(steadyFile).mtimeMs;
+    steadyHost.dispose();
+    const releasedSteady = JSON.parse(fs.readFileSync(steadyFile, 'utf8'));
+    check('⑤.7 ★ 状态变了（路由被释放）⇒ 立刻写盘（mtime 变了）',
+      fs.statSync(steadyFile).mtimeMs !== mtimeBeforeRelease, 'mtime 没变');
+    check('⑤.8 ★ 释放那一笔写的是「不可达 + 路由被摘掉」',
+      releasedSteady.registered === false && releasedSteady.reachable === false
+      && releasedSteady.reason === 'route-released',
+      JSON.stringify([releasedSteady.registered, releasedSteady.reachable, releasedSteady.reason]));
+    try { fs.rmSync(steadyDir, { recursive: true, force: true }); } catch { /* ignore */ }
+
+    /* ── ⑥ 统计路由走**同一个**账本（一条路由一份口径，AGENTS.md §14）────── */
+
+    const statsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-stats-lifecycle-'));
+    const statsFile = path.join(statsDir, ROUTE_DIAG_FILES.stats);
+    const statsHost = makeHost({ dataDir: statsDir });
+    const statsRoute = registerStatsRoute(statsHost.ctx, {
+      dataDir: statsDir,
+      diagDataDir: statsDir,
+      log: { warn: () => {}, info: () => {} },
+    });
+    const statsDiag = JSON.parse(fs.readFileSync(statsFile, 'utf8'));
+    check('⑥.1 ★ 统计路由注册成功（registered=true / reachable=true）',
+      statsRoute.registered === true && statsRoute.reachable === true,
+      `${statsRoute.registered}/${statsRoute.reachable}`);
+    check('⑥.2 ★ 统计路由的诊断落在**自己那份**文件里（不覆盖设置路由那份）',
+      fs.existsSync(statsFile) && fs.existsSync(path.join(statsDir, SETTINGS_ROUTE_DIAG_FILE)) === false,
+      statsFile);
+    check('⑥.3 ★ 统计路由诊断里带实例标识与陈旧标记',
+      typeof statsDiag.instanceId === 'string' && typeof statsDiag.snapshotStale === 'boolean',
+      JSON.stringify([statsDiag.instanceId, statsDiag.snapshotStale]));
+    check('⑥.4 ★ 统计路由诊断里带宿主 webServer 身份',
+      statsDiag.webServer && typeof statsDiag.webServer.origin === 'string',
+      JSON.stringify(statsDiag.webServer));
+    statsHost.dispose();
+    const statsReleased = JSON.parse(fs.readFileSync(statsFile, 'utf8'));
+    check('⑥.5 ★ 统计路由被释放 ⇒ 如实记 registered=false/reachable=false/reason',
+      statsReleased.registered === false && statsReleased.reachable === false
+      && statsReleased.reason === 'route-released',
+      JSON.stringify([statsReleased.registered, statsReleased.reachable, statsReleased.reason]));
+    check('⑥.6 ★ 统计路由释放后**不自己重装**',
+      statsHost.registeredCount() === 0, `宿主那张表里还有 ${statsHost.registeredCount()} 条`);
+    try { fs.rmSync(statsDir, { recursive: true, force: true }); } catch { /* ignore */ }
+
     /* ── 读数（真实条数，不写死）────────────────────────────────────────── */
 
     console.log('');
@@ -311,6 +420,30 @@ async function runLifecycleMutations() {
       );
       results.push({
         name: '③ 认不出「已退出的实例」（陈旧快照当现状）',
+        applied: mutated !== pristine,
+        run: () => { fs.writeFileSync(routeFile, mutated, 'utf8'); return runCopy(); },
+      });
+    }
+    // ④ 去掉「内容没变就不写」（稳态零写入这条判据必须有牙）
+    {
+      const mutated = pristine.replace(
+        'if (previous === fingerprint) return null;',
+        'if (false) { /* 变异：每次都写盘 */ }',
+      );
+      results.push({
+        name: '④ 去掉「内容没变就不写」（稳态也在写盘）',
+        applied: mutated !== pristine,
+        run: () => { fs.writeFileSync(routeFile, mutated, 'utf8'); return runCopy(); },
+      });
+    }
+    // ⑤ 诊断里不写「这一份快照是不是陈旧」（诊断侧认不出陈旧 ⇒ 读的人会把旧快照当现状）
+    {
+      const mutated = pristine.replace(
+        '    snapshotStale: stale.stale,\n    snapshotFrom: stale.from,',
+        '    snapshotStale: false,\n    snapshotFrom: null,',
+      );
+      results.push({
+        name: '⑤ 诊断里不标「陈旧快照」（读诊断的人会把旧快照当现状）',
         applied: mutated !== pristine,
         run: () => { fs.writeFileSync(routeFile, mutated, 'utf8'); return runCopy(); },
       });
