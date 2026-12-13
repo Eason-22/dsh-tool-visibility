@@ -260,8 +260,17 @@ function printArtifact(artifact, disk) {
  *   新建一条会让总数从 N 变成 N+1 —— 那就等于又造一轮「所有文档里的数字都得改一遍」的新债。
  * ================================================================== */
 
-/** 扫描 Markdown 时跳过的目录（依赖 / 产物 / 版本库）。 */
-const DOC_SCAN_SKIP_DIRS = new Set(['node_modules', '.git', 'storages', 'dist', 'build', 'coverage']);
+/**
+ * 扫描 Markdown 时跳过的目录（依赖 / 产物 / 版本库 / **嵌套工作树副本**）。
+ *
+ * ★ 2026-12-13（t18）：加上 `.agents` 与 `.agent-teams` ——
+ *   仓里会嵌一份**同一份代码**的副本（`.agents/worktrees/...` 是本仓的工作树），
+ *   扫进去 ⇒ 同一个文件被数两遍 ⇒ 文档条数守卫拿**副本里那份声明**去对**主检出的真实条数**
+ *   ⇒ 假红（本机实测：FAIL 行指向 `.agents/worktrees/host-0.3-compat/CONTRIBUTING.md`）。
+ *   同一份代码不能被当成第二份 ⇒ 副本整个排除（与仓里其它仓级扫描同一口径）。
+ *   `.agent-teams` 是团队编排的运行期状态（仓里 .gitignore 已写明「不是产品代码」）。
+ */
+const DOC_SCAN_SKIP_DIRS = new Set(['node_modules', '.git', '.agents', '.agent-teams', 'storages', 'dist', 'build', 'coverage']);
 
 /**
  * 真实自检清单。

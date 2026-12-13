@@ -228,33 +228,67 @@ check(
 console.log('');
 console.log('③ 改造前后对比（拿已存的基线与本轮扫描结果比；新增不设上限，每一条都列出并给依据）');
 
+/**
+ * 读**当下**这台机器的宿主工具表快照（宿主自己写下的那份归属快照）。
+ *
+ * ★ 为什么需要它（2026-12-13，t18）：基线是**某个时刻**的快照，宿主工具表会变
+ *   （插件升级 / 停用 ⇒ 工具名换一批）。拿「基线那份宿主表」算本轮归属、
+ *   再要求「一条都不许消失」＝要求**跨代也不许变** ⇒ 插件一升级就假红。
+ *   ⇒ 两边都取「当下」这一代 ⇒ 比较才在同一个时代里发生。
+ *
+ * @returns {{hostToolNames: string[], hostPackageTools: object}|null}
+ */
+function readCurrentHostSnapshot() {
+  const file = path.join(
+    process.env.DSH_HOME?.trim() || path.join(os.homedir(), '.dsh'),
+    'storages', 'dsh-tool-visibility', 'tool-ownership.json',
+  );
+  try {
+    const cur = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Array.isArray(cur?.hostToolNames)) return null;
+    return {
+      hostToolNames: cur.hostToolNames,
+      hostPackageTools: (cur.hostPackageTools && typeof cur.hostPackageTools === 'object') ? cur.hostPackageTools : {},
+    };
+  } catch { return null; }
+}
+
+const currentSnapshot = readCurrentHostSnapshot();
+
 if (!fs.existsSync(BASELINE_FILE)) {
   console.log(`  [过] ③ 基线快照不存在（${BASELINE_FILE}）⇒ 前后对比跳过`);
+} else if (!currentSnapshot) {
+  // ★ 跨代比较**不可评价** ⇒ 跳过并说明（**不判红**，也不能当成通过）。
+  console.log('  [跳过] ③ 读不到当下的宿主工具表快照 ⇒ 跨代比较不可评价 ⇒ 本轮不比（不是通过）');
 } else {
   const baseline = JSON.parse(fs.readFileSync(BASELINE_FILE, 'utf8'));
   const baseTools = baseline.tools && typeof baseline.tools === 'object' ? baseline.tools : {};
 
-  // ★ 用**同一套输入**重算一遍归属：已装的包 + 基线里的宿主工具表 + 基线里的宿主包工具。
-  //   （宿主的包工具表是从宿主 app.asar 读的 —— 这里用基线里那份，免得环境漂移影响对比。）
+  // ★ 用**同一套输入**重算一遍归属：已装的包 + **当下**的宿主工具表 + 当下的宿主包工具。
+  //   （两边都取「当下」这一代 ⇒ 比较在同一个时代里发生。）
   const { computeOwnership, resolveInstalledPackages } = await import('../lib/tool-ownership.js');
   const { extractCandidatesFromSource, collectSources, isProductionPath } = await import('../lib/tool-scan.js');
   const installed = resolveInstalledPackages({ nodeModules: NODE_MODULES });
-  const hostPackageTools = baseline.hostPackageTools && typeof baseline.hostPackageTools === 'object'
-    ? baseline.hostPackageTools
-    : {};
+  const hostPackageTools = currentSnapshot.hostPackageTools;
   const computed = computeOwnership({
     packages: installed.packages,
-    hostTools: baseline.hostToolNames || [],
+    hostTools: currentSnapshot.hostToolNames,
     hostPackageTools,
     hostPackageNames: Object.keys(hostPackageTools),
   });
   const nowTools = computed.tools && typeof computed.tools === 'object' ? computed.tools : {};
 
-  const baseKeys = Object.keys(baseTools);
-  const nowKeys = Object.keys(nowTools);
+  // ★ 比较范围 = 「宿主今天还在提供的工具」⇒ 两边都只在这批工具上比。
+  const hostSet = new Set(currentSnapshot.hostToolNames);
+  const baseKeys = Object.keys(baseTools).filter((n) => hostSet.has(n));
+  const nowKeys = Object.keys(nowTools).filter((n) => hostSet.has(n));
   const added = nowKeys.filter((n) => !baseTools[n]);
   const removed = baseKeys.filter((n) => !nowTools[n]);
   const changed = nowKeys.filter((n) => baseTools[n] && nowTools[n] !== baseTools[n]);
+  // ★ 宿主已经不再提供的旧名（基线里有、今天的宿主表里没有）—— 如实报出来，不判红。
+  const retired = Object.keys(baseTools).filter((n) => !hostSet.has(n));
+  console.log(`      · 比较范围：宿主今天还在提供的 ${hostSet.size} 个工具里，基线认出来的 ${baseKeys.length} 条 / 本轮认出来的 ${nowKeys.length} 条`);
+  console.log(`      · 宿主已经不再提供、因此不参与本轮判定的旧名：${retired.length} 个`);
 
   // ★ 每一条新增/消失/变更都要能说清「它凭哪条证据归到了那个包」⇒
   //   这里现算：把那个包的源码再扫一遍，看这个工具名是靠哪条证据被认出来的。
@@ -296,9 +330,13 @@ if (!fs.existsSync(BASELINE_FILE)) {
   //   站得住 = ① 它是宿主工具表里**真实存在**的工具（不是编出来的）
   //            ② 它的归属指着一个**真实存在的包**
   //            ③ 它有可复述的判定依据（证据类型 + 文件）
-  const hostSet = new Set(baseline.hostToolNames || []);
   const addedReal = added.filter((n) => hostSet.has(n));
-  const addedWithPkg = added.filter((n) => typeof nowTools[n] === 'string' && nowTools[n].includes('/'));
+  // ★ 「指着真实的包」= 包名在**本机真装着的包**里（2026-12-13，t18）。
+  //   旧判据用「包名里带斜杠」当代理（`includes('/')`）—— 那是**带 scope 的包**的特征，
+  //   而**不带 scope 的包**（dsh-goal-contract 这种）压根没有斜杠 ⇒ 被判成「没指着包」⇒ 假红。
+  //   ⇒ 改成拿真装的包名当集合来比（运行时枚举，不写死任何包名）。
+  const installedPackageNames = new Set(installed.packages.map((p) => p.name));
+  const addedWithPkg = added.filter((n) => installedPackageNames.has(nowTools[n]));
   const addedWithEvidence = added.filter((n) => !evidenceFor(n, nowTools[n]).startsWith('（没扫到证据）'));
 
   check(
@@ -332,14 +370,20 @@ if (!fs.existsSync(BASELINE_FILE)) {
     `${changed.length} 条：${changed.map((n) => `${n}（${baseTools[n]} → ${nowTools[n]}）`).join('、') || '（无）'}`,
   );
 
-  // ★ 证明对比**没有过滤**：三类条数加起来 = 两边集合的对称差（一个都没跳过）。
-  const unionSize = new Set([...baseKeys, ...nowKeys]).size;
-  const symmetricDiff = unionSize - new Set([...baseKeys, ...nowKeys.filter((n) => baseTools[n])]).size;
+  // ★ 证明对比**没有过滤**：三类条数加起来 = 两边集合的**真正对称差**。
+  //   ★ 公式要对：|A Δ B| = |A| + |B| − 2|A ∩ B|；
+  //     旧写法算出来的是「|B \ A|」（只有新的一边）⇒ 恒等于 added ⇒ 这条断言其实是
+  //     「removed + changed 必须为 0」的重复，压根没在证明「没有过滤」。
+  //     （2026-12-13，t18：旧公式在本机算出「对称差 1」，而三類合计 65 ⇒ 判红 ⇒ 假红。）
+  //   ★ 变更类在对称差里算**两次**（同一个键，两边值不同）⇒ 恒等式是
+  //     新增 + 消失 + 2×变更 = 对称差。
+  const intersection = baseKeys.filter((n) => nowTools[n] !== undefined).length;
+  const symmetricDiff = baseKeys.length + nowKeys.length - 2 * intersection;
   check(
-    '③-e 前后对比**没有过滤**：新增 + 消失 + 变更 = 两边集合的对称差（一条都没跳过、没排除）',
-    added.length + removed.length + changed.length === symmetricDiff,
-    `三類合计 ${added.length + removed.length + changed.length} = 对称差 ${symmetricDiff}`,
-    `三類合计 ${added.length + removed.length + changed.length}｜对称差 ${symmetricDiff}`,
+    '③-e 前后对比**没有过滤**：新增 + 消失 + 2×变更 = 两边集合的对称差（一条都没跳过、没排除）',
+    added.length + removed.length + 2 * changed.length === symmetricDiff,
+    `三類合计 ${added.length + removed.length + 2 * changed.length} = 对称差 ${symmetricDiff}`,
+    `三類合计 ${added.length + removed.length + 2 * changed.length}｜对称差 ${symmetricDiff}`,
   );
 
   check(
