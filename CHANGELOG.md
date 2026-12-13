@@ -12,6 +12,8 @@
 
 **这一版不改变插件的行为：修的是「插件自己的诊断自检会报假错」和「仓库的检查换台机器就假红」这两件会让人看错的事。装上之后功能与 0.1.5 一致。**
 
+**设置页不再把「收不掉的工具」标错。** 页面原来自己用「总数减去另外两类」算出「DSH 不让藏」有多少个——那个减法把工具名字一起丢了，于是名单里可能出现一行没有名字的「不可取消」，而真正收不掉的工具反倒被算进别的类。现在这一步直接用判定层给出的**逐个名单**（与诊断里的 `protectBreakdown.unrestrictableNames` 同源），页面不再自己做减法；判定层这一轮没给出名单时，页面照实写「未知」，不硬算出 0、也不退回相减。组头那三段数字同样改成同源，加起来一定等于总数。
+
 **诊断契约分成两张快照。** 0.1.5 把「开机那一刻就该有的字段」和「收窄跑过之后才产生的字段」当成同一份来核对，于是真机 `boot.json` 一开机就报「缺两个字段」——而那两个字段本来就不会在那时候出现。现在契约里每个字段声明自己属于哪张快照：开机写的那份只核对开机字段，每轮重写的那份核对全部。真机上这份结论从「缺两个字段」变成空数组，排障时看到的第一个读数不再自相矛盾。
 
 **仓库的检查不再因为「换台机器」而红。** 有几条自检比的是「宿主此刻加载的是不是这份源码」，在没有装本机 profile 的环境里（CI 机器、别人的机器）结构性做不到。以前它把「做不到」显示成「不通过」，看的人会以为代码坏了。现在这类检查单独归成「需要本机宿主」一组：跑的时候明确跳过并计数，理由写在输出里；判据一个字没放宽，真正的失败照样红。
@@ -23,6 +25,8 @@
 ### English
 
 **This release does not change the plugin's behaviour. It fixes two things that made people misread the state of the world: the plugin's own diagnostic self-check reported a false error, and the repository's checks went red when run on a different machine. Behaviour is identical to 0.1.5.**
+
+**The settings page no longer mislabels tools that cannot be hidden.** The page used to derive the "DSH will not let you hide this" bucket by subtracting the other two buckets from the total -- a subtraction that also dropped the tool names, so the list could show an unnamed "not hideable" row while tools that genuinely cannot be hidden were folded into some other bucket. That step now uses the per-name list produced by the classification layer (the same source as `protectBreakdown.unrestrictableNames` in the diagnostics) and does no arithmetic of its own; when that layer has no list for the current round, the page says "unknown" instead of inventing a zero or falling back to subtraction. The three numbers in the group header come from the same source, so they always add up to the total.
 
 **The diagnostics contract now has two snapshots.** 0.1.5 checked fields that exist the moment the plugin boots together with fields that only appear after narrowing has run, so on a real machine `boot.json` reported two missing fields right after startup -- fields that by design cannot exist yet. Each field in the contract now declares which snapshot it belongs to: the boot snapshot is checked against boot fields only, and the per-round snapshot is checked against everything. On a real machine that verdict went from two missing fields to an empty array, so the first reading you see while troubleshooting no longer contradicts itself.
 
