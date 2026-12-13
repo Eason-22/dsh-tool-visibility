@@ -636,13 +636,15 @@ function runChecks(fileList, options = {}) {
           fail('boot.json 里没有 diagnose 段 —— 开机诊断没写出来');
         } else {
           bootKeys = Object.keys(bootDiag).length;
-          // ① boot 快照里的键必须在契约里（且属于 boot 该有的那些）。
-          const bootAllowed = new Set(contractPathsForSnapshot(SNAPSHOT.BOOT).map((entry) => entry.path));
-          const bootTopAllowed = new Set([...bootAllowed].map((p2) => p2.split('.')[0]));
-          const bootExtra = Object.keys(bootDiag).filter((key) => !bootTopAllowed.has(key));
+          // ① boot.json 里的键必须在**契约**里（多写 = 契约缺项）。
+          //   ★ 注意：boot.json 会被**再写一次**（注册全部跑完后那次），那时运行期键
+          //     （ownerProbe / protectedPackages …）可能已经写进同一个对象 ⇒
+          //     boot.json 允许出现 runtime-only 的键（**超集**是正常的）。
+          //     ⇒ 「多出来的键」只按**整份契约**判，不按 boot 子集判。
+          const bootExtra = Object.keys(bootDiag).filter((key) => !knownTop.has(key));
           for (const key of bootExtra) fail(`boot.json 里出现了契约里没有的键：${key}`);
           check('boot.json 里出现的每个 diagnose 键都在契约里', bootExtra.length === 0, bootExtra.join(' | '));
-          // ② boot 快照按 boot 口径核：该有的一个不少。
+          // ② boot 快照按 boot 口径核：**该有的**一个不少（runtime-only 的键不要求）。
           const bootShape = checkDiagnoseShape(bootDiag, { snapshot: SNAPSHOT.BOOT });
           check('boot.json 按 boot 口径核：该有的键一个不少', bootShape.ok,
             `missing=${bootShape.missing.join('、') || '（无）'}`);
@@ -655,12 +657,25 @@ function runChecks(fileList, options = {}) {
           } else {
             note('boot.json 里没有 diagnoseContract（这份是旧代码写的，等重启后再看）');
           }
-          // ④ 反向证明：拿 boot 快照按 runtime 口径核**必须不过** ——
+          // ④ 反向证明（**确定性**，不依赖这份 boot.json 里恰好有没有运行期键）：
+          //    把 boot 快照里 runtime-only 的键去掉，得到一个「纯开机形状」的对象 ——
+          //    它按 **boot 口径**必须过、按 **runtime 口径**必须不过。
           //    证明「分口径」真的在区分，而不是把判据放宽成「什么都算过」。
-          const asRuntime = checkDiagnoseShape(bootDiag, { snapshot: SNAPSHOT.RUNTIME });
-          check('反向证明：boot 快照按 runtime 口径核会报 missing（分口径有效，不是放宽判据）',
-            asRuntime.ok === false && asRuntime.missing.length > 0,
-            asRuntime.ok ? '按 runtime 核居然也过了 —— 分口径没起作用' : `missing=${asRuntime.missing.join('、')}`);
+          {
+            const runtimeOnlyTop = new Set(
+              Object.entries(DIAGNOSTIC_CONTRACT)
+                .filter(([, spec]) => spec && spec.snapshot === SNAPSHOT.RUNTIME)
+                .map(([key]) => key),
+            );
+            const pureBoot = Object.fromEntries(
+              Object.entries(bootDiag).filter(([key]) => !runtimeOnlyTop.has(key)),
+            );
+            const pureAsBoot = checkDiagnoseShape(pureBoot, { snapshot: SNAPSHOT.BOOT });
+            const pureAsRuntime = checkDiagnoseShape(pureBoot, { snapshot: SNAPSHOT.RUNTIME });
+            check('反向证明：纯开机形状按 boot 口径过、按 runtime 口径报 missing（分口径有效）',
+              pureAsBoot.ok === true && pureAsRuntime.ok === false && pureAsRuntime.missing.length > 0,
+              `boot口径 ok=${pureAsBoot.ok}｜runtime口径 ok=${pureAsRuntime.ok} missing=${pureAsRuntime.missing.join('、') || '（无）'}`);
+          }
         }
       }
     }
