@@ -1,0 +1,621 @@
+#!/usr/bin/env node
+/**
+ * verify-diagnostics-contract —— 诊断字段**有契约**（机制 B）
+ *
+ * 这条自检证明什么：
+ *   ① 诊断字段**有唯一一份定义**（lib/diagnostics.js）—— 生产端写它、读取端读它，
+ *      谁都不许另抄一份键名清单。
+ *   ② **runtime.json 里出现的每个键**都在契约里；**读取端读的每个键**也都在契约里。
+ *   ③ 读一个**契约里没有的键** ⇒ 判红（这正是「死读数」那一类的入口）。
+ *   ④ 读诊断键时**不许静默默认**（`?? 0` 这类把「缺失」变成「0」的写法）——
+ *      缺失必须原样参与判断。
+ *   ⑤ 声明了**来源**的字段，读的时候必须经过声明的那一段（读错对象 ⇒ 判红），
+ *      并且**真机上的值**必须与源文件里对得上（读错对象 ⇒ 恒 0 ⇒ 值对不上）。
+ *
+ * ★ 为什么第 ⑤ 条能抓住 2026-12-13 那条真事故（hostPackages 永远是 0）：
+ *   代码读的是 `ownerCacheState.hostPackages`（顶层），而 loadOwnerCache() 只返回
+ *   fingerprint ⇒ 那个字段**根本不存在** ⇒ `?? 0` 恒 0。
+ *   契约里写死了它的来源（归属缓存文件的 **fingerprint 段**）⇒
+ *     · 静态：读的那一段必须与契约声明的一致（顶层 ≠ fingerprint ⇒ 判红）；
+ *     · 运行时：快照里的值必须等于源文件里 fingerprint.hostPackages 的长度（0 ≠ 38 ⇒ 判红）。
+ *
+ * ★ 契约**从生产端那一份定义派生**（import ../lib/diagnostics.js）——
+ *   本脚本**不写死任何键名清单**；读取点是**扫出来的**（glob lib/ 与 scripts/），
+ *   生产端文件也是**扫出来的**（谁写出 `const diagnose = {` 谁就是生产端）。
+ *
+ * ★ 不含本机写死数据：数据目录从 DSH_HOME 环境变量推导（默认 ~/.dsh），
+ *   扫描面从仓内目录清单推导 ⇒ 换个用户目录 / 换个机器同样成立。
+ *
+ * 用法：
+ *   node scripts/verify-diagnostics-contract.mjs            # 正常跑
+ *   node scripts/verify-diagnostics-contract.mjs --mutate   # 变异注入（故意改坏 ⇒ 必须红）
+ *
+ * 退出码：0 = 通过；1 = 有断言不过。
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  DIAGNOSTIC_CONTRACT,
+  DIAGNOSTIC_RULES,
+  contractPaths,
+} from '../lib/diagnostics.js';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..');
+
+let pass = 0;
+const fails = [];
+const check = (name, cond, extra) => {
+  if (cond) { pass += 1; return; }
+  fails.push(name + (extra ? `  [${extra}]` : ''));
+};
+
+/* =====================================================================
+ * 一、把注释与字符串**挖空**（保留位置与行号）
+ *
+ * ★ 为什么：读点与来源规则都按「代码」判断 ——
+ *   注释里写着 `ownerCacheState.hostPackages`（解释死读数的那段话）
+ *   若把注释当代码，那段解释自己就会变成一条「违规读点」。
+ * ================================================================== */
+function blankCommentsAndStrings(src) {
+  const out = src.split('');
+  let i = 0;
+  const n = src.length;
+  const blank = (from, to) => {
+    for (let k = from; k < to && k < n; k++) {
+      if (out[k] !== '\n' && out[k] !== '\r') out[k] = ' ';
+    }
+  };
+  while (i < n) {
+    const c = src[i];
+    const c2 = src[i + 1];
+    if (c === '/' && c2 === '/') {
+      const end = src.indexOf('\n', i);
+      const stop = end < 0 ? n : end;
+      blank(i, stop);
+      i = stop;
+      continue;
+    }
+    if (c === '/' && c2 === '*') {
+      const end = src.indexOf('*/', i + 2);
+      const stop = end < 0 ? n : end + 2;
+      blank(i, stop);
+      i = stop;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') {
+      const quote = c;
+      let j = i + 1;
+      while (j < n) {
+        if (src[j] === '\\') { j += 2; continue; }
+        if (src[j] === quote) { j += 1; break; }
+        j += 1;
+      }
+      blank(i + 1, j - 1);
+      i = j;
+      continue;
+    }
+    i += 1;
+  }
+  return out.join('');
+}
+
+/** 一行号（1 起）。 */
+function lineOf(src, index) {
+  let line = 1;
+  for (let i = 0; i < index && i < src.length; i++) if (src[i] === '\n') line += 1;
+  return line;
+}
+
+/* =====================================================================
+ * 二、扫描面（**运行时发现**，不写死文件清单）
+ * ================================================================== */
+function scanFiles(dirs, extensions, skipDirs) {
+  const out = [];
+  const walk = (dir, depth) => {
+    if (depth > 6) return;
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (skipDirs.has(entry.name)) continue;
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) { walk(abs, depth + 1); continue; }
+      if (!entry.isFile()) continue;
+      if (!extensions.includes(path.extname(entry.name))) continue;
+      out.push(abs);
+    }
+  };
+  for (const dir of dirs) walk(path.join(ROOT, dir), 0);
+  return out.sort();
+}
+
+/* =====================================================================
+ * 三、诊断别名（**运行时发现**：谁把 diagnose 取出来过，谁就是别名）
+ *
+ * ★ 两种写法都认（生产代码与自检脚本各用一种）：
+ *   ① 直接用：`json.diagnose.restrictApplied`
+ *   ② 取出来用：`const d = runtime.diagnose` / `const diag = json.diagnose`
+ * ★ 写死变量名 = 换个写法就漏掉了 ⇒ 一律运行时发现。
+ * ================================================================== */
+function findAliases(code) {
+  const aliases = new Set();
+  // ① 直接用：xxx.diagnose
+  const direct = /(?<![\w$.])([A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*)\??\.diagnose\b/g;
+  let m;
+  while ((m = direct.exec(code)) !== null) aliases.add(`${m[1]}.diagnose`);
+  // ② 取出来用：const d = xxx.diagnose
+  //    ★ 后面**不许**再跟一段属性（`const lp = json.diagnose.lastProvider` ⇒ lp 不是 diagnose）
+  const assigned = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*)\??\.diagnose\b(?!\s*\??\s*[.[])/g;
+  while ((m = assigned.exec(code)) !== null) aliases.add(m[1]);
+  return [...aliases];
+}
+
+/* =====================================================================
+ * 四、读点（读取端读了 diagnose 的哪个键）
+ * ================================================================== */
+function findReadPoints(code, aliases, knownPaths) {
+  const points = [];
+  const seen = new Set();
+  for (const alias of aliases) {
+    // `runtime.diagnose` 这种带点的别名要按字面量找；单名别名按标识符找。
+    const pattern = alias.includes('.')
+      ? new RegExp(`(?<![\\w$.])${alias.replace(/\./g, '\\.')}\\s*\\??\\.\\s*([A-Za-z_$][\\w$]*)`, 'g')
+      : new RegExp(`(?<![\\w$.])${alias}\\s*\\??\\.\\s*([A-Za-z_$][\\w$]*)`, 'g');
+    let m;
+    while ((m = pattern.exec(code)) !== null) {
+      const key = m[1];
+      const path = `${alias}.${key}`;
+      const dedupe = `${path}@${m.index}`;
+      if (seen.has(dedupe)) continue;
+      seen.add(dedupe);
+      // 往后再看一层：d.protectBreakdown.visible 这种两段路径。
+      let full = key;
+      let end = m.index + m[0].length;
+      const more = /^\s*\??\.\s*([A-Za-z_$][\w$]*)/.exec(code.slice(end, end + 40));
+      if (more) { full = `${key}.${more[1]}`; end += more[0].length; }
+      points.push({
+        alias,
+        key: full,
+        path,
+        known: knownPaths.has(full),
+        start: m.index,
+        end,
+      });
+    }
+  }
+  return points;
+}
+
+/**
+ * 取一个位置所在的**语句**（从语句开头到语句结尾）。
+ *
+ * ★ 为什么需要「语句」而不是「行」：读点常常写在多行表达式里
+ *   （`x: a?.b?.c ? ... : 0`），只看一行会漏掉后半截的静默默认。
+ */
+function statementRange(code, index) {
+  // 往后：括号配平为止（或遇到语句结束）。
+  let depth = 0;
+  let end = index;
+  while (end < code.length) {
+    const c = code[end];
+    if (c === '(' || c === '[' || c === '{') depth += 1;
+    else if (c === ')' || c === ']' || c === '}') {
+      if (depth === 0) break;
+      depth -= 1;
+    } else if (c === ';' && depth === 0) { end += 1; break; }
+    end += 1;
+  }
+  // 往前：回到上一个语句边界。
+  let depthBack = 0;
+  let start = index;
+  while (start > 0) {
+    const c = code[start - 1];
+    if (c === ')' || c === ']' || c === '}') depthBack += 1;
+    else if (c === '(' || c === '[' || c === '{') {
+      if (depthBack === 0) break;
+      depthBack -= 1;
+    } else if ((c === ';' || c === '\n') && depthBack === 0) { break; }
+    start -= 1;
+  }
+  return { start, end };
+}
+
+/* =====================================================================
+ * 五、生产端（谁写出 diagnose，谁就是生产端）+ 来源规则
+ * ================================================================== */
+function findProducer(files, marker) {
+  for (const abs of files) {
+    let text = '';
+    try { text = fs.readFileSync(abs, 'utf8'); } catch { continue; }
+    // ★ 标记要在**代码**里找（注释里提到它不算）——
+    //   否则「规则文件自己的注释里写着这句话」就会把规则文件当成生产端。
+    const code = blankCommentsAndStrings(text);
+    const at = code.indexOf(marker);
+    if (at < 0) continue;
+    return { abs, text, code, at };
+  }
+  return null;
+}
+
+/**
+ * 生产端写出的** diagnose 键**（动态赋值：`diagnose.x =` / `runtime.diagnose.x =` / 别名.x =）。
+ *
+ * ★ 契约里那些**写在对象字面量里**的键不在这里 ——
+ *   它们由「快照（runtime.json）」那一半核对（真机上快照就是字面量的结果）。
+ */
+function findProducerWrites(code, aliases) {
+  const keys = new Set();
+  for (const alias of aliases) {
+    const pattern = alias.includes('.')
+      ? new RegExp(`(?<![\\w$.])${alias.replace(/\./g, '\\.')}\\s*\\??\\.\\s*([A-Za-z_$][\\w$]*)\\s*=(?!=)`, 'g')
+      : new RegExp(`(?<![\\w$.])${alias}\\s*\\??\\.\\s*([A-Za-z_$][\\w$]*)\\s*=(?!=)`, 'g');
+    let m;
+    while ((m = pattern.exec(code)) !== null) keys.add(m[1]);
+  }
+  return keys;
+}
+
+/**
+ * 找出 diagnose **对象字面量**那一段（从 `const diagnose = {` 到配平的 `}`）。
+ * @returns {{start:number,end:number}|null}
+ */
+function diagnoseLiteralRange(code, at) {
+  const open = code.indexOf('{', at);
+  if (open < 0) return null;
+  let depth = 0;
+  for (let i = open; i < code.length; i++) {
+    const c = code[i];
+    if (c === '{') depth += 1;
+    else if (c === '}') {
+      depth -= 1;
+      if (depth === 0) return { start: open, end: i };
+    }
+  }
+  return null;
+}
+
+/* =====================================================================
+ * 六、真机读数（宿主实读的 runtime.json 直接作为输入）
+ * ================================================================== */
+function dshHome() {
+  const fromEnv = process.env.DSH_HOME?.trim();
+  if (fromEnv) return fromEnv;
+  return path.join(os.homedir(), '.dsh');
+}
+
+function pluginStorageDir() {
+  return path.join(dshHome(), 'storages', 'dsh-tool-visibility');
+}
+
+function readJson(file) {
+  try { return { ok: true, value: JSON.parse(fs.readFileSync(file, 'utf8')) }; } catch (error) {
+    return { ok: false, error: String(error && error.message ? error.message : error) };
+  }
+}
+
+/* =====================================================================
+ * 七、变异注入（--mutate）：故意改坏 ⇒ 必须红
+ * ================================================================== */
+function buildMutatedSet(files, producerAbs, producerText) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-diagnostics-'));
+  const copies = [];
+  for (const abs of files) {
+    const rel = path.relative(ROOT, abs);
+    const dest = path.join(tmp, rel);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    let text = fs.readFileSync(abs, 'utf8');
+    if (abs === producerAbs) {
+      const marker = DIAGNOSTIC_RULES.producerDiscovery.marker;
+      const at = text.indexOf(marker);
+      // M1：读取端读一个**契约里没有的键**（必须被「读了契约外键」那条抓住）。
+      text += `\n// ★ 变异注入（M1）：读取端读一个契约里没有的键。\nconst __mutatedRead = runtime.diagnose.thisKeyIsNotInTheContract ?? 0;\n`;
+      // M2：把那条死读数原样放回去（顶层 hostPackages，不经过 fingerprint 段）。
+      if (at >= 0) {
+        const lineEnd = text.indexOf('\n', at);
+        text = text.slice(0, lineEnd + 1)
+          + `  // ★ 变异注入（M2）：读错对象（顶层 hostPackages，不经过 fingerprint 段）。\n  hostPackages: ownerCacheState?.hostPackages ?? 0,\n`
+          + text.slice(lineEnd + 1);
+      }
+    }
+    fs.writeFileSync(dest, text, 'utf8');
+    copies.push(dest);
+  }
+  return { tmp, copies, producerText };
+}
+
+/**
+ * 取一个读点所在的**属性文本**（这一条属性从行首到它结束的那一行）。
+ *
+ * ★ 为什么按「行 + 同深度的逗号」收尾，而不是整条语句：
+ *   对象字面量里**没有分号** ——「语句」会一路吞到整个字面量的末尾，
+ *   后面别的字段里出现的段名也会被算进这一次读里（误判「经过了声明的那一段」）。
+ *   ★ 按行收尾还有一个好处：这一次读的**来源段**可能写在上一行
+ *     （`ownerCacheState?.fingerprint?.hostPackages` 的 'fingerprint' 就在同一行 ✓，
+ *      而 `ownerCacheState.fingerprint.hostPackages.length` 那一行里也有 ✓）。
+ *
+ * @param {string} code
+ * @param {number} index 读点位置
+ * @returns {{start:number,end:number}}
+ */
+function propertyText(code, index) {
+  const lineStart = code.lastIndexOf('\n', index) + 1;
+  let depth = 0;
+  for (let i = 0; i < lineStart; i++) {
+    const c = code[i];
+    if (c === '(' || c === '[' || c === '{') depth += 1;
+    else if (c === ')' || c === ']' || c === '}') depth -= 1;
+  }
+  const base = depth;
+  let i = index;
+  while (i < code.length) {
+    const c = code[i];
+    if (c === '(' || c === '[' || c === '{') depth += 1;
+    else if (c === ')' || c === ']' || c === '}') depth -= 1;
+    else if ((c === ',' || c === ';') && depth === base) {
+      const lineEnd = code.indexOf('\n', i);
+      return { start: lineStart, end: lineEnd < 0 ? code.length : lineEnd };
+    }
+    i += 1;
+  }
+  return { start: lineStart, end: code.length };
+}
+
+/* =====================================================================
+ * 七之二、默认值长什么样算「静默默认」
+ *
+ * ★ 规则表里写的是人能读的形状（'?? 0' / '|| 0' …），
+ *   这里把它翻成正则：**只认紧跟在读点后面的那个**（中间允许空格）。
+ * ★ 数值后面要跟一个「不是标识符/不是小数点」的字符 ——
+ *   否则 `?? 0.5` 会被 `?? 0` 命中（误红）。
+ * ================================================================== */
+function matchesForbidden(tail, pattern) {
+  const parts = String(pattern).split(' ');
+  const op = parts.shift();
+  const value = parts.join(' ');
+  if (!op || !value) return false;
+  const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const guard = /^[0-9A-Za-z_$]/.test(value) ? '(?![\\w.])' : '';
+  return new RegExp(`^\\s*${escape(op)}\\s*${escape(value)}${guard}`).test(tail);
+}
+
+/* =====================================================================
+ * 八、跑检查
+ * ================================================================== */
+function runChecks(fileList, options = {}) {
+  const snapshot = options.snapshot ?? null;
+  const declared = contractPaths(DIAGNOSTIC_CONTRACT);
+  const knownPaths = new Set(declared.map((entry) => entry.path));
+  const knownTop = new Set(declared.filter((entry) => !entry.path.includes('.')).map((entry) => entry.path));
+
+  const findings = [];
+  const note = (text) => findings.push({ kind: 'info', text });
+  const fail = (text) => findings.push({ kind: 'fail', text });
+
+  // —— 读取点：扫 lib/ 与 scripts/ ——
+  const readPoints = [];
+  const aliasesByFile = new Map();
+  for (const abs of fileList) {
+    let raw = '';
+    try { raw = fs.readFileSync(abs, 'utf8'); } catch { continue; }
+    const code = blankCommentsAndStrings(raw);
+    const aliases = findAliases(code);
+    aliasesByFile.set(abs, aliases);
+    for (const point of findReadPoints(code, aliases, knownPaths)) {
+      const rel = path.relative(ROOT, abs).replace(/\\/g, '/');
+      readPoints.push({
+        ...point,
+        file: abs,
+        rel,
+        dir: rel.split('/')[0],
+        raw,
+        code,
+      });
+    }
+  }
+
+  // ① 读的键必须在契约里。
+  const unknownReads = readPoints.filter((point) => !knownPaths.has(point.key) && !knownTop.has(point.key.split('.')[0]));
+  for (const point of unknownReads) {
+    fail(`读取端读了契约里没有的键：${point.rel}:${lineOf(point.raw, point.start)} —— ${point.path}`);
+  }
+  check('读取端读的每个键都在契约里', unknownReads.length === 0,
+    unknownReads.slice(0, 5).map((p) => `${p.rel}:${lineOf(p.raw, p.start)} ${p.path}`).join(' | '));
+
+  // ② 读诊断键不许静默默认。
+  //   ★ 判据落点：**紧跟着这次读**的那个默认值（`diag.x ?? 0`）——
+  //     不是「这条语句里有没有 ?? 0」：语句里别处的 `?? 0`（读的是别的对象）
+  //     与这次诊断读无关，混进来就是误红。
+  const forbidden = DIAGNOSTIC_RULES.silentDefaults.forbidden;
+  const silentScope = new Set(DIAGNOSTIC_RULES.silentDefaults.scope?.dirs ?? DIAGNOSTIC_RULES.readers.dirs);
+  const silent = [];
+  const seenStatements = new Set();
+  for (const point of readPoints) {
+    // ★ 适用范围来自契约（生产端）—— 自检脚本的取舍有理由，不判红（规则里写着）。
+    if (!silentScope.has(point.dir)) continue;
+    const tail = point.code.slice(point.end, point.end + 48);
+    const hit = forbidden.find((pattern) => matchesForbidden(tail, pattern));
+    if (!hit) continue;
+    const range = statementRange(point.code, point.start);
+    const dedupe = `${point.rel}@${range.start}`;
+    if (seenStatements.has(dedupe)) continue;
+    seenStatements.add(dedupe);
+    silent.push({ point, hit, statement: point.code.slice(range.start, range.end).replace(/\s+/g, ' ').trim().slice(0, 120) });
+  }
+  for (const item of silent) {
+    fail(`读诊断键时静默默认（${item.hit}）：${item.point.rel}:${lineOf(item.point.raw, item.point.start)} —— ${item.statement}`);
+  }
+  check('读诊断键时没有静默默认（缺失必须原样参与判断）', silent.length === 0,
+    silent.slice(0, 5).map((s) => `${s.point.rel}:${lineOf(s.point.raw, s.point.start)}`).join(' | '));
+
+  // ③ 生产端写的键必须在契约里。
+  const producer = findProducer(fileList, DIAGNOSTIC_RULES.producerDiscovery.marker);
+  if (!producer) {
+    fail(`仓里找不到生产端（谁写出 \`${DIAGNOSTIC_RULES.producerDiscovery.marker}\`）—— 契约没人对账`);
+  } else {
+    const producerCode = producer.code;
+    const producerAliases = findAliases(producerCode);
+    const written = findProducerWrites(producerCode, producerAliases);
+    const unknownWrites = [...written].filter((key) => !knownTop.has(key));
+    for (const key of unknownWrites) fail(`生产端写了契约里没有的键：${key}`);
+    check('生产端写的每个键都在契约里', unknownWrites.length === 0, unknownWrites.join(' | '));
+
+    // ④ 来源规则：声明了 source 的字段，读的时候必须经过声明的那一段。
+    const literal = diagnoseLiteralRange(producerCode, producer.at);
+    const sources = declared.filter((entry) => entry.spec && entry.spec.source);
+    if (!literal) {
+      fail('生产端的 diagnose 字面量定位不到 —— 来源规则没法核对');
+    } else {
+      for (const entry of sources) {
+        const field = entry.spec.source.field;
+        const section = entry.spec.source.section;
+        const region = producerCode.slice(literal.start, literal.end);
+        const re = new RegExp(`\\??\\.${field}\\b`, 'g');
+        const reads = [];
+        let m;
+        while ((m = re.exec(region)) !== null) reads.push(m.index);
+        if (reads.length === 0) {
+          fail(`契约声明了来源的字段 ${entry.path} 在生产端一处也没读到 —— 声明与实现对不上`);
+          continue;
+        }
+        const bad = [];
+        for (const at of reads) {
+          const range = propertyText(region, at);
+          const statement = region.slice(range.start, range.end);
+          const ok = new RegExp(`\\b${section}\\b`).test(statement);
+          if (!ok) bad.push(statement.replace(/\s+/g, ' ').trim().slice(0, 120));
+        }
+        for (const statement of bad) {
+          fail(`读 ${entry.path} 时没经过契约声明的那一段（${section}）—— 这就是「读错对象」那一类：${statement}`);
+        }
+        check(`读 ${entry.path} 时经过契约声明的那一段（${section}）`, bad.length === 0, bad.join(' | '));
+      }
+    }
+  }
+
+  // ⑤ 宿主实读的 runtime.json：出现的每个键都在契约里；声明了来源的值对得上。
+  let snapshotKeys = 0;
+  if (snapshot && snapshot.ok) {
+    const diag = snapshot.value?.diagnose ?? null;
+    if (diag && typeof diag === 'object') {
+      const extra = Object.keys(diag).filter((key) => !knownTop.has(key));
+      for (const key of extra) fail(`runtime.json 里出现了契约里没有的键：${key}`);
+      check('runtime.json 里出现的每个 diagnose 键都在契约里', extra.length === 0, extra.join(' | '));
+      snapshotKeys = Object.keys(diag).length;
+
+      // ⑤b 声明了来源的字段：值必须与源文件对得上（死读数 ⇒ 恒 0 ⇒ 对不上）。
+      const sources = declared.filter((entry) => entry.spec && entry.spec.source);
+      for (const entry of sources) {
+        const src = entry.spec.source;
+        const file = path.join(pluginStorageDir(), src.file);
+        if (!fs.existsSync(file)) {
+          note(`${entry.path} 的源文件在本机没有（${src.file}）—— 这条值核对跳过`);
+          continue;
+        }
+        const parsed = readJson(file);
+        if (!parsed.ok) {
+          fail(`源文件读不了：${src.file} —— ${parsed.error}`);
+          continue;
+        }
+        const sectionValue = src.section === 'top' ? parsed.value : parsed.value?.[src.section];
+        const raw = sectionValue?.[src.field];
+        const expected = src.expect === 'length'
+          ? (Array.isArray(raw) ? raw.length : null)
+          : raw;
+        const actual = readDiagnoseValue(diag, entry.path);
+        const same = expected !== null && expected !== undefined && actual === expected;
+        check(`${entry.path} 的值与源文件对得上（${src.file} 的 ${src.section}.${src.field}）`, same,
+          `快照读到 ${JSON.stringify(actual)}，源文件是 ${JSON.stringify(expected)}`);
+      }
+    } else {
+      note('runtime.json 里没有 diagnose 段 —— 快照那半边跳过');
+    }
+  } else {
+    note('本机没有 runtime.json（宿主没写过诊断）—— 快照那半边跳过');
+  }
+
+  return {
+    findings,
+    counts: {
+      contractPaths: declared.length,
+      readPoints: readPoints.length,
+      files: fileList.length,
+      snapshotKeys,
+      aliases: [...new Set([...aliasesByFile.values()].flat())].length,
+    },
+  };
+}
+
+/** 按点号路径从 diagnose 里取值（找不到就是 undefined）。 */
+function readDiagnoseValue(diagnose, path) {
+  let node = diagnose;
+  for (const part of path.split('.')) {
+    if (!node || typeof node !== 'object' || !(part in node)) return undefined;
+    node = node[part];
+  }
+  return node;
+}
+
+/* =====================================================================
+ * 九、主流程
+ * ================================================================== */
+function main() {
+  const mutate = process.argv.includes('--mutate');
+  const rules = DIAGNOSTIC_RULES;
+  console.log('== verify-diagnostics-contract：诊断字段有契约 ==');
+  console.log(`仓库根目录：${ROOT}`);
+  console.log(`数据目录口径：${dshHome()}（来自 DSH_HOME 环境变量或 ~/.dsh）`);
+  console.log('');
+
+  const files = scanFiles(rules.readers.dirs, rules.readers.extensions, new Set(rules.readers.skipDirs));
+  const snapshotFile = path.join(pluginStorageDir(), 'runtime.json');
+  const snapshot = fs.existsSync(snapshotFile) ? readJson(snapshotFile) : null;
+
+  let fileList = files;
+  let tmpDir = null;
+  if (mutate) {
+    console.log('—— 变异注入（故意改坏 ⇒ 必须红）——');
+    const producer = findProducer(files, rules.producerDiscovery.marker);
+    if (!producer) {
+      console.error('  [FAIL] 找不到生产端文件 —— 没法做变异注入');
+      process.exit(1);
+    }
+    const mutated = buildMutatedSet(files, producer.abs, producer.text);
+    tmpDir = mutated.tmp;
+    fileList = mutated.copies;
+    console.log(`  注入到副本里：M1 = 读取端读一个契约里没有的键；M2 = 读错对象（顶层 hostPackages）`);
+    console.log('');
+  }
+
+  const result = runChecks(fileList, { snapshot });
+  if (tmpDir) {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* 忽略 */ }
+  }
+
+  const counts = result.counts;
+  console.log(`扫描面：${counts.files} 个源文件（lib/ + scripts/，运行时枚举）`);
+  console.log(`契约：${counts.contractPaths} 条路径（从生产端那一份定义派生）`);
+  console.log(`读点：${counts.readPoints} 处（扫出来的，不是手抄的）`);
+  console.log(`诊断别名：${counts.aliases} 个（运行时发现）`);
+  console.log(`runtime.json 里的 diagnose 键：${counts.snapshotKeys} 个`);
+  console.log('');
+
+  for (const finding of result.findings) {
+    if (finding.kind === 'fail') console.log(`  [FAIL] ${finding.text}`);
+    else console.log(`  （信息）${finding.text}`);
+  }
+  console.log('');
+
+  const failCount = result.findings.filter((f) => f.kind === 'fail').length;
+  if (failCount) {
+    console.error(`verify-diagnostics-contract（诊断字段契约）：不过 —— ${failCount} 处对不上`);
+    process.exit(1);
+  }
+  console.log(`verify-diagnostics-contract（诊断字段契约）：${pass} 条断言全部通过。`);
+  process.exit(0);
+}
+
+main();
