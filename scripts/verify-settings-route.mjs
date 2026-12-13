@@ -1114,6 +1114,17 @@ async function runNameListMutations() {
         applied: f8Mutated !== routePristine2,
         run: () => { fs.writeFileSync(routeFile2, f8Mutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
       });
+      // F4-M（契约字面那条）：把快照分支的 `value: pick(effective)` 改回 `pick(snap.value)`
+      //   ⇒ 快照分支不再回**宿主权威值** ⇒ 必红。
+      const f12Mutated = routePristine2.replace(
+        '            value: pick(effective),',
+        '            value: pick(snap.value), // 变异：回快照里那份（不是宿主权威值）',
+      );
+      results.push({
+        name: '⑯-M2 F4：快照分支改回 pick(snap.value)（不回宿主权威值）',
+        applied: f12Mutated !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, f12Mutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
       // R54-5-M：稳态**每次都重写**快照（回到「每次实时 GET 都写盘」）⇒ 必红。
       const f9Mutated = routePristine2.replace(
         '      if (same) return;',
