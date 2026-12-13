@@ -478,7 +478,12 @@ fs.rmSync(hardDir, { recursive: true, force: true });
 console.log('');
 console.log('⑧ 全仓扫描：哪些地方写了宿主版本要求，逐处对 engines.dsh');
 
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage']);
+// ★ 跳过目录：node_modules/.git 等常规的，**外加 .agents** ——
+//   .agents/ 里放的是**工作树副本**（agent teams 的 worktree），它们是同一份源码的另一个拷贝，
+//   扫进去会把「engines.dsh 全仓只有一处」数成两处 ⇒ **假红**
+//   （2026-12-13 真机：主检出里嵌着 .agents/worktrees/host-0.3-compat/ 这份副本）。
+//   ⇒ 这一节只扫**主检出这一份**源码。
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage', '.agents']);
 const MAX_BYTES = 4 * 1024 * 1024;
 
 /** 递归列出仓库里的文本文件（跳过 node_modules/.git 等）。 */
@@ -778,14 +783,81 @@ check('⑪.13 ★ resolveHostGate 的实现只有一份（在 settings-route.js 
   && !/function resolveHostGate\s*\(/.test(indexSrc),
   'settings-route.js 与 index.js 之间出现了第二份 resolveHostGate 实现');
 
+/* ═══════════════ ⑫ 宿主已准入（peer 在手）⇒ 不再问第二遍 ═══════════════ */
+
+console.log('');
+console.log('⑫ 宿主已准入（peer 在手）时，两条路由都不再问第二遍门锁（2026-12-13，t9）');
+
+// ★ 场景：宿主的 webServer 在把请求交给路由**之前**就自己判过一次准入
+//   （路由默认策略 'required' ⇒ 必须有一个活着的 Peer 才轮到 handler），
+//   并把那个 Peer 作为**第三个参数**递给 handler ⇒ 手上有 peer = 宿主已经放行。
+// ★ 为什么以前是 403（真机实测：带合法浏览器 Cookie 请求 /stats 与 /settings 都 403 host-rejected）：
+//   插件把**原始 IncomingMessage**递给宿主那道闸，而宿主自己判过的是
+//   `{...request, url: request.url.href}`（url 是绝对地址）⇒ 同一份请求、两种形状 ⇒ 判成拒。
+// ⇒ 现在：有 peer 就信宿主那道（它已经判过了）；没有 peer 仍旧问（老宿主 / 自检）。
+
+// ① 统计路由：peer 在手 ⇒ 即使宿主那道闸会说「拒」，也照样放行（200）。
+const statsPeerHost = makeStatsHost({ lock: 'old', gate: () => 403 });
+const statsPeerReq = makeReq({ method: 'GET', headers: {} });
+const statsPeerRes = makeRes();
+statsPeerHost.handler(statsPeerReq, statsPeerRes, { id: 'fixture-peer' });
+await tick();
+check('⑫.1 ★ 统计路由：peer 在手 ⇒ 不再问第二遍门锁（200）',
+  statsPeerRes.statusCode === 200 && statsPeerRes.json().ok === true,
+  `${statsPeerRes.statusCode} ${statsPeerRes.body}`);
+check('⑫.1b ★ 统计路由：peer 在手时回包照样有那三个活字段（stats / daily / scan）',
+  ['stats', 'daily', 'scan'].every((k) => k in (statsPeerRes.json() || {})),
+  JSON.stringify(Object.keys(statsPeerRes.json() || {})));
+
+// ② 同一个 handler 不给 peer ⇒ 门锁照旧（403）——不许因为改了口径就放松。
+const statsNoPeerRes = await statsGet(statsPeerHost.handler);
+check('⑫.2 ★ 没有 peer 时统计路由仍走门锁（403，不许放松）',
+  statsNoPeerRes.statusCode === 403 && statsNoPeerRes.json().error === 'host-rejected',
+  `${statsNoPeerRes.statusCode} ${statsNoPeerRes.body}`);
+
+// ③ 设置路由同一口径（peer 在手 ⇒ 不再问第二遍）。
+const settingsPeerHost = makeHost({ lock: 'old', gate: () => 403 });
+const settingsPeerHandler = mount(settingsPeerHost);
+const settingsPeerReq = makeReq({ method: 'GET', headers: {} });
+const settingsPeerRes = makeRes();
+settingsPeerHandler(settingsPeerReq, settingsPeerRes, { id: 'fixture-peer' });
+await tick();
+check('⑫.3 ★ 设置路由：peer 在手 ⇒ 不再问第二遍门锁（200）',
+  settingsPeerRes.statusCode === 200 && settingsPeerRes.json().ok === true,
+  `${settingsPeerRes.statusCode} ${settingsPeerRes.body}`);
+const settingsNoPeerRes = await get(settingsPeerHandler);
+check('⑫.3b ★ 没有 peer 时设置路由仍走门锁（403）',
+  settingsNoPeerRes.statusCode === 403 && settingsNoPeerRes.json().error === 'host-rejected',
+  `${settingsNoPeerRes.statusCode} ${settingsNoPeerRes.body}`);
+
+// ④ 交给宿主的那份请求形状 = 宿主自己那份（url 是绝对地址）—— 两条路由同一口径。
+let seenTrustFacts = null;
+const shapeHost = makeHost({
+  lock: 'new',
+  gate: (request) => { seenTrustFacts = request; return { peer: { id: 'fixture-peer' } }; },
+});
+const shapeHandler = mount(shapeHost);
+await get(shapeHandler);
+check('⑫.4 ★ 交给宿主的请求形状 = 宿主自己那份（url 是绝对地址，不是相对路径）',
+  Boolean(seenTrustFacts) && typeof seenTrustFacts.url === 'string'
+  && /^https?:\/\//.test(seenTrustFacts.url),
+  JSON.stringify(seenTrustFacts && { url: seenTrustFacts.url, method: seenTrustFacts.method, transport: seenTrustFacts.transport }));
+
+// ⑤ 统计路由也用同一份门锁实现（index.js 从 ./settings-route.js 导入 resolveHostGate）
+//    ⇒ 整形与「peer 在手就不问」这两条**只有一份实现**。
+check('⑫.5 ★ 统计路由与设置路由用同一份门锁实现（index.js 导入 resolveHostGate）',
+  /import\s*\{[^}]*resolveHostGate[^}]*\}\s*from\s*'\.\/settings-route\.js'/.test(indexSrc)
+  && (settingsRouteSrc.match(/export function resolveHostGate/g) || []).length === 1,
+  'index.js 与 settings-route.js 之间不是同一份 resolveHostGate');
+
 // 清理临时数据目录
 for (const dir of [statsNoSession.dataDir, statsNewLock.dataDir, statsNoLock.dataDir,
-  statsWeird.dataDir, statsOk.dataDir]) {
+  statsWeird.dataDir, statsOk.dataDir, statsPeerHost.dataDir]) {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
 console.log('');
 console.log(failures === 0
-  ? '结论：PASS（有会话走通 / 没会话被拒且一个字没写 / 没闸回 503 / 删掉门锁必红 / 版本范围只有一个来源 / 写死版本必被抓住 / 全仓只有一个来源 / 新锁 admit 同样生效 / fail-closed 只有 undefined-null 放行 / 统计路由也有门锁，十段全对）'
+  ? '结论：PASS（有会话走通 / 没会话被拒且一个字没写 / 没闸回 503 / 删掉门锁必红 / 版本范围只有一个来源 / 写死版本必被抓住 / 全仓只有一个来源 / 新锁 admit 同样生效 / fail-closed 只有 undefined-null 放行 / 统计路由也有门锁 / 宿主已准入不重复问闸，十段全对）'
   : `结论：FAIL（${failures} 条断言没过）`);
 process.exit(failures === 0 ? 0 : 1);
