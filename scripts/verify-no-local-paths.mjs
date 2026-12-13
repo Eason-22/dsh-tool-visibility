@@ -724,16 +724,44 @@ function packFileList(root) {
   }
   let parsed = null;
   const stdout = String(res.stdout || '');
-  // ★ npm 偶尔会在 JSON 前面先打几行 notice（deprecation 之类）⇒ 取第一个 '[' 到最后一个 ']' 那一段来解析。
-  const from = stdout.indexOf('[');
-  const to = stdout.lastIndexOf(']');
-  const jsonText = from >= 0 && to > from ? stdout.slice(from, to + 1) : stdout;
+  // ★ npm 偶尔会在 JSON 前后都打 notice（deprecation 之类），后面的 notice 里也可能带
+  //   '[' / ']' 字样 ⇒ **不能取「最后一个 ']'」**（会把尾部 notice 一起切进来，
+  //   JSON.parse 报 Unexpected non-whitespace character）。
+  //   做法：按括号配平，从第一个 '[' / '{' 起取**第一个完整的 JSON 值**。
+  const balanced = (() => {
+    const start = Math.min(...[stdout.indexOf('['), stdout.indexOf('{')].filter((i) => i >= 0));
+    if (!Number.isFinite(start)) return '';
+    const open = stdout[start];
+    const close = open === '[' ? ']' : '}';
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let i = start; i < stdout.length; i += 1) {
+      const c = stdout[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c === '\\') esc = true;
+        else if (c === '"') inStr = false;
+        continue;
+      }
+      if (c === '"') { inStr = true; continue; }
+      if (c === open) depth += 1;
+      else if (c === close) {
+        depth -= 1;
+        if (depth === 0) return stdout.slice(start, i + 1);
+      }
+    }
+    return '';
+  })();
   try {
-    parsed = JSON.parse(jsonText || '[]');
+    parsed = JSON.parse(balanced || '[]');
   } catch (error) {
     return { ok: false, files: [], reason: `npm pack --dry-run 的输出不是 JSON：${error.message}` };
   }
-  const entry = Array.isArray(parsed) ? parsed[0] : null;
+  // ★ npm 的输出既可能是数组，也可能是「以包名为键的对象」（npm 10+ 实测）。
+  const entry = Array.isArray(parsed)
+    ? parsed[0]
+    : (parsed && typeof parsed === 'object' ? Object.values(parsed)[0] : null);
   const files = entry && Array.isArray(entry.files)
     ? entry.files.map((f) => String(f.path || '')).filter(Boolean)
     : [];
