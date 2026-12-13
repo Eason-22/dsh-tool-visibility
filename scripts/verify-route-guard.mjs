@@ -25,6 +25,10 @@
 
 import { registerSettingsRoute } from '../lib/settings-route.js';
 import { setRuntimeOwnership } from '../lib/packages.js';
+// ★ 2026-12-13（t34）：路由生命周期那组断言住在 test/route-lifecycle.test.mjs
+//   （单独可跑：`node test/route-lifecycle.test.mjs`），这里**调它** ⇒
+//   CI（scripts/run-all-checks.mjs 只跑 scripts/verify-*.mjs）真的会跑到它。
+import { runRouteLifecycleTests } from '../test/route-lifecycle.test.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -305,6 +309,16 @@ const indexSrc = fs.readFileSync(path.join(REPO, 'lib', 'index.js'), 'utf8');
 check('⑤.3 ★ 真宿主必然有 ctx.tools（插件声明了 inject = [\'tools\']）⇒ ⑤那条分支生产不可达',
   /export const inject = \['tools'\]/.test(indexSrc),
   "lib/index.js 里没找到 export const inject = ['tools']");
+
+/* ══════════════════════════════════════════════════════════════════════════════
+ * ⑥ 路由生命周期（2026-12-13，t34）
+ * ══════════════════════════════════════════════════════════════════════════════ */
+
+console.log('');
+console.log('⑥ 路由生命周期：释放即如实记录 / 可达性不恒真 / 陈旧快照认得出来 / 不自己重装');
+// ★ 断言住在 test/route-lifecycle.test.mjs（那边能单独跑、也带自己的变异自测）；
+//   这里调它并把没过的条数并进本脚本的失败计数 ⇒ CI 跑得到。
+failures += runRouteLifecycleTests();
 
 /* ── 收尾：把运行时归属表的槽位还原，不留残留 ─────────────────────────────── */
 

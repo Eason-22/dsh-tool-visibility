@@ -142,7 +142,22 @@ function makeHost({ withWebServer = true, toolNames = null } = {}) {
       editCalls.push({ entry: target, next: updater(target.options.config) });
     },
   };
-  const webServer = { register: (route) => { registered.push(route); } };
+  // ★ 宿主那份 webServer 的**真实形状**（dsh-host-webserver/src/index.ts:378-385）：
+  //   重复的 (kind,path) 一定抛 `webserver: duplicate …`，注册成功返回一份 disposer。
+  //   ★ 自检必须照抄这个形状 —— 照抄之前，夹具对「路由被摘掉」这件事是瞎的
+  //     （2026-12-13，t34：路由生命周期那组断言就靠它）。
+  const webServer = {
+    register: (route) => {
+      if (registered.some((r) => r.kind === route.kind && r.path === route.path)) {
+        throw new Error(`webserver: duplicate ${route.kind} route "${route.path}"`);
+      }
+      registered.push(route);
+      return () => {
+        const index = registered.indexOf(route);
+        if (index >= 0) registered.splice(index, 1);
+      };
+    },
+  };
   // ★ 2026-12-13（t29）：夹具要能给出「宿主此刻的工具表」——
   //   路由现在**只认这一份**（快照派生的主名单）；没有它就只能报「快照不可用」。
   //   形状用注册表线最小的那种（detectHostLine 认 getAll/get）。
@@ -164,7 +179,9 @@ function makeHost({ withWebServer = true, toolNames = null } = {}) {
       return undefined;
     },
     fiber: { entry },
-    effect: (fn) => { fn(); return () => {}; },
+    // ★ ctx.effect 把 execute 返回的 disposer **收起来**（cordis 卸载 fiber 时按逆序跑它们）
+    //   —— 照抄这个形状，夹具才模拟得出「插件卸载 ⇒ 路由被摘掉」。
+    effect: (fn) => { const disposer = fn(); return disposer; },
     logger: { warn: () => {}, info: () => {} },
   };
   return { ctx, editor, entry, editCalls, registered, webServer };
