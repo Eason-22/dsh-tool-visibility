@@ -1,0 +1,52 @@
+{
+  "version": "0.1.4",
+  "triggeredCall": { "toolName": "pwsh" },
+  "loadedVersion": {
+    "toolName": "pwsh",
+    "raw": "=== ② 版本号对得上 ===\npackage.json version = 0.1.4\nruntime.json version = 0.1.4 | boot.json version = 0.1.4\n三者一致？ YES (0.1.4)"
+  },
+  "cleanup": [
+    {
+      "path": "C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-tool-visibility/.agents/worktrees/host-0.3-compat/lib",
+      "count": 12
+    },
+    {
+      "path": "C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-tool-visibility/.agents/worktrees/host-0.3-compat/scripts",
+      "count": 68
+    }
+  ],
+  "writtenFiles": [
+    {
+      "path": "C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-tool-visibility/.agents/worktrees/host-0.3-compat/docs/measurements/2026-12-13-元工具对照实验.md",
+      "excerpt": "真实机制是第三条：**元工具是「插件级注册」的产物"
+    },
+    {
+      "path": "C:/Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-tool-visibility/.agents/worktrees/host-0.3-compat/docs/measurements/probes/probe-tool-table.mjs",
+      "excerpt": "probe-tool-table.mjs —— 只读探针：把**宿主真正发给模型的工具表**读出来。"
+    },
+    {
+      "path": "C://Users/Administrator/Documents/deepseek-harness/default-workspace/plugins/dsh-tool-visibility/.agents/worktrees/host-0.3-compat/docs/measurements/probes/probe-experiment.mjs",
+      "excerpt": "probe-experiment.mjs —— 对照实验的**一个面**：读「此刻生效的工具表」。"
+    }
+  ],
+  "outputs": [
+    {
+      "tool": "pwsh",
+      "rawText": "### 对照实验读数 · narrow:false（对照A·实验组）\n### 采集时刻：2026-12-13T00:04:06.261Z\n\n[runtime.json] at=2026-12-13T00:04:03.546Z version=0.1.4\n  hostLine=(缺失)  restrictApplied=0  denyCount=0  keptCount=0\n  restrictSkipReason=\"narrow 关闭（逃生口）\"  restrictFailed=null  agentsInstalled=8\n  protectBreakdown=null  lastRestrict=null\n\n[boot.json] at=2026-12-13T00:03:56.411Z version=0.1.4 narrow=false\n\n=== 会话 5d691d2e-4b43-4428-b665-54a2a4bababd（subagent depth=1）\n  最新一条 request/header：2026-12-13T00:03:56.602Z（line=521，共 4 条）\n  工具数=102\n    read                       在表里\n    pwsh                       在表里\n    tool_visibility_list       在表里\n    tool_visibility_invoke     在表里"
+    },
+    {
+      "tool": "pwsh",
+      "rawText": "### 对照实验读数 · narrow:true（对照B·当前配置·复测）\n### 采集时刻：2026-12-13T00:05:43.675Z\n\n[runtime.json] at=2026-12-13T00:05:39.310Z version=0.1.4\n  hostLine=(缺失)  restrictApplied=9  denyCount=59  keptCount=58\n  restrictSkipReason=null  restrictFailed=null  agentsInstalled=8\n  protectBreakdown={at:2026-12-13T00:05:39.310Z, agentId:\"5d691d2e-4b43-4428-b665-54a2a4bababd\", total:117, residentFailOpen:false, protectedCount:2, protected:[\"tool_visibility_invoke\",\"tool_visibility_list\"], lockedCount:3, locked:[\"ask_user_question\",\"tool_visibility_invoke\",\"tool_visibility_list\"], visibleCount:58, counts:{total:117, resident:58, hidden:59, unrestrictable:0, extraVisible:0, universeCount:117, equationHolds:true}, collectibleCount:59}\n  lastRestrict={at:2026-12-13T00:05:39.310Z, source:\"agent/pre-step\", total:117, denyCount:59, keptCount:58}\n\n[boot.json] at=2026-12-13T00:05:37.196Z version=0.1.4 narrow=true\n\n=== 会话 5d691d2e-4b43-4428-b665-54a2a4bababd（subagent depth=1）\n  最新一条 request/header：2026-12-13T00:05:39.927Z（line=584，共 6 条）\n  工具数=43\n    read                       不在表里\n    pwsh                       不在表里\n    tool_visibility_list       在表里\n    tool_visibility_invoke     在表里"
+    },
+    {
+      "tool": "pwsh",
+      "rawText": "工具可见性 · 真机收窄证据\n数据目录：C:\\Users\\Administrator\\.dsh\\storages\\dsh-tool-visibility\n读数时间：2026-12-13T00:13:18.900Z\n\n一、收窄有没有真的执行\n  [过] restrict 至少执行过一次 —— restrictApplied=44\n  [过] 确实收掉了一批工具 —— denyCount=59\n  [过] 同时也留下了一批常驻工具 —— keptCount=58\n  [过] 没有失败记录 —— restrictFailed=null\n  [过] 没有被静默跳过 —— restrictSkipReason=null\n\n二、宿主真正发给模型的工具表\n  会话：session-c489c38d-0f8d-487e-9452-4675c3b04b36（主代理会话）\n  当前请求头工具数：58（收窄前同一会话是 182）\n  [过] 工具表已被收窄 —— 58 个\n  [过] 结构上不可收的那几个（本插件元工具 + 宿主自己拒收的）收窄后一个不少 —— 2 个全在：tool_visibility_list、tool_visibility_invoke\n\n三、对已在跑的会话也生效\n  [过] 至少给一个会话装上了收窄 —— agentsInstalled=9\n\n结论：通过（过 9 条 / 不过 0 条）"
+    }
+  ],
+  "crossPlatform": {
+    "tool": "pwsh",
+    "platform": "linux-wsl-ubuntu22.04",
+    "exitCode": 0,
+    "rawText": "--- uname ---\nLinux PC-20260130SVWD 6.6.114.1-microsoft-standard-WSL2 x86_64\n--- node ---\nv24.15.0\n--- check-no-old-names ---\n扫描目录：lib + scripts\n扫描模式：dynamic_tools / dynamic-tools / dsh-dynamic-tools\n命中数：0\n结论：通过 —— lib/ 与 scripts/ 里旧名字 0 命中\nEXITCODE=0"
+  }
+}
