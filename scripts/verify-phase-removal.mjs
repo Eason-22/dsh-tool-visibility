@@ -111,15 +111,15 @@ const FORBIDDEN_RULES = [
  * ================================================================== */
 const SCAN_SKIP_DIRS = new Set(['node_modules', '.git', '.agents', '.agent-teams', 'dist', 'build', 'coverage']);
 
-/** 递归列出仓内所有**普通文件**（排除 SCAN_SKIP_DIRS 下的）。 */
-function collectFiles(dir, out = [], depth = 0) {
+/** 递归列出仓内所有**普通文件**（排除 skipDirs 下的）。 */
+function collectFiles(dir, out = [], depth = 0, skipDirs = SCAN_SKIP_DIRS) {
   if (depth > 8) return out;
   let entries = [];
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
   for (const entry of entries) {
-    if (SCAN_SKIP_DIRS.has(entry.name)) continue;
+    if (skipDirs.has(entry.name)) continue;
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) { collectFiles(full, out, depth + 1); continue; }
+    if (entry.isDirectory()) { collectFiles(full, out, depth + 1, skipDirs); continue; }
     if (!entry.isFile()) continue;
     out.push(full);
   }
@@ -287,6 +287,43 @@ if (process.argv.includes('--mutate')) {
   if (!caught.length) {
     console.error('verify-phase-removal：变异没被抓住 —— 这条检查已经瞎了');
     process.exit(1);
+  }
+
+  /* ── M2（2026-12-13，t18）：嵌套工作树副本 ⇒ 扫描数量不得翻倍 ──
+   *   机制：仓里会嵌一份**同一份代码**的副本（`.agents/worktrees/...`）。
+   *   同一份代码不能被当成第二份 ⇒ 扫描面必须**排除** `.agents/`。
+   *   ★ 怎么证明这条机制有牙（不是「 Exclusion 写了但没人验」）：
+   *     ① 临时在 `.agents/` 下造一份副本（里面有禁用字样）——
+   *        · 带排除 ⇒ 副本**不 scanned**、文件数不变（不得翻倍）；
+   *        · 不带排除（把 `.agents` 从排除名单里拿掉）⇒ 副本**必须被扫到**（否则这条机制是摆设）。
+   *   ★ 副本只在扫描期间存在，跑完即删（真仓一个字都不留）。
+   */
+  const dupRoot = path.join(PLUGIN, '.agents', `tmp-dup-${process.pid}`);
+  const dupFile = path.join(dupRoot, 'lib', 'copied.js');
+  const filesBefore = collectFiles(PLUGIN).length;
+  try {
+    fs.mkdirSync(path.dirname(dupFile), { recursive: true });
+    fs.writeFileSync(dupFile, `// ★ 临时副本：同一份代码的第二次出现。\nconst injected = '${word}';\n`, 'utf8');
+    const filesAfter = collectFiles(PLUGIN).length;
+    const noAgentsSkip = new Set([...SCAN_SKIP_DIRS].filter((d) => d !== '.agents'));
+    const filesWithout = collectFiles(PLUGIN, [], 0, noAgentsSkip);
+    const hitsWithout = scanForbidden(filesWithout).hits.filter((hit) => hit.rel.startsWith('.agents/'));
+    console.log('');
+    console.log('── 变异注入 M2：在 .agents 下再造一份副本 ⇒ 扫描数量不得翻倍 ──');
+    console.log(`副本就位：${path.relative(PLUGIN, dupRoot).replace(/\\/g, '/')}/lib/copied.js`);
+    console.log(`  带排除：扫了 ${filesAfter} 个文件（造副本前 ${filesBefore} 个）⇒ 数量${filesAfter === filesBefore ? '没变（对）' : '变了（错！）'}`);
+    console.log(`  不带排除：扫了 ${filesWithout.length} 个文件，副本里的禁用字样命中 ${hitsWithout.length} 处 ⇒ ${hitsWithout.length > 0 ? '抓到了（机制有牙）' : '没抓到（机制是摆设！）'}`);
+    if (filesAfter !== filesBefore) {
+      console.error('  [FAIL] 造了副本之后扫描数量变了 ⇒ 嵌套副本被当成第二份代码扫进来了');
+      process.exit(1);
+    }
+    if (!hitsWithout.length) {
+      console.error('  [FAIL] 把 .agents 从排除名单里拿掉也扫不到副本 ⇒ 这条排除规则没人验（机制是摆设）');
+      process.exit(1);
+    }
+    console.log('结论：副本被排除（数量没翻倍）+ 排除规则确实有牙（拿掉它就抓得到）');
+  } finally {
+    fs.rmSync(dupRoot, { recursive: true, force: true });
   }
   console.log('结论：变异被抓住（真仓一个字没改）—— 这条检查确实在管这件事');
   process.exit(0);
