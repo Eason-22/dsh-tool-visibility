@@ -151,9 +151,36 @@ const MUTATIONS = [
   {
     name: 'R32-2 把判据改回 OWN_TOOL_NAMES.has(name)（清单工具也能当信封 ⇒ 越权代理执行）',
     file: 'lib/index.js',
-    needle: 'if (name === ENVELOPE_OUTER_TOOL && callArgs',
-    comment: 'if (OWN_TOOL_NAMES.has(name) && callArgs',
+    // ★★ 2026-12-13（t39）：needle 改成**结构绑定**（判据行 + 循环起始行两行的相邻组合），
+    //   不再绑某一行的字面。理由：谁把「单层」改回/改成别的层数，必然同时动这两行；
+    //   而循环体里加逻辑、改注释、调字段名都不会碰到它 ⇒ 重构不会让这条变异静默失效。
+    needle: 'if (name === ENVELOPE_OUTER_TOOL) {\n        for (; envelopeDepth < ENVELOPE_MAX_DEPTH; envelopeDepth += 1) {',
+    comment: 'if (OWN_TOOL_NAMES.has(name)) {\n        for (; envelopeDepth < 1; envelopeDepth += 1) {',
     expect: '⑪.3b 把**清单工具名**当信封外层',
+  },
+  // ── t39 循环剥离（2026-12-13）────────────────────────────────────────────
+  {
+    name: 't39 把循环层数上限改回 1（等于退回「只拆一层」）',
+    file: 'lib/index.js',
+    needle: 'for (; envelopeDepth < ENVELOPE_MAX_DEPTH; envelopeDepth += 1) {',
+    comment: 'for (; envelopeDepth < 1; envelopeDepth += 1) {',
+    expect: '⑪.8 自指形状',
+  },
+  {
+    name: 't39 去掉「必须同时有 arguments 才算信封」这条保护 ⇒ 自指真错不再被拦',
+    file: 'lib/index.js',
+    needle: "if (!Object.prototype.hasOwnProperty.call(callArgs, 'arguments')) {",
+    comment: 'if (false) {',
+    // ★ 实测：这条保护一去掉，自指形状（arguments 里只有 tool）会被当成信封剥成空参，
+    //   于是「真错仍拦」那条（⑪.4）先红 —— 正好证明这条保护是**真错拦截**的承重件。
+    expect: '⑪.4 真正写错的形状',
+  },
+  {
+    name: 't39 去掉「剥到非代理名就停」⇒ 把真目标的参数当第三层信封误拆',
+    file: 'lib/index.js',
+    needle: "if (name !== ENVELOPE_OUTER_TOOL) {",
+    comment: 'if (false) {',
+    expect: '⑪.10b 真目标自己的参数里也有 tool+arguments',
   },
 ];
 
@@ -1653,6 +1680,96 @@ if (ownInvoke) {
     'ok=false、下游没跑、文案仍是「形状不对 … 不是外层工具自己」',
     `ok=${JSON.stringify(brokenForm.res?.ok)}，下游跑了=${brokenForm.ran}，文案=${brokenNote.slice(0, 80) || '（空）'}`,
   );
+  // ③-d ★★★ 2026-12-13（t39）：**循环剥离**四条（真实 / 自指 / 多层 / 不误拆）。
+  const runEnvelope = async (input) => {
+    const before = ownHost.executeCalls.length;
+    const res = await ownInvoke.execute(input, { agent: ownAgent, signal: new AbortController().signal });
+    return { res, ran: ownHost.executeCalls.length > before, forwarded: lastForwardedArgs() };
+  };
+
+  // ① 真实形状（一层信封，内层 ≠ 外层）⇒ 解成功且参数到达
+  const realEnv = await runEnvelope({ tool: META_TOOLS[0], arguments: { tool: GHOST_TOOL, arguments: probeArgs() } });
+  check(
+    '⑪.7 真实信封（一层，内层 ≠ 外层）⇒ 解成功且参数到达下游',
+    realEnv.res?.ok === true && realEnv.ran === true
+      && Boolean(realEnv.forwarded) && realEnv.forwarded[PROBE_KEY] === PROBE_VALUE,
+    'ok=true、下游跑了、参数含探针键',
+    `ok=${JSON.stringify(realEnv.res?.ok)}，下游跑了=${realEnv.ran}，转发参数=${JSON.stringify(realEnv.forwarded)}`,
+  );
+
+  // ② 自指形状（内层 tool === 外层代理名）⇒ 必须解开、继续剥到真目标
+  const selfRef = await runEnvelope({
+    tool: META_TOOLS[0],
+    arguments: { tool: META_TOOLS[0], arguments: { tool: GHOST_TOOL, arguments: probeArgs() } },
+  });
+  check(
+    '⑪.8 自指形状（内层 tool === 外层代理名）⇒ 解开并剥到真目标（旧代码在这里报「形状不对」）',
+    selfRef.res?.ok === true && selfRef.ran === true
+      && Boolean(selfRef.forwarded) && selfRef.forwarded[PROBE_KEY] === PROBE_VALUE,
+    'ok=true、下游跑了、参数含探针键',
+    `ok=${JSON.stringify(selfRef.res?.ok)}，下游跑了=${selfRef.ran}，转发参数=${JSON.stringify(selfRef.forwarded)}`,
+  );
+
+  // ③ 多层信封（三层）⇒ 仍可解（上限就是 3 层）
+  const deepEnv = await runEnvelope({
+    tool: META_TOOLS[0],
+    arguments: {
+      tool: META_TOOLS[0],
+      arguments: { tool: META_TOOLS[0], arguments: { tool: GHOST_TOOL, arguments: probeArgs() } },
+    },
+  });
+  check(
+    '⑪.9 多层信封（三层）⇒ 仍可解到真目标（上限 3 层）',
+    deepEnv.res?.ok === true && deepEnv.ran === true
+      && Boolean(deepEnv.forwarded) && deepEnv.forwarded[PROBE_KEY] === PROBE_VALUE,
+    'ok=true、下游跑了、参数含探针键',
+    `ok=${JSON.stringify(deepEnv.res?.ok)}，下游跑了=${deepEnv.ran}，转发参数=${JSON.stringify(deepEnv.forwarded)}`,
+  );
+
+  // ④ 不误拆：目标工具自己的参数里只有 tool（没有 arguments）⇒ 必须原样传给下游
+  const toolOnlyArgs = { tool: 'a-param-named-tool' };
+  const toolOnly = await runEnvelope({ tool: META_TOOLS[0], arguments: { tool: GHOST_TOOL, arguments: toolOnlyArgs } });
+  check(
+    '⑪.10 目标工具的参数里只有 tool 没有 arguments ⇒ **原样传给下游**（不许误拆）',
+    toolOnly.res?.ok === true && toolOnly.ran === true
+      && Boolean(toolOnly.forwarded) && toolOnly.forwarded.tool === 'a-param-named-tool'
+      && !('arguments' in (toolOnly.forwarded || {})),
+    'ok=true、下游收到的还是 {tool: …} 原样对象（没有变成空参、也没有再剥）',
+    `ok=${JSON.stringify(toolOnly.res?.ok)}，转发参数=${JSON.stringify(toolOnly.forwarded)}`,
+  );
+
+  // ④-b 不误拆（第二形状）：**真目标自己的参数**里恰好也有 tool+arguments ⇒ 也必须原样传下去，
+  //   不许被当成第三层信封继续剥（这条是「剥到非代理名就停」那条规则的落点）。
+  const deepTargetArgs = { tool: 'inner_thing', arguments: { keep: 1 } };
+  const deepTarget = await runEnvelope({ tool: META_TOOLS[0], arguments: { tool: GHOST_TOOL, arguments: deepTargetArgs } });
+  check(
+    '⑪.10b 真目标自己的参数里也有 tool+arguments ⇒ **原样传下去**（剥到真目标就停，不误拆第三层）',
+    deepTarget.res?.ok === true && deepTarget.ran === true
+      && Boolean(deepTarget.forwarded) && deepTarget.forwarded.tool === 'inner_thing'
+      && deepTarget.forwarded.arguments && deepTarget.forwarded.arguments.keep === 1,
+    'ok=true、下游收到的还是 {tool: inner_thing, arguments: {keep: 1}} 原样对象',
+    `ok=${JSON.stringify(deepTarget.res?.ok)}，转发参数=${JSON.stringify(deepTarget.forwarded)}`,
+  );
+
+  // ⑤ 真错仍拦：四层信封（超过上限、剥完仍停在代理名）⇒ 仍给「形状不对」
+  const tooDeep = await runEnvelope({
+    tool: META_TOOLS[0],
+    arguments: {
+      tool: META_TOOLS[0],
+      arguments: {
+        tool: META_TOOLS[0],
+        arguments: { tool: META_TOOLS[0], arguments: { tool: GHOST_TOOL, arguments: probeArgs() } },
+      },
+    },
+  });
+  const tooDeepText = String(tooDeep.res?.note || tooDeep.res?.detail || tooDeep.res?.text || '');
+  check(
+    '⑪.11 超过 3 层（剥完仍停在代理名）⇒ **仍被拦**且文案照旧「形状不对」',
+    tooDeep.res?.ok === false && tooDeep.ran === false && tooDeepText.includes('形状不对'),
+    'ok=false、下游没跑、文案含「形状不对」',
+    `ok=${JSON.stringify(tooDeep.res?.ok)}，下游跑了=${tooDeep.ran}，文案=${tooDeepText.slice(0, 70) || '（空）'}`,
+  );
+
 } else {
   check('⑪ 解信封四条回归', false, '能跑（有代理工具）', ownApplyError || '（没有代理工具）');
 }
