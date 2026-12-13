@@ -229,7 +229,7 @@ tool_visibility_invoke({ tool: "cua_driver_native__click", arguments: { x: 100, 
 
 ## 自检
 
-`scripts/` 下现在有 **52 条**自检（51 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），一条命令跑完：
+`scripts/` 下现在有 **55 条**自检（54 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），一条命令跑完：
 
 ```bash
 node scripts/run-all-checks.mjs            # 跑全部，逐条报过/挂，末尾给总数
@@ -238,7 +238,7 @@ node scripts/run-all-checks.mjs --verbose  # 顺带把每条的输出也打出�
 
 任一脚本退出码非 0 即未通过。**规矩：`verify-host-link` 不通过时不许声称「改完生效了」**——那说明宿主跑的是另一份副本。
 
-要单跑某一条（下面 52 条是 `ls scripts/verify-*` 的真实清单，与仓库里实际存在的文件一一对应）：
+要单跑某一条（下面 55 条是 `ls scripts/verify-*` 的真实清单，与仓库里实际存在的文件一一对应）：
 
 ```bash
 node scripts/verify-artifact-freshness.mjs        # 产物 lib/client.js 里烘的包判定表过期了要能被发现
@@ -248,6 +248,7 @@ node scripts/verify-ci-failure-summary.mjs        # CI 失败时，失败原文 
 node scripts/verify-client-load.cjs               # 浏览器半侧产物 lib/client.js 能加载
 node scripts/verify-config-schema.mjs             # 守住「插件必须向宿主声明 Config」这个坑
 node scripts/verify-default-all-resident.mjs      # 出厂默认必须是「全部工具都常驻」，并能自动发现窄名单
+node scripts/verify-diagnostics-contract.mjs     # 诊断字段契约：读的键必须在契约里、不许静默默认（?? 0）、读错来源段当场判红
 node scripts/verify-host-link.mjs                 # 宿主加载的是软链、且那份与仓库哈希一致（改完生效的前提）
 node scripts/verify-host-restrict-report.mjs      # 「宿主拒绝收窄」那条路 + 老字段读时迁移：一个名字收不掉不许拖垮全部收窄
 node scripts/verify-host-table-epoch.mjs          # 宿主工具表「纪元口径」（不拿子代理的窄表当权威）
@@ -278,9 +279,11 @@ node scripts/verify-rename-inference.mjs          # 改名沿用旧状态：同�
 node scripts/verify-resident-consistency.mjs      # 设置页与判定层逐工具对齐（0 分歧）
 node scripts/verify-route-admit.mjs               # 宿主准入层（门锁）：没会话的请求被拒且一个字都不写；拿不到闸回 503；删掉门锁必红
 node scripts/verify-route-guard.mjs              # 宿主侧路由的「工具名单校验」自检
+node scripts/verify-root-cause-ledger.mjs         # 根因账本：代码注释里引用的 RC-id 必须能在账本里找到，证据文件真实存在
 node scripts/verify-save-fallback.mjs             # 本地退路 config.json 能存也能读回来
 node scripts/verify-save-guard.mjs                # 保存闸自检
 node scripts/verify-save-reason.mjs               # 保存失败时 reason 说清断在哪一环
+node scripts/verify-selftest-isolation.mjs        # 自检隔离：全部自检跑完后生产目录逐文件哈希不变
 node scripts/verify-settings-count.mjs            # 设置页「计数」：包行显示的工具数对不对
 node scripts/verify-settings-groups.mjs           # 设置页按前缀分组、组可展开逐个取消、名单来自宿主工具表
 node scripts/verify-settings-newtool-ui.mjs       # 设置页：「新工具默认」开关（默认常驻）、归属缺失提示只在独立组出现、「可能改过名」徽标只在 ambiguous 非空时出现

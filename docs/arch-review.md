@@ -256,9 +256,9 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 
 ## 6. 自检覆盖空洞
 
-`scripts/` 下 51 个 `verify-*.mjs`（+ 1 个 `verify-client-load.cjs`，共 **52 条**）由 `scripts/run-all-checks.mjs` 统一跑（`run-all-checks.mjs:31-34` 按 `/^verify-.*\.mjs$/` 收集 + `verify-client-load.cjs`）。
+`scripts/` 下 54 个 `verify-*.mjs`（+ 1 个 `verify-client-load.cjs`，共 **55 条**）由 `scripts/run-all-checks.mjs` 统一跑（`run-all-checks.mjs:31-34` 按 `/^verify-.*\.mjs$/` 收集 + `verify-client-load.cjs`）。
 
-### 6.1 52 条自检各自覆盖什么
+### 6.1 55 条自检各自覆盖什么
 
 | 自检 | 覆盖的路径 |
 |---|---|
@@ -293,7 +293,7 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-removed-tools.mjs` | 已删工具（`tool_search` / `tool_visibility_search` / `tool_visibility_inspect`）真的不在注册 |
 | `verify-client-load.cjs` | 浏览器半侧产物能加载 |
 
-**2026-12 新增的 21 条**（补进这张表，让「52 条」与磁盘上真实存在的文件一一对应）：
+**2026-12 新增的 21 条**（补进这张表，让「55 条」与磁盘上真实存在的文件一一对应）：
 
 | 自检 | 覆盖的路径 |
 |---|---|
@@ -322,6 +322,9 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-stats-daily-ui.mjs` | 设置页的**按天统计**（2026-12-08 task-37；口径按 task-39 改成「**不含当天**」，共 **47 条断言**：①3 ②4 ③3 ④6 ⑤4 ⑥5 ⑦8 ⑧3 ⑨2 ⑩5 ⑪4，跑一遍全过）：有按天明细时天数下拉框**不带 `disabled`**（恢复可用）；**按天窗口右端是昨天**（`yesterdayKey` 与窗口末位都是昨天），**窗口里一天都没有今天**（`todayKey` 仍按本机本地日期算，但**当天不参与统计**）；窗口最新那天（昨天）没数据时 ⇒ 总量就是那几天的真实账，**不拿别的天冒充**（也不按老口径从今天数），并标出「最新那天没数据」；选的天数超过已有天数 ⇒ 标出「实际有几天数据」；统计页**只有一条** `.stats-note` 口径说明（「不含当天 / 从昨天往前数」），别的提示一律 `.stats-hint`；**没有**展开/收起按钮（`stats-toggle` / `stats-collapse` 不在 DOM 里）、**没有**「工具调用次数统计」那个标题（`statsTitle` 词条已删）；统计结果**正文永远展开**（`.stats-body` 不带 `hidden`）；tab 条渲染在两个面板之前；**没有**按天明细 ⇒ 退回旧行为（下拉框停用 + 原有说明文字还在）；路由 `?days=N` **夹在 1~10**、缺省 5、返回的 daily **不含当天**（最后一天是昨天）、读不到文件时不抛错且 `snapshot`/`stats` 不变；页面一次要 10 天 ⇒ 改天数**就地重算**（不必再请求）；「昨天」按**本机本地日期**算，不是「数据里最新那天」 |
 
 | `verify-package-origin.mjs` | **归属识别**（2026-12-09 t47）：识别器认得插件**导出的字符串数组**
+| `verify-selftest-isolation.mjs` | **自检隔离**（2026-12-13，机制 A）：全部自检在**隔离的 DSH_HOME** 里跑，跑完后**生产目录**（`<DSH_HOME>/storages/dsh-tool-visibility`）逐文件哈希与 mtime **一个字节都没变**（自检不许把假读数写进生产目录）；meta-check 报真实数量（跑了多少条自检、扫了多少个生产文件），并含一条变异用例（某个自检故意写生产目录 ⇒ 必红） |
+| `verify-diagnostics-contract.mjs` | **诊断字段契约**（2026-12-13，机制 B）：诊断键有**唯一一份定义**（`lib/diagnostics.js`，生产端写与读取端读都 import 它）；读取点用 glob **扫出来**（不手抄）；读了契约外的键 ⇒ 判红；生产端不许 `?? 0` 静默默认；声明了来源的字段读错来源段 ⇒ 判红（`ownerCache.hostPackages` 那条死读数就是它抓的）；含变异用例 |
+| `verify-root-cause-ledger.mjs` | **根因账本**（2026-12-13，机制 C）：代码与文档里引用的 RC-id 必须能在 `docs/measurements/root-causes.md` 里找到，账本引用的证据文件**真实存在**；没有证据的结论不许记成已证实；含变异用例 |
 （`export const X_TOOL_NAMES = ['a_x','a_y']`）那种「工具名清单」写法 —— 三条筛选缺一不认
 （**export 出来** / **≥2 项且全部同前缀** / **不含状态词错误词**）；**前后对比**：拿
 `.archify/baseline/ownership-before.json` 比 ⇒ 只新增那一条漏认的归属，其余一个不变、

@@ -31,6 +31,9 @@
  *   node scripts/verify-diagnostics-contract.mjs --mutate   # 变异注入（故意改坏 ⇒ 必须红）
  *
  * 退出码：0 = 通过；1 = 有断言不过。
+ * ★ --mutate 的口径与本仓其它自检一致（scripts/verify-live-narrow.mjs 的同名模式）：
+ *   「变异**被抓住**」才算过（每处变异都让断言当场变红 ⇒ 断言不是摆设）；
+ *   没抓住 ⇒ 退出码非 0（这条检查已经瞎了）。
  */
 
 import fs from 'node:fs';
@@ -300,6 +303,9 @@ function readJson(file) {
 /* =====================================================================
  * 七、变异注入（--mutate）：故意改坏 ⇒ 必须红
  * ================================================================== */
+/** M1 注入的标记（读取端读一个契约里没有的键）—— 用来判「这处变异被抓住了吗」。 */
+const MUTATION_M1_MARKER = 'thisKeyIsNotInTheContract';
+
 function buildMutatedSet(files, producerAbs, producerText) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-diagnostics-'));
   const copies = [];
@@ -312,7 +318,7 @@ function buildMutatedSet(files, producerAbs, producerText) {
       const marker = DIAGNOSTIC_RULES.producerDiscovery.marker;
       const at = text.indexOf(marker);
       // M1：读取端读一个**契约里没有的键**（必须被「读了契约外键」那条抓住）。
-      text += `\n// ★ 变异注入（M1）：读取端读一个契约里没有的键。\nconst __mutatedRead = runtime.diagnose.thisKeyIsNotInTheContract ?? 0;\n`;
+      text += `\n// ★ 变异注入（M1）：读取端读一个契约里没有的键。\nconst __mutatedRead = runtime.diagnose.${MUTATION_M1_MARKER} ?? 0;\n`;
       // M2：把那条死读数原样放回去（顶层 hostPackages，不经过 fingerprint 段）。
       if (at >= 0) {
         const lineEnd = text.indexOf('\n', at);
@@ -593,6 +599,22 @@ function main() {
   const result = runChecks(fileList, { snapshot });
   if (tmpDir) {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* 忽略 */ }
+  }
+
+  // ★ 变异模式：判定口径与本仓其它自检一致（见 scripts/verify-live-narrow.mjs 的同名模式）——
+  //   「变异**被抓住**」才算过（每处变异都让断言当场变红 ⇒ 断言不是摆设）；
+  //   没抓住 ⇒ 退出码非 0（这条检查已经瞎了）。
+  if (mutate) {
+    const caught = result.findings.filter((finding) => finding.kind === 'fail'
+      && (finding.text.includes(MUTATION_M1_MARKER) || finding.text.includes('没经过契约声明的那一段')));
+    console.log('');
+    console.log(`变异被抓住：${caught.length} 处（M1 = 读取端读一个契约里没有的键；M2 = 读错来源段那条死读数）`);
+    if (caught.length < 2) {
+      console.error('verify-diagnostics-contract：变异没被抓住 —— 这条检查已经瞎了');
+      process.exit(1);
+    }
+    console.log('结论：两处变异都被抓住（注入只发生在临时目录的副本里，真仓一个字没改）');
+    process.exit(0);
   }
 
   const counts = result.counts;

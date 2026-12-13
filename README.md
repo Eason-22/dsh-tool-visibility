@@ -235,7 +235,7 @@ Apart from these three, every other tool is yours to tick or untick freely.
 
 ## Self-checks
 
-There are now **52** self-checks under `scripts/` (51 `verify-*.mjs` + 1 `verify-client-load.cjs`), and one command runs them all:
+There are now **55** self-checks under `scripts/` (54 `verify-*.mjs` + 1 `verify-client-load.cjs`), and one command runs them all:
 
 ```bash
 node scripts/run-all-checks.mjs            # run them all, report pass/fail per script, print the total at the end
@@ -244,7 +244,7 @@ node scripts/run-all-checks.mjs --verbose  # also print each script's output
 
 Any script with a non-zero exit code means it did not pass. **The rule: when `verify-host-link` does not pass, you may not claim "the change took effect"** — that means the host is running a different copy.
 
-To run one on its own (the 52 below are the real contents of `ls scripts/verify-*`, one for one with the files in the repository):
+To run one on its own (the 55 below are the real contents of `ls scripts/verify-*`, one for one with the files in the repository):
 
 ```bash
 node scripts/verify-artifact-freshness.mjs        # the package verdict table baked into the artifact lib/client.js must be detected when stale
@@ -254,6 +254,7 @@ node scripts/verify-ci-failure-summary.mjs        # when CI fails, the failure t
 node scripts/verify-client-load.cjs               # the browser-side artifact lib/client.js loads
 node scripts/verify-config-schema.mjs             # guards the trap "the plugin must declare a Config to the host"
 node scripts/verify-default-all-resident.mjs      # the factory default must be "all tools resident", and the narrow list must be discoverable
+node scripts/verify-diagnostics-contract.mjs     # diagnostics-field contract: every key a reader touches must be in the contract; no silent defaults (?? 0); reading the wrong source section goes red
 node scripts/verify-host-link.mjs                 # the host loads a symlink and that copy's hash matches the repo (precondition for "changes take effect")
 node scripts/verify-host-restrict-report.mjs      # the "host refuses to narrow" path and the legacy-field read-time migration: one name that cannot be narrowed must not drag down the whole narrowing
 node scripts/verify-host-table-epoch.mjs          # the host tool table "epoch rule" (never take a sub-agent's narrow table as authoritative)
@@ -282,9 +283,11 @@ node scripts/verify-realtime-restrict.mjs         # when the plugin is enabled/d
 node scripts/verify-removed-tools.mjs             # deleted tools (tool_search / tool_visibility_search / tool_visibility_inspect) really are not registered
 node scripts/verify-route-admit.mjs               # the host admission gate: a request with no session is refused and nothing is written; no gate at all means 503; removing the gate turns these red
 node scripts/verify-route-guard.mjs              # the host-side route's "tool name validation" self-check
+node scripts/verify-root-cause-ledger.mjs         # root-cause ledger: every RC-id cited in the code must exist in the ledger, and its evidence file must exist
 node scripts/verify-save-fallback.mjs             # the local fallback config.json can be saved and read back
 node scripts/verify-save-guard.mjs                # save guard self-check
 node scripts/verify-save-reason.mjs               # when saving fails, the reason says which link broke
+node scripts/verify-selftest-isolation.mjs        # self-check isolation: after every self-check runs, the production directory is byte-for-byte unchanged
 node scripts/verify-settings-count.mjs            # settings page "counts": is the tool count on a package row correct
 node scripts/verify-settings-groups.mjs           # settings page groups by prefix, groups expand for per-tool untick, list comes from the host tool table
 node scripts/verify-settings-route.mjs            # the host-side settings route really registers with webServer
