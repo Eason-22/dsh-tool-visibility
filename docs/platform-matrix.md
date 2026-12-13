@@ -14,8 +14,8 @@
 | 端 | 装法 | 插件能被宿主加载 | 收窄真的生效 | 设置页 UI 实际点过 |
 | --- | --- | --- | --- | --- |
 | **Windows 桌面版 DSH 0.2.x**（`restartMode: app`） | profile 里 `link:` 软链到本仓 | **已验** | **已验** | **已验** |
-| **Windows 桌面版 DSH 0.3.0-rc.1（注册表线）** | profile 里 `link:` 软链到本仓 | **已验**（bundle 重新启用后 active） | **部分**：能力目录 38 个收起工具已出现；`restrictApplied/denyCount` 数值读数待补 | 待验（0.1.4） |
-| 托管 `dsh web`（WSL + systemd，**0.2.x 旧宿主**） | profile 里 `link:` 软链到本仓 | **已验** | 未验 | **已验** |
+| **Windows 桌面版 DSH 0.3.0-rc.1（注册表线）** | profile 里 `link:` 软链到本仓 | **已验** | **已验**（`hostLine=registry`、`restrictApplied>0`、`denyCount=59`、`restrictFailed=null`；`verify-live-narrow` 10/10） | **已验**（`/settings` 与 `/stats` 均 200 且有数据；代理调 `glob`/`read` 有真实结果） |
+| 托管 `dsh web`（WSL + systemd，**0.2.x 旧宿主**） | profile 里 `link:` 软链到本仓 | **已验** | **已验**（`hostLine=view`、`restrictApplied=2`、`denyCount=1`、`restrictFailed=null`；0.1.5 回归） | **已验**（两页均 200 且有数据；**全局设置入口在该实例的宿主 UI 上不可达**，保存改为「profile 真落盘」取证） |
 | 托管 `dsh web`（Windows 宿主） | — | 未验 | 未验 | 未验 |
 | 原生 Linux `dsh web`（无 systemd） | — | 未验 | 未验 | 未验 |
 | npm 发布件（非 `link:` 安装） | — | 未验 | 未验 | 未验 |

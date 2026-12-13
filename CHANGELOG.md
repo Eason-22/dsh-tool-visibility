@@ -6,6 +6,36 @@
 
 本版新节的写法是硬规矩：**先写完整中文段落，再写完整英文段落**（不要一句中文一句英文混排），两段说同一件事、数字一致。
 
+## 0.1.5 - 2026-12-13
+
+### 中文
+
+**这一版修的是 0.1.4 在 0.3.0 上「收窄生效了、但设置页和统计页全是空的」那批问题；顺带把诊断字段补全，并让仓库内部的自检与门禁不再污染真机证据（内部改动，不改变插件行为）。**
+
+**① 设置页与统计页恢复。** 0.1.4 在 0.3.0 上会把浏览器的正常请求判成「未准入」，`/settings` 与 `/stats` 两条路由回 403，于是「常驻工具」一条都没有、「统计」点不开。根因是插件在宿主**已经准入之后**又问了一遍门，而 0.3.0 的准入判断在插件作用域里会直接抛错、再按「失败即拒绝」处理。现在改成「宿主已准入（请求带着宿主递来的身份）就不再问第二遍」：两条路由在真机上返回 200，两页都有数据。
+
+**② 页面不再整页空白。** 归属数据拿不到时，工具按「未知归属」照常列出，并标注数据来源与新鲜度（是否来自上一次扫描的快照）；统计页不再依赖归属数据。
+
+**③ 诊断补齐。** `runtime.json` 新增 `hostLine`（0.2.x 读 `view`、0.3.x 读 `registry`），排障时一眼看出走的是哪条宿主线；另修了一处恒为 0 的死读数（宿主包数量读错字段）。
+
+**④ 内部质量手段（不改变插件行为）。** 自检一律在隔离数据目录里跑、跑完生产目录零增删；新增「生产目录零变化」元自检、诊断字段契约校验、根因账本（每条结论必须带证据文件与复现命令）、以及禁用字样/产物新鲜度/本机路径几条仓级门禁。这些只影响仓库自身的验证方式，不出现在功能列表里。
+
+**⑤ 宿主线声明不变。** 0.2.x 与 0.3.x 双线继续支持；按 0.1.4 的声明，0.2.x 线不再新增真机验证（本版在托管 web 的 0.2.2-rc.2 实例上做了一次回归，确认未被本版改坏）。
+
+### English
+
+**This release fixes what 0.1.4 left broken on 0.3.0: narrowing took effect, but the settings and stats pages were completely empty. It also fills in a missing diagnostic field, and makes the repository's own self-checks and gates stop polluting real-machine evidence (internal only, no behaviour change).**
+
+**1. Settings and stats pages restored.** On 0.3.0, 0.1.4 judged ordinary browser requests as "not admitted", so `/settings` and `/stats` answered 403 — the resident-tools page listed nothing and stats could not be opened. The cause: the plugin asked the host's admission gate a second time *after* the host had already admitted the request, and on 0.3.0 that second call throws inside the plugin's own scope and is treated as a refusal. It now skips the second gate when the request already carries the host-provided identity; both routes return 200 on a real machine, and both pages have data.
+
+**2. No more blank pages.** When ownership data is unavailable, tools are still listed under "unknown owner" with data provenance and freshness (whether the mapping came from an older scan); the stats page no longer depends on ownership data.
+
+**3. Diagnostics filled in.** `runtime.json` now reports `hostLine` (`view` on 0.2.x, `registry` on 0.3.x) so the active host line is visible at a glance; a dead reading that was always 0 (host package count read from a field that does not exist) is fixed.
+
+**4. Internal quality tooling (no behaviour change).** Self-checks now run in isolated data directories and leave the production directory untouched; the repository gains a "production directory unchanged" meta-check, a diagnostics-field contract, a root-cause ledger (every conclusion must cite an evidence file and a reproduction command), and repo-level gates for forbidden terms, artifact freshness and machine-local paths. These affect only how the repository verifies itself and are not user-facing features.
+
+**5. Host line support unchanged.** Both 0.2.x and 0.3.x remain supported; per the 0.1.4 announcement, the 0.2.x line receives no new real-machine verification (this release was regression-checked on a hosted web instance running 0.2.2-rc.2 to confirm nothing was broken).
+
 ## 0.1.4 - 2026-12-13
 
 ### 中文

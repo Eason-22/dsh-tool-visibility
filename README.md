@@ -377,6 +377,7 @@ If you ever see a number here that you cannot trace to a file in that directory,
 | What was verified | Conclusion | Record |
 |---|---|---|
 | The settings route rejects requests that carry no host session, and still serves requests that do | **Passed** on a real host (`0.2.2-rc.5`). **Not verified on a real 0.2.3 host** — that version line is covered only by source reading + a simulated host | [2026-12-10-网页接口鉴权门锁](./docs/measurements/2026-12-10-网页接口鉴权门锁.md) |
+| Settings page, stats page, narrowing and proxy channel on the desktop app (DSH 0.3.0-rc.1) and on a hosted web instance (0.2.2-rc.2), release 0.1.5 | **Passed** | [2026-12-13-桌面0.3验证](./docs/measurements/2026-12-13-桌面0.3验证.md) · [2026-12-13-web验证](./docs/measurements/2026-12-13-web验证.md) |
 | Settings page on the desktop app and on a hosted web instance, release 0.1.0 | **Passed** | [2026-12-09-发版前真机实测桌面与web](./docs/measurements/2026-12-09-发版前真机实测桌面与web.md) |
 
 Figures and raw output live in those records; this section does not repeat them. Each record ends with a **limitations** section saying what was *not* covered — read that before trusting a conclusion.
