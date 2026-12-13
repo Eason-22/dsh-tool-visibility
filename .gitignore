@@ -17,6 +17,8 @@ tmp-webverify*/
 
 # 团队编排的运行期状态（不是产品代码）
 .agent-teams/
+.agents/
+.workflow-one/
 
 # 过程文档与临时证据脚本：留本机备查，不进版本库
 #   （实测记录 docs/measurements/ 例外 —— 那是发版留档，要提交）
