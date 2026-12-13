@@ -442,13 +442,16 @@ check(
 /* ───────────────────────── ⑩ 走现有的保存通道 ───────────────────────── */
 
 const written = [];
+// ★ t58：开关保存成功后还会**刷新一次插件路由**（GET ?refresh=1）⇒ 给一个
+//   「刷新成功」的 fetch 替身（这条自检关心的是**写对了键与值**，不是路由）。
+const refreshOk = async () => ({ status: 200, json: async () => ({ ok: true }) });
 const saved = await saveNewToolResident({
   configForms: {
     get: () => ({
       set: async (key, value) => { written.push([key, value]); return true; },
     }),
   },
-}, false);
+}, false, { fetch: refreshOk });
 
 check(
   '⑩.1 开关走**现有的宿主表单通道**，写对了键与值',

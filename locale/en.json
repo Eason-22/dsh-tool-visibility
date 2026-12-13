@@ -20,6 +20,7 @@
   "saved": "Saved — it applies from the next turn",
   "savedLocal": "Saved (local config) — effective after the next DSH start",
   "saveFailed": "The deployment did not accept these values; they were left for you to correct.",
+  "savePartial": "Partially saved: the host wrote it, but the plugin data was not refreshed",
   "liveDataPending": "Live ownership data has not arrived yet (the page is still using the build-time snapshot) — wait for the page to finish loading before saving, otherwise the wrong ticks get written into your config",
   "liveDataDegraded": "Live ownership data was cleared by a downgrade (setRuntimeOwnership(null)) — let the page reload the live data before saving, otherwise the wrong ticks get written into your config",
   "liveDataReplaced": "Live ownership data arrived but was later replaced by the host with another copy (the host recomputed or rescanned the tool table) — let the page reload the live data before saving, otherwise the wrong ticks get written into your config",

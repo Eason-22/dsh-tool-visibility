@@ -24,11 +24,13 @@ import {
   pickOwnership,
   registerSettingsRoute,
   buildProvenance,
+  resolveSnapshotDir,
 } from '../lib/settings-route.js';
 import { LOCAL_CONFIG_KEYS } from '../lib/policy.js';
 import {
   SETTINGS_ROUTE_PATH as PAGE_ROUTE_PATH,
   saveResidentConfig,
+  saveNewToolResident,
   selectionFromConfig,
   fetchLiveOwnership,
   applyLiveOwnership,
@@ -967,9 +969,140 @@ async function runNameListMutations() {
       });
     }
 
+    // ⑯-M2 ★★ t58 F3：六条**复核 findings** 的变异 —— 拆掉修复必红。
+    //   ★ 锚点全部是**不含引号**的短字面量 ⇒ 不用为一堆转义发愁，也更好人工核对。
+    {
+      const pageFile = path.join(tmp, 'lib', 'settings-page.js');
+      const pagePristine = fs.readFileSync(pageFile, 'utf8');
+      // F1-M：共用实现里**不再刷新路由**（开关那条路径就又变回「表单 set 成功就 return」）。
+      const f1Mutated = pagePristine.replace(
+        '  const refreshed = await refreshSettingsSnapshot(ctx, options);',
+        '  const refreshed = { ok: true, reason: `变异：没刷新` };',
+      );
+      // F2-M：把「部分成功」改回「完全成功」。
+      const f2Mutated = pagePristine.replace(
+        '      ok: false,\n      partial: true,',
+        '      ok: true,\n      partial: false,',
+      );
+      results.push({
+        name: '⑯-M2 F1：开关那条路径不再走路由（表单成功就 return）',
+        applied: f1Mutated !== pagePristine,
+        run: () => {
+          fs.writeFileSync(pageFile, f1Mutated, 'utf8');
+          const r = runCopy();
+          fs.writeFileSync(pageFile, pagePristine, 'utf8');
+          return r;
+        },
+      });
+      results.push({
+        name: '⑯-M2 F2：把「部分成功」改回「完全成功」',
+        applied: f2Mutated !== pagePristine,
+        run: () => {
+          fs.writeFileSync(pageFile, f2Mutated, 'utf8');
+          const r = runCopy();
+          fs.writeFileSync(pageFile, pagePristine, 'utf8');
+          return r;
+        },
+      });
+      // R54-3-M：表单**写错值**（写进去的不是用户要的那个）⇒ 必红。
+      const f3Mutated = pagePristine.replace(
+        '        const accepted = await form.set(field, value);',
+        '        const accepted = await form.set(field, null);',
+      );
+      results.push({
+        name: '⑯-M2 R54-3：表单写进去的值被改错',
+        applied: f3Mutated !== pagePristine,
+        run: () => {
+          fs.writeFileSync(pageFile, f3Mutated, 'utf8');
+          const r = runCopy();
+          fs.writeFileSync(pageFile, pagePristine, 'utf8');
+          return r;
+        },
+      });
+      // R54-2-M：刷新改回 POST（一次保存写盘两次）⇒ 必红。
+      const f4bMutated = pagePristine.replace(
+        '  const refreshed = await refreshSettingsSnapshot(ctx, options);',
+        '  const refreshed = await saveResidentConfigViaRoute(ctx, values, options);',
+      );
+      results.push({
+        name: '⑯-M2 R54-2：刷新改回 POST（一次保存写盘两次）',
+        applied: f4bMutated !== pagePristine,
+        run: () => {
+          fs.writeFileSync(pageFile, f4bMutated, 'utf8');
+          const r = runCopy();
+          fs.writeFileSync(pageFile, pagePristine, 'utf8');
+          return r;
+        },
+      });
+    }
+    {
+      const routeFile2 = path.join(tmp, 'lib', 'settings-route.js');
+      const routePristine2 = fs.readFileSync(routeFile2, 'utf8');
+      // F4-M：不读宿主权威配置（回到路由内存里那份旧值）。
+      const f4Mutated = routePristine2.replace(
+        '    const raw = ctx?.fiber?.config ?? ctx?.config;',
+        '    const raw = null; // 变异：不读宿主权威配置',
+      );
+      // F5-M：快照不分实例槽（实例 B 拿到实例 A 的工具表）。
+      const f5Mutated = routePristine2.replace(
+        '    const entry = map[instanceId];',
+        '    const entry = Object.values(map)[0]; // 变异：不按实例隔离',
+      );
+      // F6-M：新鲜度冻结在写入时刻（一小时前的快照仍报新鲜）。
+      const f6Mutated = routePristine2.replace(
+        '          const fresh = ageMs !== null && ageMs <= SNAPSHOT_MAX_AGE_MS;',
+        '          const fresh = true; // 变异：新鲜度冻结在写入时刻',
+      );
+      // F7-M：没有明确 dataDir 也照默认目录写（假读数落进生产目录）。
+      const f7Mutated = routePristine2.replace(
+        'export function resolveSnapshotDir(ctx, options = {}) {',
+        'export function resolveSnapshotDir(ctx, options = {}) {\n  return resolveLocalDataDir(); // 变异：没有明确目录也写',
+      );
+      results.push({
+        name: '⑯-M2 F4：不读宿主权威配置（回到路由内存里那份）',
+        applied: f4Mutated !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, f4Mutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+      results.push({
+        name: '⑯-M2 F5：快照不分实例槽（实例 B 拿到实例 A 的表）',
+        applied: f5Mutated !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, f5Mutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+      results.push({
+        name: '⑯-M2 F6：新鲜度冻结在写入时刻',
+        applied: f6Mutated !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, f6Mutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+      results.push({
+        name: '⑯-M2 F7：没有明确 dataDir 也照默认目录写',
+        applied: f7Mutated !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, f7Mutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+      // R54-4-M：快照里**又存回配置值**（那道 valueKey 守卫的老路）⇒ 必红。
+      const f8Mutated = routePristine2.replace(
+        '      map[instanceId] = { ...nextEntry, at: new Date().toISOString() };',
+        '      map[instanceId] = { ...nextEntry, at: new Date().toISOString(), value: nextEntry.value ?? {} };',
+      );
+      results.push({
+        name: '⑯-M2 R54-4：快照里又存回配置值',
+        applied: f8Mutated !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, f8Mutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+      // R54-5-M：稳态**每次都重写**快照（回到「每次实时 GET 都写盘」）⇒ 必红。
+      const f9Mutated = routePristine2.replace(
+        '      if (same) return;',
+        '      if (false) return;',
+      );
+      results.push({
+        name: '⑯-M2 R54-5：稳态每次都重写快照',
+        applied: f9Mutated !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, f9Mutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+    }
+
     let bad = 0;
     console.log('');
-    console.log('== 变异自测：把「名单只有一份 / 保存时剔除陈旧名 / 优先级」改坏，看守卫会不会当场变红 ==');
+    console.log('== 变异自测：把「名单只有一份 / 保存时剔除陈旧名 / 优先级 / 复核 findings」改坏，看守卫会不会当场变红 ==');
     for (const item of results) {
       if (!item.applied) {
         console.log(`  [不过] ${item.name} —— 变异点没找到或命中不唯一（实现变了？先修变异脚本）`);
@@ -1125,10 +1258,15 @@ console.log('⑮ 口径自洽：namesFrom 与 namesLive 必须说同一件事');
   );
 }
 
-console.log('');
-console.log(failures === 0
-  ? '结论：PASS（路由注册 + 重试 + configEditor 写盘 + 如实报错 + 实时归属表 + 落盘兜底 + 页面分组 + 统计 全都对）'
-  : `结论：FAIL（${failures} 条断言没过）`);
+// ★★ 2026-12-13（t58 R54-6）：**结论行必须在 process.exit 之前打印** ——
+//   以前它在 ⑯ 断言**之前** ⇒ 真败时屏幕上先出现「结论：PASS」，退出码却是 1（看错）。
+//   现在：结论行挪到文件末尾（exit 之前），这里只留一个函数。
+const printConclusion = () => {
+  console.log('');
+  console.log(failures === 0
+    ? '结论：PASS（路由注册 + 重试 + configEditor 写盘 + 如实报错 + 实时归属表 + 落盘兜底 + 页面分组 + 统计 全都对）'
+    : `结论：FAIL（${failures} 条断言没过）`);
+};
 /* ── ⑯ 保存即快照（t52，用户报障）───────────────────────────────────────────
  * 症状：保存成功（走宿主表单通道）→ 重开设置页仍是旧值；用户再点保存就把旧值写回磁盘。
  * 判据（可判定）：POST 之后，**不带 ?refresh=1** 的 GET 必须返回刚保存的那份名单。
@@ -1150,7 +1288,10 @@ const snapGetRes = makeRes();
 handler(snapGetReq, snapGetRes);
 await tick();
 const snapBody = snapGetRes.json();
-check('⑯.2 GET（不刷新）返回的是**刚保存的**名单（不是启动那一刻的旧值）',
+// ★ R54-3：这条**只**证明「刚保存的值读得到」（那条 POST 已经把路由内存更新了 ⇒
+//   删掉整支快照分支它也 PASS）⇒ 名字改成它真正证明的事；
+//   「走的是快照」这件事由 ⑯.9 的 fromSnapshot 断言负责。
+check('⑯.2 GET（不刷新）读得到**刚保存的**名单（不是启动那一刻的旧值）',
   Array.isArray(snapBody?.value?.hiddenTools)
   && snapBody.value.hiddenTools.includes('snap_probe_tool'),
   JSON.stringify(snapBody?.value?.hiddenTools));
@@ -1158,19 +1299,43 @@ check('⑯.3 快照是单文件、落在夹具目录里（下次打开直接读�
   fs.existsSync(path.join(FIXTURE_DIR, 'settings-snapshot.json')),
   path.join(FIXTURE_DIR, 'settings-snapshot.json'));
 
-// ⑯.4 ★ 真 bug 的那条路：**宿主表单通道保存成功后，必须再走一次插件路由**。
+// ⑯.4 ★ 真 bug 的那条路：**宿主表单通道保存成功后，必须刷新一次插件路由**。
 //   以前表单 set() 成功就直接 return ⇒ 没人更新路由那份数据 ⇒ 页面重开读到旧值，
 //   用户再点保存就把旧值写回磁盘（偏好被真的吃掉）。
+//   ★★ t58 R54-2：刷新**改调 GET ?refresh=1**（不再 POST）⇒ 一次保存只写盘一次。
 const formCalls = [];
-const formCtx = { configForms: { get: () => ({ set: async () => true }) } };
+const formSets = [];
+const formCtx = {
+  configForms: {
+    get: () => ({
+      set: async (field, value) => {
+        formSets.push({ field, value });
+        return true;
+      },
+    }),
+  },
+};
 const formFetch = async (url, init) => {
   formCalls.push({ url, init });
   return { status: 200, json: async () => ({ ok: true, value: { hiddenTools: [] } }) };
 };
 const formSave = await saveResidentConfig(formCtx, { packages: [], tools: [] }, { fetch: formFetch });
-check('⑯.4 表单通道保存成功后**还要走一次插件路由**（否则重开读到旧值）',
+check('⑯.4 表单通道保存成功后**还要刷新一次插件路由**（否则重开读到旧值）',
   formSave.ok === true && formSave.channel === 'config-form' && formCalls.length >= 1,
   `channel=${formSave.channel} 路由调用=${formCalls.length}`);
+// ★★ R54-3：钉住**请求带的值**（不是「发过请求」就算数）。
+check('⑯.4c ★★ 刷新请求**不带配置值**（是 GET ⇒ 一次保存只写盘一次）',
+  formCalls.length === 1
+  && String(formCalls[0]?.url || '').includes('/dsh-tool-visibility/settings')
+  && String(formCalls[0]?.url || '').includes('refresh=1')
+  && (formCalls[0]?.init?.method || 'GET').toUpperCase() === 'GET'
+  && !formCalls[0]?.init?.body,
+  `url=${formCalls[0]?.url} method=${formCalls[0]?.init?.method} body=${formCalls[0]?.init?.body}`);
+check('⑯.4d ★★ 表单**写进去的值**是对的（钉住值，不是「调过就行」）',
+  formSets.length === 1
+  && formSets[0].field === 'hiddenTools'
+  && Array.isArray(formSets[0].value),
+  JSON.stringify(formSets));
 
 /* ── ⑯.5~⑯.9 优先级 + 首屏（t52，用户报障）─────────────────────────────────
  * 症状二：用户把工具取消勾选并保存 ⇒ 重开设置页又变回勾上。
@@ -1241,9 +1406,24 @@ check('⑯.8 ★ 路由载荷带着「以前见过」的历史（页面才判得
     prev: pickedHistory.previousToolNames,
   }));
 
+// ★ 自带一条路由（不依赖主路由那份槽位）：别的实例写快照会把旧槽位挤掉
+//   （快照只保留最近几份实例）⇒ 主路由那份可能已经不在了。
+const firstPaintRoute = registerSettingsRoute({
+  ctx: makeHost({ toolNames: LIVE_TOOLS }).ctx,
+  current: {},
+  packageName: 'dsh-tool-visibility',
+  dataDir: FIXTURE_DIR,
+  instanceId: 'dtv-first-paint',
+  getOwnership: () => FAKE_LIVE,
+});
+// 先现场重建一次（写快照）⇒ 紧接着的普通 GET 才是「快照秒回」这一路。
+const fpSeedReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings?refresh=1' });
+const fpSeedRes = makeRes();
+firstPaintRoute.handler(fpSeedReq, fpSeedRes);
+await tick();
 const firstPaintReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings' });
 const firstPaintRes = makeRes();
-handler(firstPaintReq, firstPaintRes);
+firstPaintRoute.handler(firstPaintReq, firstPaintRes);
 await tick();
 const firstPaint = firstPaintRes.json();
 check('⑯.9 ★ 首屏不空白：不刷新也立刻回一份带工具名单的载荷（页面不必等实时扫描）',
@@ -1278,12 +1458,12 @@ const liveCfgRes = makeRes();
 liveCfgRoute.handler(liveCfgReq, liveCfgRes);
 await tick();
 const liveCfgBody = liveCfgRes.json();
-check('⑯.10 ★★★ 路由回的是**宿主此刻生效**那份配置（不是装载那一刻的）',
+check('⑯.12 ★★★ 路由回的是**宿主此刻生效**那份配置（不是装载那一刻的）',
   Array.isArray(liveCfgBody?.value?.hiddenTools)
   && liveCfgBody.value.hiddenTools.includes('live_config_tool')
   && !liveCfgBody.value.hiddenTools.includes('startup_tool'),
   JSON.stringify(liveCfgBody?.value?.hiddenTools));
-check('⑯.10b ★ 「新出现的工具默认」那个开关也读**活值**（不是装载时那份）',
+check('⑯.12b ★ 「新出现的工具默认」那个开关也读**活值**（不是装载时那份）',
   liveCfgBody?.value?.defaultNewToolResident === false,
   JSON.stringify(liveCfgBody?.value?.defaultNewToolResident));
 
@@ -1300,4 +1480,248 @@ check('⑯.11 ★ 载荷里的 ownership 带着历史四件（页面判「新出
     prev: liveCfgBody?.ownership?.previousToolNames,
   }));
 
+/* ── ⑯.4b / ⑯.10~⑯.16 复核 findings（t58 F1~F7）───────────────────────────
+ * 复核人用探针实测到的六条（本轮必修）：
+ *   F1（high）开关那条保存路径**没有**再走一次插件路由 ⇒ 快照里开关还是旧值。
+ *   F2（high）表单成功 + 路由失败被吞掉 ⇒ 仍报 ok:true（界面显示「已保存」）。
+ *   F3（medium）上面两条没有断言 ⇒ 以后不会红。
+ *   F4（blocker）快照分支返回的是**路由内存里的旧值**，不是宿主权威那份。
+ *   F5（high）快照**不按实例隔离** ⇒ 实例 B 拿到实例 A 的工具表。
+ *   F6（high）新鲜度**冻结在写入时刻** ⇒ 一小时后的快照仍报 fresh。
+ *   F7（blocker）**没有明确 dataDir 时也写盘** ⇒ 假读数落进生产目录。
+ */
+console.log('');
+console.log('⑯.4b / ⑯.10~⑯.16 复核 findings（F1~F7）');
+
+// ── ⑯.4b：开关那条保存路径**也要**刷新一次插件路由（F1） ──────────────────
+const switchCalls = [];
+const switchSets = [];
+const switchCtx = {
+  configForms: {
+    get: () => ({
+      set: async (field, value) => {
+        switchSets.push({ field, value });
+        return true;
+      },
+    }),
+  },
+};
+const switchFetch = async (url, init) => {
+  switchCalls.push({ url, init });
+  return { status: 200, json: async () => ({ ok: true, value: { defaultNewToolResident: false } }) };
+};
+const switchSave = await saveNewToolResident(switchCtx, false, { fetch: switchFetch });
+check('⑯.4b ★★ 开关那条保存路径**也要**刷新一次插件路由（否则重开看到旧开关）',
+  switchSave.ok === true && switchSave.channel === 'config-form' && switchCalls.length >= 1,
+  `channel=${switchSave.channel} 路由调用=${switchCalls.length}`);
+// ★★ R54-3：钉住**写进去的值**（开关那个键 + 那个值）。
+check('⑯.4b2 ★★ 表单写进去的是**开关那个键 + 那个值**（不是别的东西）',
+  switchSets.length === 1
+  && switchSets[0].field === 'defaultNewToolResident'
+  && switchSets[0].value === false,
+  JSON.stringify(switchSets));
+
+// ── ⑯.10：表单接受 + 路由抛错 ⇒ **不许**报完全成功（F2） ────────────────────
+const failCalls = [];
+const failCtx = { configForms: { get: () => ({ set: async () => true }) } };
+const failFetch = async (url, init) => {
+  failCalls.push({ url, init });
+  throw new Error('route down');
+};
+const failSave = await saveResidentConfig(failCtx, { packages: [], tools: [] }, { fetch: failFetch });
+check('⑯.10 ★★ 表单接受但路由失败 ⇒ **不许**报完全成功（要如实报部分成功）',
+  failSave.ok !== true && failSave.partial === true,
+  JSON.stringify(failSave));
+const failSwitch = await saveNewToolResident(failCtx, false, { fetch: failFetch });
+check('⑯.10b ★★ 开关那条路径也一样（表单写了、路由没刷新 ⇒ 部分成功）',
+  failSwitch.ok !== true && failSwitch.partial === true,
+  JSON.stringify(failSwitch));
+
+// ── ⑯.13：快照分支返回**宿主权威**那份配置（F4 blocker） ────────────────────
+const F4_HOST_VALUE = 'host_new_value';
+const F4_STARTUP_VALUE = 'startup_old_value';
+const f4Host = makeHost({ toolNames: LIVE_TOOLS });
+// ★ cordis 把插件的**原始配置**挂在 fiber 上（volatile 叶子是 { get() } 盒子）。
+f4Host.ctx.fiber.config = {
+  hiddenTools: { get: () => [F4_HOST_VALUE] },
+  defaultNewToolResident: { get: () => false },
+};
+const f4Route = registerSettingsRoute({
+  ctx: f4Host.ctx,
+  // ← 装载那一刻那份（旧的）：页面**不许**回它。
+  current: { hiddenTools: [F4_STARTUP_VALUE], defaultNewToolResident: true },
+  packageName: 'dsh-tool-visibility',
+  dataDir: FIXTURE_DIR,
+  getOwnership: () => FAKE_LIVE,
+});
+const f4SeedReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings?refresh=1' });
+const f4SeedRes = makeRes();
+f4Route.handler(f4SeedReq, f4SeedRes);
+await tick();
+const f4Req = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings' });
+const f4Res = makeRes();
+f4Route.handler(f4Req, f4Res);
+await tick();
+const f4Body = f4Res.json();
+check('⑯.13 ★★★ 快照分支返回的是**宿主权威**那份配置（不是路由内存里的旧值）',
+  f4Body.fromSnapshot === true
+  && Array.isArray(f4Body.value?.hiddenTools)
+  && f4Body.value.hiddenTools.includes(F4_HOST_VALUE)
+  && !f4Body.value.hiddenTools.includes(F4_STARTUP_VALUE),
+  JSON.stringify({ fromSnapshot: f4Body.fromSnapshot, value: f4Body.value?.hiddenTools }));
+check('⑯.13b ★★ 保存后**写盘的不是旧值**（快照里不留配置值 ⇒ 不可能写旧值）',
+  (() => {
+    try {
+      const raw = fs.readFileSync(path.join(FIXTURE_DIR, 'settings-snapshot.json'), 'utf8');
+      return !raw.includes(F4_STARTUP_VALUE);
+    } catch {
+      return false;
+    }
+  })(),
+  '快照文件里出现了旧值');
+
+// ── ⑯.14：快照**按实例隔离**（F5 high） ─────────────────────────────────────
+const INSTANCE_A = 'dtv-instance-a';
+const INSTANCE_B = 'dtv-instance-b';
+const ownA = { ...FAKE_LIVE, hostToolNames: ['a_only_tool'] };
+const ownB = { ...FAKE_LIVE, hostToolNames: ['b_only_tool'] };
+const routeA = registerSettingsRoute({
+  // ★ 名单来自**宿主的工具视图**（不是 getOwnership）⇒ 两个实例给不同的工具表。
+  ctx: makeHost({ toolNames: ['a_only_tool'] }).ctx,
+  current: {},
+  packageName: 'dsh-tool-visibility',
+  dataDir: FIXTURE_DIR,
+  instanceId: INSTANCE_A,
+  getOwnership: () => ownA,
+});
+const aSeedReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings?refresh=1' });
+const aSeedRes = makeRes();
+routeA.handler(aSeedReq, aSeedRes);
+await tick();
+const routeB = registerSettingsRoute({
+  ctx: makeHost({ toolNames: ['b_only_tool'] }).ctx,
+  current: {},
+  packageName: 'dsh-tool-visibility',
+  dataDir: FIXTURE_DIR,
+  instanceId: INSTANCE_B,
+  getOwnership: () => ownB,
+});
+const bReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings' });
+const bRes = makeRes();
+routeB.handler(bReq, bRes);
+await tick();
+const bBody = bRes.json();
+check('⑯.14 ★★ 快照**按实例隔离**：实例 B 不许拿到实例 A 的工具表',
+  bBody.fromSnapshot !== true
+  && !(bBody.ownership?.hostToolNames || []).includes('a_only_tool')
+  && (bBody.ownership?.hostToolNames || []).includes('b_only_tool'),
+  JSON.stringify({ fromSnapshot: bBody.fromSnapshot, names: bBody.ownership?.hostToolNames }));
+
+// ── ⑯.15：新鲜度**读时重算**（F6 high） ─────────────────────────────────────
+const snapshotPath = path.join(FIXTURE_DIR, 'settings-snapshot.json');
+{
+  const snapBody = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
+  const key = Object.keys(snapBody.instances || {})[0];
+  if (key) {
+    snapBody.instances[key].at = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    fs.writeFileSync(snapshotPath, JSON.stringify(snapBody), 'utf8');
+    const freshReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings' });
+    const freshRes = makeRes();
+    const freshRoute = registerSettingsRoute({
+      ctx: makeHost({ toolNames: LIVE_TOOLS }).ctx,
+      current: {},
+      packageName: 'dsh-tool-visibility',
+      dataDir: FIXTURE_DIR,
+      instanceId: key,
+      getOwnership: () => ownA,
+    });
+    freshRoute.handler(freshReq, freshRes);
+    await tick();
+    const freshBody = freshRes.json();
+    check('⑯.15 ★★ 新鲜度**读时重算**（一小时前的快照 ⇒ 不新鲜）',
+      freshBody.snapshotFresh === false
+      && typeof freshBody.snapshotAgeMs === 'number'
+      && freshBody.snapshotAgeMs >= 60 * 60 * 1000 - 5000,
+      JSON.stringify({ fresh: freshBody.snapshotFresh, age: freshBody.snapshotAgeMs }));
+  } else {
+    check('⑯.15 ★★ 新鲜度**读时重算**（一小时前的快照 ⇒ 不新鲜）', false, '快照里没有实例槽位');
+  }
+}
+
+// ── ⑯.16：没有明确 dataDir ⇒ **一个字都不写**（F7 blocker） ──────────────────
+{
+  const homeBackup = process.env.DSH_HOME;
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-no-datadir-'));
+  process.env.DSH_HOME = fakeHome;
+  try {
+    const prodDir = path.join(fakeHome, 'storages', 'dsh-tool-visibility');
+    const noDirRoute = registerSettingsRoute({
+      ctx: makeHost({ toolNames: LIVE_TOOLS }).ctx,
+      current: {},
+      packageName: 'dsh-tool-visibility',
+      // ★ 故意**不给 dataDir** ⇒ 不得写任何盘。
+      getOwnership: () => FAKE_LIVE,
+    });
+    const noDirReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings?refresh=1' });
+    const noDirRes = makeRes();
+    noDirRoute.handler(noDirReq, noDirRes);
+    await tick();
+    check('⑯.16 ★★★ 没有明确 dataDir ⇒ **一个字都不写**（连默认目录都不许碰）',
+      !fs.existsSync(path.join(prodDir, 'settings-snapshot.json'))
+      && resolveSnapshotDir(noDirRoute.ctx, {}) === null,
+      `生产目录里出现了快照文件：${fs.existsSync(path.join(prodDir, 'settings-snapshot.json'))}`);
+  } finally {
+    if (homeBackup === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = homeBackup;
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+}
+
+// ── ⑯.17（R54-4）：快照里**不许存配置值** ──────────────────────────────────
+//   以前快照存着 hiddenTools/defaultNewToolResident，还要靠 valueKey 比对
+//   「它是不是此刻生效的那份」⇒ 两道守卫都可能被拆掉而不红。
+//   ⇒ 现在**快照里根本没有配置值**（配置一律现问宿主）⇒ 结构上不可能是旧值。
+check('⑯.17 ★★★ 快照里**没有配置值**（配置一律现问宿主 ⇒ 不可能是旧值）',
+  (() => {
+    try {
+      const raw = fs.readFileSync(path.join(FIXTURE_DIR, 'settings-snapshot.json'), 'utf8');
+      const body = JSON.parse(raw);
+      const entries = Object.values(body.instances || {});
+      return entries.length > 0 && entries.every((entry) => entry.value === undefined);
+    } catch {
+      return false;
+    }
+  })(),
+  '快照里还有 value 字段');
+
+// ── ⑯.18（R54-5）：稳态**零写入**（内容没变就不重写快照） ──────────────────
+{
+  const snapPath = path.join(FIXTURE_DIR, 'settings-snapshot.json');
+  const rawBefore = fs.existsSync(snapPath) ? fs.readFileSync(snapPath, 'utf8') : '';
+  const steadyRoute = registerSettingsRoute({
+    ctx: makeHost({ toolNames: LIVE_TOOLS }).ctx,
+    current: {},
+    packageName: 'dsh-tool-visibility',
+    dataDir: FIXTURE_DIR,
+    instanceId: 'dtv-steady-state',
+    getOwnership: () => FAKE_LIVE,
+  });
+  // ① 先现场重建一次（写一份快照）。
+  const steadySeedReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings?refresh=1' });
+  const steadySeedRes = makeRes();
+  steadyRoute.handler(steadySeedReq, steadySeedRes);
+  await tick();
+  const rawAfterSeed = fs.readFileSync(snapPath, 'utf8');
+  // ② 再来一次**内容完全一样**的实时 GET ⇒ 快照文件一个字节都不许动。
+  const steadyReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings?refresh=1' });
+  const steadyRes = makeRes();
+  steadyRoute.handler(steadyReq, steadyRes);
+  await tick();
+  const rawAfterSteady = fs.readFileSync(snapPath, 'utf8');
+  check('⑯.18 ★★ 稳态**零写入**（内容没变 ⇒ 快照文件一个字节都不许动）',
+    rawAfterSeed !== rawBefore && rawAfterSteady === rawAfterSeed,
+    `写入前=${rawBefore.length} 字节，写入后=${rawAfterSeed.length} 字节，再来一次=${rawAfterSteady.length} 字节`);
+}
+
+printConclusion();
 process.exit(failures === 0 ? 0 : 1);

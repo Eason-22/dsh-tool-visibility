@@ -153,7 +153,10 @@ const guard2 = liveOwnershipGuard();
 check('②.2 实时数据到了 ⇒ 闸放行', guard2.ok === true, 'ok=true', `ok=${guard2.ok}（${guard2.reason}）`);
 
 const before2 = writes.length;
-const r2 = await saveResidentConfigGuarded(ctx, selection, { write: fallbackWrite });
+// ★ t58：保存成功后还会**刷新一次插件路由**（GET ?refresh=1）⇒ 这里给一个
+//   「刷新成功」的 fetch 替身（这条自检关心的是**保存闸**，不是路由）。
+const refreshOk = async () => ({ status: 200, json: async () => ({ ok: true }) });
+const r2 = await saveResidentConfigGuarded(ctx, selection, { write: fallbackWrite, fetch: refreshOk });
 check('②.3 能正常保存（走宿主表单那条路）',
   r2.ok === true && r2.channel === 'config-form', 'ok=true channel=config-form', `${r2.ok} / ${r2.channel} / ${r2.reason}`);
 check('②.4 真的写进去了（新口径只有收起名单这一个键）',

@@ -61,6 +61,8 @@ import {
   renderToHtml,
   summarize,
   selectionFromConfig,
+  saveResidentConfig,
+  saveNewToolResident,
   PAGE_COPY,
 } from '../lib/settings-page.js';
 
@@ -1407,5 +1409,46 @@ check('⑰.3 ★★ 页面与判定层是同一份实现（收起名单逐名相
   JSON.stringify([...prioDefaultOff.hiddenTools].sort()) === JSON.stringify([...prioJudged.hiddenTools].sort()),
   `页面=${JSON.stringify([...prioDefaultOff.hiddenTools].sort())}；判定层=${JSON.stringify([...prioJudged.hiddenTools].sort())}`);
 
+/* ── ⑱ 两条保存路径共用一个实现 + 路由失败不得报完全成功（t58 F1/F2）─────────
+ * 症状：用户改「新出现的工具默认」开关并保存 ⇒ 重开看到**旧开关**（偏好被吃掉）；
+ *       而表单成功、路由失败时界面照样显示「已保存」。
+ * 判据：① 两条路径都走**同一个**实现（saveViaHostForm）；
+ *       ② 开关那条路径表单成功后**必须**触发一次路由；
+ *       ③ 路由失败 ⇒ 返回值必须带 partial（不许报完全成功）。
+ */
+console.log('');
+console.log('⑱ 两条保存路径共用一个实现；路由失败不得报完全成功');
+
+const switchRouteCalls = [];
+const saveCtx = { configForms: { get: () => ({ set: async () => true }) } };
+const switchSave = await saveNewToolResident(saveCtx, false, {
+  fetch: async (url, init) => {
+    switchRouteCalls.push({ url, init });
+    return { status: 200, json: async () => ({ ok: true, value: { defaultNewToolResident: false } }) };
+  },
+});
+check('⑱.1 ★★ 开关那条路径表单成功后**也**触发了插件路由（一次）',
+  switchSave.ok === true && switchRouteCalls.length === 1,
+  `路由调用=${switchRouteCalls.length}，结果=${JSON.stringify(switchSave)}`);
+
+const brokenSave = await saveResidentConfig(saveCtx, { packages: [], tools: [] }, {
+  fetch: async () => { throw new Error('route down'); },
+});
+check('⑱.2 ★★ 表单成功但路由失败 ⇒ **不许**报完全成功（要带 partial）',
+  brokenSave.ok !== true && brokenSave.partial === true,
+  JSON.stringify(brokenSave));
+const brokenSwitch = await saveNewToolResident(saveCtx, false, {
+  fetch: async () => { throw new Error('route down'); },
+});
+check('⑱.3 ★★ 开关那条路径也一样（表单写了、路由没刷新 ⇒ 部分成功）',
+  brokenSwitch.ok !== true && brokenSwitch.partial === true,
+  JSON.stringify(brokenSwitch));
+
+// ★ 源码级：两条路径**共用** saveViaHostForm（一个决定只留一条路，AGENTS §14）。
+const pageSource = fs.readFileSync(path.join(REPO, 'lib', 'settings-page.js'), 'utf8');
+const sharedCalls = pageSource.split('saveViaHostForm(ctx, {').length - 1;
+check('⑱.4 ★ 两条保存路径**共用**同一个实现（saveViaHostForm 被两处调用）',
+  sharedCalls === 2,
+  `saveViaHostForm(ctx, { … }) 出现 ${sharedCalls} 次（期望 2）`);
 console.log('');
 finish('test/settings-payload.test.mjs');

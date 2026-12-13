@@ -84,7 +84,10 @@ const ctxFormOk = {
   fiber: { entry: 'dsh-tool-visibility' },
   get: () => undefined,
 };
-const okResult = await saveResidentConfig(ctxFormOk, selection);
+// ★ t58：表单成功之后还会**刷新一次插件路由**（GET ?refresh=1）⇒ 给一个
+//   「刷新成功」的 fetch 替身（这条自检关心的是 reason，不是路由）。
+const refreshOk = async () => ({ status: 200, json: async () => ({ ok: true }) });
+const okResult = await saveResidentConfig(ctxFormOk, selection, { fetch: refreshOk });
 check('宿主表单接受时判成功且 channel=config-form',
   okResult.ok === true && okResult.channel === 'config-form', JSON.stringify(okResult));
 
