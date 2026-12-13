@@ -32,6 +32,7 @@ import {
   saveResidentConfig,
   saveNewToolResident,
   selectionFromConfig,
+  selectionToConfig,
   fetchLiveOwnership,
   applyLiveOwnership,
   getOwnershipSource,
@@ -1025,6 +1026,17 @@ async function runNameListMutations() {
         '        const accepted = await form.set(field, value);',
         '        const accepted = await form.set(field, null);',
       );
+      // t59-M2：把要写进表单的名单换成空数组（M-K 类：值在链路中间被换掉）
+      //   ⇒ ⑯.4e「逐名相同」必红。
+      const t59bMutated = pagePristine.replace(
+        '        const accepted = await form.set(field, value);',
+        '        const accepted = await form.set(field, Array.isArray(value) ? [] : value); // 变异：名单被换空',
+      );
+      results.push({
+        name: '⑯-M2 t59-b：写进表单的名单被换成空数组（M-K 类）',
+        applied: t59bMutated !== pagePristine,
+        run: () => { fs.writeFileSync(pageFile, t59bMutated, 'utf8'); const r = runCopy(); fs.writeFileSync(pageFile, pagePristine, 'utf8'); return r; },
+      });
       results.push({
         name: '⑯-M2 R54-3：表单写进去的值被改错',
         applied: f3Mutated !== pagePristine,
@@ -1124,6 +1136,17 @@ async function runNameListMutations() {
         name: '⑯-M2 F4：快照分支改回 pick(snap.value)（不回宿主权威值）',
         applied: f12Mutated !== routePristine2,
         run: () => { fs.writeFileSync(routeFile2, f12Mutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+      // t59-M1：去掉「快照必须属于此刻这份配置」那道校验
+      //   ⇒ 配置变了还拿旧快照糊弄 ⇒ ⑯.20b 必红。
+      const t59aMutated = routePristine2.replace(
+        '        if (snap && snap.ownership && snap.configKey === liveKey) {',
+        '        if (snap && snap.ownership) { // 变异：不看配置指纹',
+      );
+      results.push({
+        name: '⑯-M2 t59-a：快照不校验配置指纹（配置变了还拿旧快照）',
+        applied: t59aMutated !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, t59aMutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
       });
       // R54-5-M：稳态**每次都重写**快照（回到「每次实时 GET 都写盘」）⇒ 必红。
       const f9Mutated = routePristine2.replace(
@@ -1383,6 +1406,17 @@ check('⑯.4d ★★ 表单**写进去的值**是对的（钉住值，不是「�
   && formSets[0].field === 'hiddenTools'
   && Array.isArray(formSets[0].value),
   JSON.stringify(formSets));
+// ★★ t59（契约「⑯.4 必须钉住请求带的值，让它能抓住 M-K 这类改动」）：
+//   上面那条只钉了「是个数组」。这里钉**逐名相同** —— 写进去的必须就是
+//   这次选择**算出来的那份收起名单**（把名单换成别的、换成空数组、或只留一部分 ⇒ 必红）。
+{
+  const expectedHidden = selectionToConfig({ packages: [], tools: [] }).hiddenTools;
+  const actualHidden = formSets[0]?.value;
+  check('⑯.4e ★★★ 写进去的名单与「这次选择算出来的那份」**逐名相同**（M-K 类改动必红）',
+    Array.isArray(actualHidden)
+    && JSON.stringify(actualHidden) === JSON.stringify(expectedHidden),
+    JSON.stringify({ expected: expectedHidden?.length, actual: actualHidden?.length, same: JSON.stringify(actualHidden) === JSON.stringify(expectedHidden) }));
+}
 
 /* ── ⑯.5~⑯.9 优先级 + 首屏（t52，用户报障）─────────────────────────────────
  * 症状二：用户把工具取消勾选并保存 ⇒ 重开设置页又变回勾上。
@@ -1795,5 +1829,58 @@ check('⑯.17 ★★★ 快照里**没有配置值**（配置一律现问宿主 
     && Array.isArray(f4bBody.value?.hiddenTools),
     JSON.stringify(f4bBody.value));
 }
+// ── ⑯.20（t59）：两次 GET 之间宿主活配置变了 ⇒ 第二次**不得**用快照 ──────────
+//   快照里的工具表是按**某一份配置**算出来的；配置一变，那份表就可能不对了。
+//   以前只要「本实例有快照」就直接用 ⇒ 改了配置还拿旧表糊弄。
+//   现在快照带 configKey（配置指纹），对不上就现场重建。
+console.log('');
+console.log('⑯.20 快照必须属于此刻这份配置（配置变了就不算数）');
+{
+  const cfgHost = makeHost({ toolNames: LIVE_TOOLS });
+  cfgHost.ctx.fiber.config = {
+    hiddenTools: { get: () => ['cfg_v1_tool'] },
+    defaultNewToolResident: { get: () => true },
+  };
+  const cfgRoute = registerSettingsRoute({
+    ctx: cfgHost.ctx,
+    current: {},
+    packageName: 'dsh-tool-visibility',
+    dataDir: FIXTURE_DIR,
+    instanceId: 'dtv-config-change',
+    getOwnership: () => FAKE_LIVE,
+  });
+  // ① 先现场重建一次（快照记下「v1 这份配置」）。
+  const cfgSeedReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings?refresh=1' });
+  const cfgSeedRes = makeRes();
+  cfgRoute.handler(cfgSeedReq, cfgSeedRes);
+  await tick();
+  // ② 配置没变 ⇒ 第二次应该命中快照（首屏秒回那一路，不能被误伤）。
+  const cfgSameReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings' });
+  const cfgSameRes = makeRes();
+  cfgRoute.handler(cfgSameReq, cfgSameRes);
+  await tick();
+  check('⑯.20a 配置没变 ⇒ 仍然命中快照（秒回那一路没被误伤）',
+    cfgSameRes.json().fromSnapshot === true,
+    JSON.stringify({ fromSnapshot: cfgSameRes.json().fromSnapshot }));
+  // ③ 宿主活配置变了一把（用户改了收起名单）。
+  cfgHost.ctx.fiber.config = {
+    hiddenTools: { get: () => ['cfg_v2_tool'] },
+    defaultNewToolResident: { get: () => false },
+  };
+  const cfgChangedReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings' });
+  const cfgChangedRes = makeRes();
+  cfgRoute.handler(cfgChangedReq, cfgChangedRes);
+  await tick();
+  const cfgChangedBody = cfgChangedRes.json();
+  check('⑯.20b ★★ 两次 GET 之间宿主配置变了 ⇒ 第二次**不得**用快照（必须现场重建）',
+    cfgChangedBody.fromSnapshot !== true,
+    JSON.stringify({ fromSnapshot: cfgChangedBody.fromSnapshot }));
+  check('⑯.20c ★★ 重建后回的是**新配置**（不是快照里那份旧的）',
+    Array.isArray(cfgChangedBody.value?.hiddenTools)
+    && cfgChangedBody.value.hiddenTools.includes('cfg_v2_tool')
+    && !cfgChangedBody.value.hiddenTools.includes('cfg_v1_tool'),
+    JSON.stringify(cfgChangedBody.value?.hiddenTools));
+}
+
 printConclusion();
 process.exit(failures === 0 ? 0 : 1);
