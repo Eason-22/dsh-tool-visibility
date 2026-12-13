@@ -815,7 +815,10 @@ console.log('⑫ 宿主已准入（peer 在手）时，两条路由都不再问�
 //   （路由默认策略 'required' ⇒ 必须有一个活着的 Peer 才轮到 handler），
 //   并把那个 Peer 作为**第三个参数**递给 handler ⇒ 手上有 peer = 宿主已经放行。
 //
-// ★★ 2026-12-13 真机定位到的**真因**（不是「请求形状不对」）：
+// ★★ 2026-12-13 真机定位到的**根因**（不是「请求形状不对」）：
+//   插件第二次去问宿主那道闸 ⇒ 宿主 0.3.0 的那道闸从插件作用域调不通（cordis 的 inject 错）
+//   ⇒ 包装器 fail-closed ⇒ 403。**真机那次的原始异常栈逐字记在
+//   docs/measurements/2026-12-13-403取证.md**（机器/时刻/请求事实/复现步骤）。
 //   插件**第二次**去问宿主那道闸（`connection.admit(request)`）时，宿主抛了：
 //     Error: cannot get property "connection.authentication" without inject
 //       at Proxy.admit (dsh-client-connection/lib/index.js:422)
@@ -825,7 +828,9 @@ console.log('⑫ 宿主已准入（peer 在手）时，两条路由都不再问�
 //   ⇒ 结论：**宿主已经准入过的请求，根本不该再问第二遍** —— 手里有 peer 就直接放行。
 //   ⇒ 这条断言就是把「第二次调用会抛」这件事钉住：假宿主让 admit 抛同一个错，
 //     有 peer ⇒ 200（没问）；没 peer ⇒ 403（问了、抛了、fail-closed）。
-const THROW_TEXT = 'cannot get property "connection.authentication" without inject';
+// ★ 这是**机制模拟**，不是「真机根因的证据」：这里只验证「闸抛错 ⇒ fail-closed」。
+//   真机那次抛的**原始异常栈**（逐字）记在 docs/measurements/2026-12-13-403取证.md。
+const ADMIT_THROWS_MESSAGE = 'cannot get property "connection.authentication" without inject';
 
 // ① 统计路由：peer 在手 ⇒ 即使宿主那道闸会抛/会拒，也照样放行（200）。
 const statsPeerHost = makeStatsHost({ lock: 'old', gate: () => 403 });
@@ -861,23 +866,24 @@ check('⑫.3b ★ 没有 peer 时设置路由仍走门锁（403）',
   settingsNoPeerRes.statusCode === 403 && settingsNoPeerRes.json().error === 'host-rejected',
   `${settingsNoPeerRes.statusCode} ${settingsNoPeerRes.body}`);
 
-// ④ ★★ 真因那条：宿主那道闸在**插件这边**调不通（admit 抛 cordis 的 inject 错）。
+// ④ ★★ 机制那条：宿主那道闸在**插件这边**调不通（admit 抛 cordis 的 inject 错）——
+//    下面是**机制模拟**（真机原文见 docs/measurements/2026-12-13-403取证.md）。
 //   · 有 peer ⇒ 不问 ⇒ 200（哪怕那道闸一调就抛）。
 //   · 没 peer ⇒ 问了 ⇒ 抛 ⇒ fail-closed ⇒ 403。
 const throwingHost = makeHost({
   lock: 'new',
-  gate: () => { throw new Error(THROW_TEXT); },
+  gate: () => { throw new Error(ADMIT_THROWS_MESSAGE); },
 });
 const throwingHandler = mount(throwingHost);
 const throwingPeerReq = makeReq({ method: 'GET', headers: {} });
 const throwingPeerRes = makeRes();
 throwingHandler(throwingPeerReq, throwingPeerRes, { id: 'fixture-peer' });
 await tick();
-check('⑫.4 ★★ 宿主那道闸在插件这边会抛（真机同款错）时，有 peer 仍然 200（没问第二遍）',
+check('⑫.4 ★★ 模拟「闸抛错」时，有 peer 仍然 200（压根没问第二遍）',
   throwingPeerRes.statusCode === 200 && throwingPeerRes.json().ok === true,
   `${throwingPeerRes.statusCode} ${throwingPeerRes.body}`);
 const throwingNoPeerRes = await get(throwingHandler);
-check('⑫.4b ★★ 没有 peer 时：闸抛错 ⇒ fail-closed ⇒ 403（不是放行）',
+check('⑫.4b ★★ 模拟「闸抛错」且没有 peer ⇒ fail-closed ⇒ 403（不是放行）',
   throwingNoPeerRes.statusCode === 403 && throwingNoPeerRes.json().error === 'host-rejected',
   `${throwingNoPeerRes.statusCode} ${throwingNoPeerRes.body}`);
 
