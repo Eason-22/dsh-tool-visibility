@@ -70,7 +70,7 @@ const isolated = createIsolatedHome();
 for (const name of files) {
   const started = Date.now();
   const result = spawnSync(process.execPath, [path.join(SCRIPT_DIR, name)], {
-    encoding: 'utf8',
+          windowsHide: true,encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
     env: isolated.env,          // ★ 自检在隔离的 DSH_HOME 里跑（机制 A 的落地点）
   });

@@ -31,7 +31,7 @@ let failures = 0;
 for (const file of FILES) {
   const target = path.join(ROOT, file);
   try {
-    execFileSync(process.execPath, ['--check', target], { stdio: 'pipe' });
+    execFileSync(process.execPath, ['--check', target], { windowsHide: true, stdio: 'pipe' });
     console.log(`PASS  node --check ${file}`);
   } catch (error) {
     failures += 1;

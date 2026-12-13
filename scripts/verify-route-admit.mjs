@@ -922,7 +922,7 @@ for (const rel of childScripts) {
   const file = path.join(REPO, rel);
   if (!fs.existsSync(file)) { childResults.push({ rel, ok: false, note: '脚本不存在' }); continue; }
   try {
-    execFileSync(process.execPath, [file], { cwd: REPO, stdio: 'pipe', timeout: 120000 });
+    execFileSync(process.execPath, [file], { windowsHide: true, cwd: REPO, stdio: 'pipe', timeout: 120000 });
     childResults.push({ rel, ok: true, note: '跑完' });
   } catch (error) {
     childResults.push({ rel, ok: false, note: String(error && error.message ? error.message : error).slice(0, 160) });

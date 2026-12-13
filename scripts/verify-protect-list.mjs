@@ -314,7 +314,7 @@ async function runMutationSelfTest() {
         continue;
       }
       fs.writeFileSync(target, orig.slice(0, idx) + m.comment + orig.slice(idx + m.needle.length));
-      const run = spawnSync(process.execPath, [path.join(tmp, 'scripts', scriptName)], { encoding: 'utf8', cwd: repo });
+      const run = spawnSync(process.execPath, [path.join(tmp, 'scripts', scriptName)], { windowsHide: true, encoding: 'utf8', cwd: repo });
       const out = `${run.stdout ?? ''}${run.stderr ?? ''}`;
       const red = run.status !== 0 && out.includes('[不过]') && out.includes(m.expect);
       console.log(`  [${red ? '过' : '不过'}] ${m.name} —— 注释掉那一行后，自检退出码 ${run.status}`);

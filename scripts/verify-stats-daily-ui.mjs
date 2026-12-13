@@ -1373,7 +1373,7 @@ if (process.env.STATS_DAILY_UI_SKIP_MUTANTS === '1') {
     }
     fs.writeFileSync(implPath, mutated);
     const res = spawnSync(process.execPath, [copyPath], {
-      encoding: 'utf8',
+              windowsHide: true,encoding: 'utf8',
       env: { ...process.env, STATS_DAILY_UI_SKIP_MUTANTS: '1' },
       timeout: 180000,
     });

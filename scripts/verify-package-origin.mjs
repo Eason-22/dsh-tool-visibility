@@ -431,7 +431,7 @@ try {
     const res = await import('node:child_process').then(({ spawnSync }) => spawnSync(
       process.execPath,
       [probe],
-      { encoding: 'utf8', cwd: tmpRoot, maxBuffer: 8 * 1024 * 1024 },
+      { windowsHide: true, encoding: 'utf8', cwd: tmpRoot, maxBuffer: 8 * 1024 * 1024 },
     ));
     const out = `${res.stdout || ''}${res.stderr || ''}`;
     if (res.status !== 0) return { names: [], error: out.trim().slice(0, 200) };
@@ -496,7 +496,7 @@ const { detectRuntimePublisherTools, detectRuntimePublishers } = await import('.
 // ── 改前那份写死的清单：从 **git HEAD 的旧文件**里抽出来（这里**不再抄一份**） ──
 function readBeforeHardcodedList() {
   try {
-    const old = execFileSync('git', ['show', 'HEAD:lib/tool-ownership.js'], { cwd: REPO, encoding: 'utf8' });
+    const old = execFileSync('git', ['show', 'HEAD:lib/tool-ownership.js'], { windowsHide: true, cwd: REPO, encoding: 'utf8' });
     const m = /KNOWN_RUNTIME_PUBLISHERS\s*=\s*Object\.freeze\(\{[\s\S]*?tools:\s*Object\.freeze\(\[([\s\S]*?)\]\)/.exec(old);
     if (!m) return null;
     const names = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);

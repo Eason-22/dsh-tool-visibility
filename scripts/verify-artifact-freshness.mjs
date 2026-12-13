@@ -1585,7 +1585,7 @@ function docMutate() {
     fs.mkdirSync(repo, { recursive: true });
     copyDir(ROOT, repo);
     const script = path.join(repo, 'scripts', 'verify-artifact-freshness.mjs');
-    const runGuard = () => spawnSync(process.execPath, [script, '--doc-counts'], { encoding: 'utf8', cwd: repo, timeout: 300000 });
+    const runGuard = () => spawnSync(process.execPath, [script, '--doc-counts'], { windowsHide: true, encoding: 'utf8', cwd: repo, timeout: 300000 });
 
     // ① 写回一个错数字
     {
@@ -1668,7 +1668,7 @@ function main() {
   //   设置页会安静地用旧产物。实测踩过一次：index.js 改了、client.js 没重建，
   //   自检全绿而 --check 报过期。
   {
-    const r = spawnSync(process.execPath, [path.join(HERE, 'build-settings-client.mjs'), '--check'], { encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [path.join(HERE, 'build-settings-client.mjs'), '--check'], { windowsHide: true, encoding: 'utf8' });
     if (r.status !== 0) {
       console.log('源码一致性：不过 —— 产物与当前源码不一致（build --check 退出码 ' + r.status + '）');
       const detail = ((r.stderr || '') + (r.stdout || '')).trim();

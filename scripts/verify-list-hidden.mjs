@@ -228,7 +228,7 @@ async function runMutationSelfTest() {
       const run = spawnSync(
         process.execPath,
         [path.join(tmp, 'scripts/verify-list-hidden.mjs')],
-        { encoding: 'utf8', cwd: repo },
+        { windowsHide: true, encoding: 'utf8', cwd: repo },
       );
       const out = `${run.stdout ?? ''}${run.stderr ?? ''}`;
       const red = run.status !== 0 && out.includes('[FAIL]') && out.includes(m.expect);

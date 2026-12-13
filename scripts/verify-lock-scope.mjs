@@ -247,7 +247,7 @@ function runMutationSelfTest() {
     const runCopy = () => spawnSync(
       process.execPath,
       [path.join(tmp, 'scripts', 'verify-lock-scope.mjs')],
-      { encoding: 'utf8', cwd: tmp, maxBuffer: 32 * 1024 * 1024 },
+      { windowsHide: true, encoding: 'utf8', cwd: tmp, maxBuffer: 32 * 1024 * 1024 },
     );
 
     /** 挑出失败行（不用正则 ⇒ 不用跟引号/转义较劲）。 */

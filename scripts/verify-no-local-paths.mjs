@@ -10,6 +10,16 @@
  *      豁免只能走**标记 + 理由**，不许整目录豁免。
  *   ③ 白名单**不是万能钥匙**：标记没写理由 ⇒ 判红；白名单条目过期
  *      （那一行已经修好了）⇒ 判红；一条豁免覆盖太多行 ⇒ 判红。
+ *   ④ **子进程调用一律带 `windowsHide: true`**（2026-12-13 t30）：
+ *      少了它，Windows 上每调一次子进程就在桌面弹一个控制台黑框 ——
+ *      跑一轮自检（几十个子进程）就是「黑框疯狂跳动」。
+ *
+ * ★ 为什么这条 lint 叫 verify-no-local-paths 却管两件事（名字与行为对不上的说明）：
+ *   它是本仓**唯一**那条「仓级静态规则扫描」；文件名被
+ *   README / docs/README.zh.md / docs/arch-review.md §6.1 三处清单按名字引用，
+ *   改名要同步改那三处（不在本单写区）。为了不让「再加一条 lint」把自检条数顶高、
+ *   连带打破条数与清单守卫，第 ④ 族规则**并进同一个扫描器**，而不是新起一个脚本。
+ *   两族规则各自有独立的 why 与独立的断言，互不掩盖。
  *
  * ★ 为什么要这条机制（用户明确要求，插件要发市场）：
  *   仓里带本机写死的路径/端口/用户名 ⇒ 别人装上就废（而且看源码就是噪音）。
@@ -103,6 +113,25 @@ const RULES = [
     re: /(^|[^A-Za-z0-9_$~/])(?:[A-Za-z]:[\\/]|\/)[^\s'"`]*[\\/]profiles[\\/][A-Za-z0-9_.-]+/,
   },
 ];
+
+/**
+ * 子进程调用（第 ④ 族规则）——**必须带 `windowsHide: true`**。
+ *
+ * ★ 为什么单独成一族、而不是塞进 RULES 里：RULES 是**逐行**正则，而一个
+ *   `spawnSync(...)` 的选项对象可能跨十几行；只看一行会把「已经写了 windowsHide」
+ *   的调用误判成违规。所以这一族按**调用点**扫，并且看它后面 20 行。
+ *
+ * ★ 为什么正则要求 `(?<![.\w$])`：JS 里 `/re/.exec(x)` 与 `re.exec(x)` 也长得像
+ *   `exec(`。实测第一版没排除，87 处「调用」里绝大多数是正则的 `.exec(`
+ *   （lib/tool-scan.js 一个文件就误报 15 处）—— 那种误报会让这条 lint 变成噪音。
+ */
+const CHILD_PROCESS_RULE = {
+  id: 'child-process-no-window',
+  why: 'Windows 上子进程会带一个控制台窗口；不写 windowsHide: true 就每调一次弹一个黑框（跑一轮自检几十个 ⇒ 黑框疯狂跳动）。stdio 配置不受影响。',
+  callRe: /(?<![.\w$])(spawnSync|spawn|execSync|execFileSync|execFile|fork|exec)\s*\(/g,
+  /** 选项对象可能跨很多行 —— 往后看这么多行再判「有没有 windowsHide」。 */
+  lookaheadLines: 20,
+};
 
 /** 白名单条目的分类标记（只认这几个，不许自由发挥成「万能标记」）。 */
 const MARKERS = [
@@ -332,10 +361,10 @@ function listManagedFiles(root) {
 
 /** 问 git 哪些文件被忽略（构建产物、任务临时物）—— 不写死文件清单。 */
 function gitIgnoredPaths(root, relPaths) {
-  const inside = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: root, encoding: 'utf8' });
+  const inside = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], { windowsHide: true, cwd: root, encoding: 'utf8' });
   if (inside.status !== 0) return null;               // 不在 git 仓里 ⇒ 不按忽略处理
   const res = spawnSync('git', ['check-ignore', '--stdin', '-z'], {
-    cwd: root,
+          windowsHide: true,cwd: root,
     input: relPaths.join('\0'),
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
@@ -356,9 +385,12 @@ function inlineExemption(line) {
  * 扫一个根目录下的受管文件。
  * @returns {{findings: Array, counts: object, problems: string[]}}
  */
-function scanTree(root, whitelist = WHITELIST) {
+function scanTree(root, whitelist = WHITELIST, ignoredOverride = null) {
   const { files, skipped } = listManagedFiles(root);
-  const ignored = gitIgnoredPaths(root, files);
+  // ★ 变异跑在**副本**上，副本没有 .git ⇒ 问不到 git 忽略清单 ⇒ 会把 .task-* 这类临时物
+  //   当成受管文件（实测：32 处子进程调用变成 42 处、「没带 0 处」变成 11 处 —— 数字是假的）。
+  //   ⇒ 调用方可以把**真仓**算出来的忽略集合传进来，让副本扫出同样的扫描面。
+  const ignored = ignoredOverride ?? gitIgnoredPaths(root, files);
   const findings = [];
   const problems = [];
   const exemptLines = new Map();         // 白名单条目 → 豁免到的行号集合
@@ -449,6 +481,54 @@ function scanTree(root, whitelist = WHITELIST) {
   };
 }
 
+/**
+ * 扫「子进程调用有没有带 windowsHide: true」（第 ④ 族规则）。
+ *
+ * 与 scanTree 共用同一套「扫哪些文件」的枚举（SCAN_DIRS / EXCLUDED_DIRS / 问 git 忽略），
+ * 只是判据不同：它按**调用点**看，不是一个正则逐行看。
+ *
+ * @param {string} root
+ * @returns {{findings: Array, counts: object}}
+ */
+function scanChildProcessCalls(root, ignoredOverride = null) {
+  const { files } = listManagedFiles(root);
+  const ignored = ignoredOverride ?? gitIgnoredPaths(root, files);
+  const findings = [];
+  let scanned = 0;
+  let calls = 0;
+  let withHide = 0;
+  for (const rel of files) {
+    if (ignored && ignored.has(rel)) continue;
+    // 只扫 JS/TS 源码（子进程调用只可能出现在这些文件里）
+    if (!/\.(mjs|cjs|js|ts)$/.test(rel)) continue;
+    scanned += 1;
+    let text = '';
+    try { text = fs.readFileSync(path.join(root, rel), 'utf8'); } catch { continue; }
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      // 注释 / import 里的字面量不算调用
+      if (/^\s*(import|export)\b/.test(line)) continue;
+      if (/^\s*\/[/*]/.test(line) || /^\s*\*/.test(line) || /^\s*\/\//.test(line)) continue;
+      CHILD_PROCESS_RULE.callRe.lastIndex = 0;
+      if (!CHILD_PROCESS_RULE.callRe.test(line)) continue;
+      calls += 1;
+      const window = lines
+        .slice(i, Math.min(lines.length, i + CHILD_PROCESS_RULE.lookaheadLines))
+        .join('\n');
+      if (/windowsHide\s*:\s*true/.test(window)) { withHide += 1; continue; }
+      findings.push({
+        file: rel,
+        line: i + 1,
+        rule: CHILD_PROCESS_RULE.id,
+        why: CHILD_PROCESS_RULE.why,
+        snippet: line.trim().slice(0, 90),
+      });
+    }
+  }
+  return { findings, counts: { filesScanned: scanned, calls, withHide, missing: findings.length } };
+}
+
 /* =====================================================================
  * 正常模式
  * ===================================================================== */
@@ -473,6 +553,17 @@ function report(result, root) {
   if (result.problems.length) {
     console.log('');
     for (const p of result.problems) console.log('  [不过] ' + p);
+  }
+  // —— 第 ④ 族：子进程调用带没带 windowsHide ——
+  if (result.child) {
+    const c = result.child.counts;
+    console.log('');
+    console.log(`子进程调用（${CHILD_PROCESS_RULE.id}）：扫 ${c.filesScanned} 个源码文件，`
+      + `发现 ${c.calls} 处调用，带 windowsHide ${c.withHide} 处，**没带 ${c.missing} 处**`);
+    for (const f of result.child.findings) {
+      console.log(`  [不过] ${f.file}:${f.line}  [${f.rule}] ${f.snippet}`);
+      console.log(`         为什么挡：${f.why}`);
+    }
   }
 }
 
@@ -499,6 +590,8 @@ const MUTATE_MODE = process.argv.includes('--mutate');
 if (MUTATE_MODE) {
   console.log('verify-no-local-paths --mutate：故意放本机路径 ⇒ 这条 lint 必须当场变红');
   const mutations = [];
+  // ★ 用真仓的忽略清单扫副本（副本没有 .git，问不到忽略规则）。
+  const realIgnored = gitIgnoredPaths(ROOT, listManagedFiles(ROOT).files);
 
   // 变异①：往受管脚本里写回一个盘符+用户目录的路径 ⇒ 必须被报出来。
   {
@@ -508,7 +601,7 @@ if (MUTATE_MODE) {
       if (!fs.existsSync(target)) throw new Error('变异①找不到注入目标 scripts/verify-syntax.mjs');
       const payload = MUTATION_PAYLOAD.replace(/\s*\/\/ local-path-ok:.*$/, '');
       fs.appendFileSync(target, '\n' + payload + '\n', 'utf8');
-      const res = scanTree(tmp, WHITELIST);
+      const res = scanTree(tmp, WHITELIST, realIgnored);
       const hit = res.findings.find((f) => f.file === 'scripts/verify-syntax.mjs' && f.rule === 'windows-drive');
       mutations.push({
         label: '① 往受管脚本里写回一个本机绝对路径 ⇒ 必须判红',
@@ -531,7 +624,7 @@ if (MUTATE_MODE) {
       const patched = before.replace(/[A-Za-z]:[/\\]Users[/\\][^'"]*/g, 'SOMEWHERE_ELSE');
       if (patched === before) throw new Error('变异②没改到目标行');
       fs.writeFileSync(target, patched, 'utf8');
-      const res = scanTree(tmp, WHITELIST);
+      const res = scanTree(tmp, WHITELIST, realIgnored);
       const problem = res.problems.find((p) => p.includes('已过期'));
       mutations.push({
         label: '② 白名单条目过期（那一行已经修好）⇒ 必须判红',
@@ -547,12 +640,34 @@ if (MUTATE_MODE) {
     try {
       const target = path.join(tmp, 'scripts', 'verify-syntax.mjs');
       fs.appendFileSync(target, "\nconst HARDCODED2 = 'C:\\\\Users\\\\<本机用户>\\\\x'; // local-path-ok:\n", 'utf8');
-      const res = scanTree(tmp, WHITELIST);
+      const res = scanTree(tmp, WHITELIST, realIgnored);
       const problem = res.problems.find((p) => p.includes('没写够理由'));
       mutations.push({
         label: '③ 行内标记只写标记不写理由 ⇒ 必须判红',
         caught: Boolean(problem),
         detail: problem || `没报出来（问题 ${res.problems.length} 条）`,
+      });
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  }
+
+  // 变异④：把某个脚本里子进程调用的 windowsHide 去掉 ⇒ 第 ④ 族规则必须当场变红。
+  {
+    const tmp = copyManagedTree(ROOT);
+    try {
+      const target = path.join(tmp, 'scripts', 'verify-syntax.mjs');
+      if (!fs.existsSync(target)) throw new Error('变异④找不到注入目标 scripts/verify-syntax.mjs');
+      const before = fs.readFileSync(target, 'utf8');
+      const patched = before.replace(/\s*windowsHide\s*:\s*true\s*,?/g, '');
+      if (patched === before) throw new Error('变异④没找到 windowsHide 可以去掉');
+      fs.writeFileSync(target, patched, 'utf8');
+      const res = scanChildProcessCalls(tmp, realIgnored);
+      const hit = res.findings.find((f) => f.file === 'scripts/verify-syntax.mjs');
+      mutations.push({
+        label: '④ 去掉某处子进程调用的 windowsHide ⇒ 必须判红',
+        caught: Boolean(hit),
+        detail: hit
+          ? `报出来了：${hit.file}:${hit.line} [${hit.rule}]；本次扫 ${res.counts.calls} 处调用、没带 ${res.counts.missing} 处`
+          : `没报出来（扫了 ${res.counts.calls} 处调用，没带 ${res.counts.missing} 处）—— 这条 lint 瞎了`,
       });
     } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   }
@@ -578,12 +693,15 @@ if (MUTATE_MODE) {
  * ===================================================================== */
 
 const result = scanTree(ROOT, WHITELIST);
+result.child = scanChildProcessCalls(ROOT);
 report(result, ROOT);
 
 check('仓里没有本机绝对路径/固定端口/用户名（未豁免命中 0 处）', result.findings.length === 0,
   result.findings.map((f) => `${f.file}:${f.line} [${f.rule}]`).join(' | '));
 check('白名单自身合规（格式、没过期、豁免范围不过大）', result.problems.length === 0,
   result.problems.join(' | '));
+check('子进程调用一律带 windowsHide: true（没带的 0 处）', result.child.findings.length === 0,
+  result.child.findings.map((f) => `${f.file}:${f.line}`).join(' | '));
 check('扫描面不是空的（真的扫了文件，不许空跑就绿）', result.counts.filesScanned > 0,
   `扫了 ${result.counts.filesScanned} 个文件`);
 
