@@ -26,8 +26,21 @@
 import { registerSettingsRoute } from '../lib/settings-route.js';
 import { setRuntimeOwnership } from '../lib/packages.js';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+/**
+ * 自检用的**临时数据目录**（诊断读数落这儿，退出前删掉）。
+ *
+ * ★★ 2026-12-13（t10 审查 F1）：没有它，注册路由时的诊断读数会按默认口径
+ *   写到**生产目录**（~/.dsh/storages/dsh-tool-visibility）⇒ 把真机那份诊断
+ *   覆盖成自检的假读数 ⇒ 真机排查时看到的是假数据（比没有诊断更坏）。
+ */
+const SELF_CHECK_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-route-guard-'));
+process.on('exit', () => {
+  try { fs.rmSync(SELF_CHECK_DATA_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
+});
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -131,6 +144,10 @@ function mount(host, extra = {}) {
     ctx: host.ctx,
     current: { hiddenTools: [], hiddenTools: [] },
     packageName: 'dsh-tool-visibility',
+    // ★★ 2026-12-13（t10 审查 F1）：自检一律给**临时目录** ——
+    //   注册路由会往 <dataDir>/settings-route-diag.json 落诊断读数；
+    //   不给就会按默认口径写到**生产目录**，把真机那份诊断覆盖成假读数。
+    dataDir: SELF_CHECK_DATA_DIR,
     ...extra,
   });
   return host.registered[0].handler;
