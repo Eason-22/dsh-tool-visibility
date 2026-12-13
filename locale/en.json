@@ -137,5 +137,6 @@
   "ambiguousBadge": "May have been renamed",
   "ambiguousNote": "The plugin owning these tools may have renamed them — check whether you want to hide them.",
   "ownershipSnapshotNote": "This ownership mapping comes from the last scan snapshot ({at}), not from the host's current mapping.",
-  "staleNamesRemoved": "{n} tool names that no longer exist were cleaned up (they are not in the host's current tool table, and keeping them made saving fail)"
+  "notInHostTableNote": "{n} names are not in the host's tool table right now (they are kept; they take effect once the matching plugin is loaded). \"Right now\" means the host's current tool table.",
+  "notInHostTableDetails": "Show these names"
 }

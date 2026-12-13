@@ -913,14 +913,17 @@ async function runNameListMutations() {
       });
     }
 
-    // ③ 2026-12-13（t35）：把「保存时按当前表过滤」去掉 ⇒ 陈旧名原样写回去 ⇒ 必须红。
+    // ③ 2026-12-13（t35，**用户裁决**）：把实现改回「**剔除**当前不在表里的名字」⇒
+    //   用户的隐藏偏好会被悄悄改掉 ⇒ 必须红（这条是本单最关键的守卫）。
     {
       const mutated = pristine.replace(
-        '        const effective = filtered.changes;',
-        '        const effective = changes;   // 变异：不去掉陈旧名',
+        '        await editor.edit(entry, (current) => ({ ...(current ?? {}), ...changes }));',
+        '        await editor.edit(entry, (current) => ({ ...(current ?? {}), '
+          + '...{ ...changes, hiddenTools: (changes.hiddenTools || []).filter((n) => !reported.notInHostTable.includes(n)) } }));'
+          + '   // 变异：改回「剔除」',
       );
       results.push({
-        name: '③ 去掉「保存时按当前表过滤」（陈旧名原样写回去）',
+        name: '③ 把实现改回「剔除」（隐藏偏好会被悄悄改掉）',
         applied: mutated !== pristine,
         run: () => { fs.writeFileSync(routeFile, mutated, 'utf8'); return runCopy(); },
       });
@@ -955,18 +958,21 @@ async function runNameListMutations() {
   }
 }
 
-/* ═══════════════ ⑮ t35：保存不被「陈旧工具名」卡住 ═════════════════════ */
+/* ═══════════════ ⑮ t35：保存不被「陈旧工具名」卡住（**原样保存 + 只提示**） ══ */
 
 console.log('');
-console.log('⑮ t35：配置里混着已不存在的工具名 ⇒ 保存必须成功，且如实回报剔了哪些');
+console.log('⑮ t35：配置里混着当前不在宿主工具表里的名字 ⇒ 保存必须成功、**一条不少**、只提示');
 
-// ★ 2026-12-13（t27 真机事故）：配置里攒下 151 条 hiddenTools，其中一大批是
-//   **陈旧名**（没装/没加载的插件留下的：create_worktree、cua_driver_native__* …）。
-//   以前那道闸把整份保存**卡死**（400 unknown-tool）⇒ 用户在设置页存不进去。
-//   ⇒ 现在：只剔不在宿主当前工具表里的，表里的一个不动，剔掉的**如实回报**。
-const LIVE_TOOLS = Array.from({ length: 50 }, (_, i) => `live_tool_${i}`);
-const STALE_TOOLS = Array.from({ length: 101 }, (_, i) => `stale_tool_${i}`);
-const MIXED_HIDDEN = [...LIVE_TOOLS, ...STALE_TOOLS];
+// ★ 2026-12-13（t27 真机事故 → **用户裁决**）：
+//   配置里攒下 151 条 hiddenTools，其中一大批是「这轮没加载」的名字
+//   （create_worktree、cua_driver_native__* …）。
+//   以前那道闸把整份保存**卡死**（400 unknown-tool）⇒ 用户在设置页存不进去；
+//   中间试过「剔除」⇒ **也不对**：那些名字代表**用户的隐藏偏好**，
+//   删掉 ⇒ 以后那个插件再加载时偏好就丢了。
+//   ⇒ 现在的口径：**原样写回 + 只提示**（当前不在表里的那几个报出来，已保留）。
+const LIVE_TOOLS = Array.from({ length: 51 }, (_, i) => `live_tool_${i}`);
+const NOT_IN_TABLE_TOOLS = Array.from({ length: 100 }, (_, i) => `not_in_table_tool_${i}`);
+const MIXED_HIDDEN = [...LIVE_TOOLS, ...NOT_IN_TABLE_TOOLS];
 const staleHost = makeHost({ toolNames: LIVE_TOOLS });
 const staleRoute = registerSettingsRoute({
   ctx: staleHost.ctx,
@@ -982,44 +988,61 @@ await tick();
 await tick();
 const staleBody = staleRes.json();
 
-check('⑮.1 ★ 保存**成功**（200，不被陈旧名卡住）',
+check('⑮.1 ★ 保存**成功**（200，不被这些名字卡住）',
   staleRes.statusCode === 200 && staleBody.ok === true,
   `${staleRes.statusCode} ${staleRes.body.slice(0, 200)}`);
-check('⑮.2 ★ 写进配置的名字**一个陈旧的都没有**',
+check('⑮.2 ★★ 写进配置的 **151 条一条不少**（隐藏偏好不许被悄悄改掉）',
   staleHost.editCalls.length === 1
-  && staleHost.editCalls[0].next.hiddenTools.length === LIVE_TOOLS.length
-  && staleHost.editCalls[0].next.hiddenTools.every((name) => LIVE_TOOLS.includes(name)),
+  && staleHost.editCalls[0].next.hiddenTools.length === MIXED_HIDDEN.length,
+  `${staleHost.editCalls[0]?.next?.hiddenTools?.length} 条`);
+check('⑮.3 ★★ 逐名 + 顺序**原样**（不只是个数对）',
+  JSON.stringify(staleHost.editCalls[0]?.next?.hiddenTools) === JSON.stringify(MIXED_HIDDEN),
   JSON.stringify(staleHost.editCalls[0]?.next?.hiddenTools?.slice(0, 5)));
-check('⑮.3 ★ **存在**的名字一个都没动（逐名对得上，顺序也不变）',
-  JSON.stringify(staleHost.editCalls[0]?.next?.hiddenTools) === JSON.stringify(LIVE_TOOLS),
-  JSON.stringify(staleHost.editCalls[0]?.next?.hiddenTools?.slice(0, 5)));
-check('⑮.4 ★ 响应里如实回报剔了几个',
-  staleBody.staleNamesRemoved === STALE_TOOLS.length,
-  JSON.stringify(staleBody.staleNamesRemoved));
-check('⑮.5 ★ 响应里如实回报剔的是哪些（逐名完整）',
-  Array.isArray(staleBody.staleNames)
-  && staleBody.staleNames.length === STALE_TOOLS.length
-  && STALE_TOOLS.every((name) => staleBody.staleNames.includes(name)),
-  JSON.stringify(staleBody.staleNames?.slice(0, 3)));
-check('⑮.6 ★ 剔除名单也进了诊断（不许静默丢弃）',
+check('⑮.4 ★ 响应里提示了几个（当前不在宿主工具表里）',
+  staleBody.notInHostTableCount === NOT_IN_TABLE_TOOLS.length,
+  JSON.stringify(staleBody.notInHostTableCount));
+check('⑮.5 ★ 响应里提示的是哪些（逐名完整）',
+  Array.isArray(staleBody.notInHostTable)
+  && staleBody.notInHostTable.length === NOT_IN_TABLE_TOOLS.length
+  && NOT_IN_TABLE_TOOLS.every((name) => staleBody.notInHostTable.includes(name)),
+  JSON.stringify(staleBody.notInHostTable?.slice(0, 3)));
+check('⑮.6 ★ 提示名单也进了诊断（不许静默丢弃）',
   (() => {
     const diag = JSON.parse(fs.readFileSync(path.join(FIXTURE_DIR, 'settings-route-diag.json'), 'utf8'));
-    return diag.staleNamesRemoved === STALE_TOOLS.length
-      && Array.isArray(diag.staleNames)
-      && STALE_TOOLS.every((name) => diag.staleNames.includes(name));
+    return diag.notInHostTableCount === NOT_IN_TABLE_TOOLS.length
+      && Array.isArray(diag.notInHostTable)
+      && NOT_IN_TABLE_TOOLS.every((name) => diag.notInHostTable.includes(name));
   })(),
-  '诊断文件里没有剔除名单');
-check('⑮.7 ★ 宿主工具表**读不到**时仍然 503 fail-closed（核对不了就不许存）',
+  '诊断文件里没有提示名单');
+check('⑮.7 ★★ 形状校验**没放松**：hiddenTools 不是字符串数组 ⇒ 明确报错',
+  await (async () => {
+    const shapeHost = makeHost({ toolNames: LIVE_TOOLS });
+    const shapeRoute = registerSettingsRoute({
+      ctx: shapeHost.ctx,
+      current: { hiddenTools: [] },
+      packageName: 'dsh-tool-visibility',
+      dataDir: FIXTURE_DIR,
+    });
+    const req = makeReq({ method: 'POST', headers: { 'content-type': 'application/json' } });
+    const res = makeRes();
+    shapeRoute.handler(req, res);
+    req.feed(JSON.stringify({ changes: { hiddenTools: [123] } }));
+    await tick();
+    await tick();
+    return res.statusCode === 400 && res.json().error === 'bad-value'
+      && shapeHost.editCalls.length === 0;
+  })(),
+  '含非字符串元素时没有 400');
+check('⑮.8 ★ 读不到宿主工具表 ⇒ **不提示也不拦**（保存照常；核对只是提示的来源）',
   await (async () => {
     const blindHost = makeHost({ toolNames: null });
     // ★ 有工具表服务，但**读它会抛**（真机 0.3.x 的插件级 ctx：无作用域读注册表会抛
-    //   TOOL_REGISTRY_UNAVAILABLE）⇒ 这一支必须 503（核对不了就不许存）。
+    //   TOOL_REGISTRY_UNAVAILABLE）。
     blindHost.ctx.tools = {
       getAll() { throw new Error('TOOL_REGISTRY_UNAVAILABLE'); },
       get() { throw new Error('TOOL_REGISTRY_UNAVAILABLE'); },
     };
-    // ★ 运行时归属槽位也要**清掉**：它是核对名单的第三路来源（读得到就有名可核），
-    //   不清掉的话这一条测的就不是「一条路都读不到」那一种情形了。
+    // ★ 运行时归属槽位也要**清掉**：它是核对名单的第三路来源（读得到就有名可核）。
     const savedOwnership = getRuntimeOwnership();
     setLiveRuntimeOwnership(null);
     const blindRoute = registerSettingsRoute({
@@ -1034,12 +1057,14 @@ check('⑮.7 ★ 宿主工具表**读不到**时仍然 503 fail-closed（核对�
     req.feed(JSON.stringify({ changes: { hiddenTools: ['whatever'] } }));
     await tick();
     await tick();
-    const ok = res.statusCode === 503 && res.json().error === 'no-live-tool-table'
-      && blindHost.editCalls.length === 0;
+    const body = res.json();
+    const ok = res.statusCode === 200 && body.ok === true
+      && body.notInHostTableCount === 0
+      && blindHost.editCalls.length === 1;
     setLiveRuntimeOwnership(savedOwnership);   // ★ 还原（后面还有用例要用归属槽位）
     return ok;
   })(),
-  '读不到工具表时没有 503');
+  '读不到工具表时没有照常保存');
 
 console.log('');
 console.log(failures === 0

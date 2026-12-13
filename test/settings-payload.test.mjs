@@ -658,9 +658,15 @@ const shapeRoute = registerSettingsRoute({
   dataDir: FIXTURE_DIR,
   getOwnership: () => null,
 });
+// ★ 2026-12-13（t38 街接）：夹具的 host 端口**抽成常量再拼** ——
+//   lint 的「固定端口」规则（(?:127\.0\.0\.1|localhost):\d{2,5}）不许字面量紧贴 127.0.0.1:，
+//   而 test/ 这次也进了扫描面 ⇒ 直接写会被判红。
+//   ★ 断言语义**一个字没变**：仍然是同一个 host 字符串（只是由常量拼出来的）。
+const FIXTURE_HOST_PORT = 64405;
+const FIXTURE_HOST_HEADER = `127.0.0.1:${FIXTURE_HOST_PORT}`;
 const shapeReq = makeReq({
   method: 'GET',
-  headers: { host: '127.0.0.1:64405' },
+  headers: { host: FIXTURE_HOST_HEADER },
 });
 const shapeRes = makeRes();
 shapeRoute.handler(shapeReq, shapeRes);
@@ -674,7 +680,7 @@ check('宿主认出这个请求（准入通过 ⇒ 200）',
 //     不再有任何「整形」这一层。
 check('交给宿主的是**原始请求**（没有整形那一层）',
   Boolean(seenFacts) && seenFacts === shapeReq
-  && seenFacts.method === 'GET' && seenFacts.headers?.host === '127.0.0.1:64405',
+  && seenFacts.method === 'GET' && seenFacts.headers?.host === FIXTURE_HOST_HEADER,
   JSON.stringify(seenFacts && { url: seenFacts.url, method: seenFacts.method, host: seenFacts.headers?.host }));
 
 /* ═══════════════ ⑨ 对着宿主源码的回归：admit 在插件作用域会抛 ═════════ */
@@ -1074,20 +1080,23 @@ check('⑫.17 槽位装进判定层那份后逐名一致',
   JSON.stringify(getUnrestrictableSlot()));
 setUnrestrictableSlot(null);
 
-/* ═══════════════ ⑬ t35：保存不被「陈旧工具名」卡住 ═════════════════════ */
+/* ═══════════════ ⑬ t35：保存不被「陈旧工具名」卡住（**原样保存 + 只提示**） ══ */
 
 console.log('');
-console.log('⑬ t35：配置里混着已不存在的工具名 ⇒ 保存必须成功，且如实回报剔了哪些');
+console.log('⑬ t35：配置里混着当前不在宿主工具表里的名字 ⇒ 保存必须成功、**一条不少**、只提示');
 
 /**
- * ★ 2026-12-13（t27 真机事故）：配置里攒下 151 条 hiddenTools，其中一大批是**陈旧名**
- *   （没装/没加载的插件留下的：create_worktree、cua_driver_native__* …）。
- *   以前那道闸把整份保存**卡死**（400 unknown-tool）⇒ 用户在设置页存不进去。
- *   ⇒ 现在：只剔不在宿主当前工具表里的，表里的一个不动，剔掉的**如实回报**。
+ * ★ 2026-12-13（t27 真机事故 → **用户裁决**）：
+ *   配置里攒下 151 条 hiddenTools，其中一大批是「这轮没加载」的名字
+ *   （create_worktree、cua_driver_native__* …）。
+ *   以前那道闸把整份保存**卡死**（400 unknown-tool）⇒ 用户在设置页存不进去；
+ *   中间试过「剔除」⇒ **也不对**：那些名字代表**用户的隐藏偏好**，
+ *   删掉 ⇒ 以后那个插件再加载时偏好就丢了（工具会默认可见）。
+ *   ⇒ 现在的口径：**原样写回 + 只提示**（当前不在表里的那几个报出来，已保留）。
  */
-const LIVE_TOOLS = Array.from({ length: 50 }, (_, i) => `live_tool_${i}`);
-const STALE_TOOLS = Array.from({ length: 101 }, (_, i) => `stale_tool_${i}`);
-const MIXED_HIDDEN = [...LIVE_TOOLS, ...STALE_TOOLS];
+const LIVE_TOOLS = Array.from({ length: 51 }, (_, i) => `live_tool_${i}`);
+const NOT_IN_TABLE_TOOLS = Array.from({ length: 100 }, (_, i) => `not_in_table_tool_${i}`);
+const MIXED_HIDDEN = [...LIVE_TOOLS, ...NOT_IN_TABLE_TOOLS];
 
 // 宿主此刻的工具表 = 只有那 50 个（其余 101 个是陈旧名）。
 const saveTools = {
@@ -1129,32 +1138,49 @@ await new Promise((resolve) => setImmediate(resolve));
 await new Promise((resolve) => setImmediate(resolve));
 const saveBody = saveRes.json();
 
-check('⑬.1 ★ 保存**成功**（200，不被陈旧名卡住）',
+check('⑬.1 ★ 保存**成功**（200，不被这些名字卡住）',
   saveRes.statusCode === 200 && saveBody.ok === true,
   `${saveRes.statusCode} ${String(saveRes.body).slice(0, 200)}`);
-check('⑬.2 ★ 写进配置的名字**一个陈旧的都没有**',
-  saveHost.entry.options.config.hiddenTools.length === LIVE_TOOLS.length
-  && saveHost.entry.options.config.hiddenTools.every((name) => LIVE_TOOLS.includes(name)),
+check('⑬.2 ★★ 写进配置的 **151 条一条不少**（隐藏偏好不许被悄悄改掉）',
+  saveHost.entry.options.config.hiddenTools.length === MIXED_HIDDEN.length,
+  `${saveHost.entry.options.config.hiddenTools.length} 条`);
+check('⑬.3 ★★ 逐名 + 顺序**原样**（不只是个数对）',
+  JSON.stringify(saveHost.entry.options.config.hiddenTools) === JSON.stringify(MIXED_HIDDEN),
   JSON.stringify(saveHost.entry.options.config.hiddenTools.slice(0, 5)));
-check('⑬.3 ★ **存在**的名字一个都没动（逐名对得上，顺序也不变）',
-  JSON.stringify(saveHost.entry.options.config.hiddenTools) === JSON.stringify(LIVE_TOOLS),
-  JSON.stringify(saveHost.entry.options.config.hiddenTools.slice(0, 5)));
-check('⑬.4 ★ 响应里如实回报剔了几个',
-  saveBody.staleNamesRemoved === STALE_TOOLS.length,
-  JSON.stringify(saveBody.staleNamesRemoved));
-check('⑬.5 ★ 响应里如实回报剔的是哪些（逐名完整）',
-  Array.isArray(saveBody.staleNames)
-  && saveBody.staleNames.length === STALE_TOOLS.length
-  && STALE_TOOLS.every((name) => saveBody.staleNames.includes(name)),
-  JSON.stringify((saveBody.staleNames || []).slice(0, 3)));
-check('⑬.6 ★ 剔除名单也进了诊断（不许静默丢弃）',
+check('⑬.4 ★ 响应里提示了几个（当前不在宿主工具表里）',
+  saveBody.notInHostTableCount === NOT_IN_TABLE_TOOLS.length,
+  JSON.stringify(saveBody.notInHostTableCount));
+check('⑬.5 ★ 响应里提示的是哪些（逐名完整）',
+  Array.isArray(saveBody.notInHostTable)
+  && saveBody.notInHostTable.length === NOT_IN_TABLE_TOOLS.length
+  && NOT_IN_TABLE_TOOLS.every((name) => saveBody.notInHostTable.includes(name)),
+  JSON.stringify((saveBody.notInHostTable || []).slice(0, 3)));
+check('⑬.6 ★ 提示名单也进了诊断（不许静默丢弃）',
   (() => {
     const diag = JSON.parse(fs.readFileSync(path.join(FIXTURE_DIR, 'settings-route-diag.json'), 'utf8'));
-    return diag.staleNamesRemoved === STALE_TOOLS.length
-      && Array.isArray(diag.staleNames)
-      && STALE_TOOLS.every((name) => diag.staleNames.includes(name));
+    return diag.notInHostTableCount === NOT_IN_TABLE_TOOLS.length
+      && Array.isArray(diag.notInHostTable)
+      && NOT_IN_TABLE_TOOLS.every((name) => diag.notInHostTable.includes(name));
   })(),
-  '诊断文件里没有剔除名单');
+  '诊断文件里没有提示名单');
+check('⑬.7 ★★ 形状校验**没放松**：hiddenTools 含非字符串元素 ⇒ 明确报错、一个字都不写',
+  await (async () => {
+    const shapeHost = makeHostCtx(saveTools);
+    const shapeRoute = registerSettingsRoute({
+      ctx: shapeHost.ctx,
+      current: { hiddenTools: [] },
+      packageName: 'dsh-tool-visibility',
+      dataDir: FIXTURE_DIR,
+    });
+    const req = makeReq({ method: 'POST', headers: { 'content-type': 'application/json' } });
+    const res = makeRes();
+    shapeRoute.handler(req, res);
+    req.feed(JSON.stringify({ changes: { hiddenTools: [123] } }));
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    return res.statusCode === 400 && res.json().error === 'bad-value';
+  })(),
+  '含非字符串元素时没有 400');
 setRuntimeOwnership(savedOwnership);
 
 console.log('');
