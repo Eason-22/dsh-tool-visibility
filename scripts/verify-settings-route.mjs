@@ -1099,6 +1099,16 @@ async function runNameListMutations() {
         '      map[instanceId] = { ...nextEntry, at: new Date().toISOString() };',
         '      map[instanceId] = { ...nextEntry, at: new Date().toISOString(), value: nextEntry.value ?? {} };',
       );
+      // F4b-M：拿不到宿主配置时**不归一化**（回到「直接回原始 cached」）⇒ 必红。
+      const f11Mutated = routePristine2.replace(
+        '      const effective = normalizeConfig(',
+        '      const effective = (liveConfig ? { ...cached, ...liveConfig } : cached); // 变异：不归一化\n      const effectiveUnused = normalizeConfig(',
+      );
+      results.push({
+        name: '⑯-M2 F4b：拿不到宿主配置时不归一化（缺键 ⇒ 开关没了）',
+        applied: f11Mutated !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, f11Mutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
       results.push({
         name: '⑯-M2 R54-4：快照里又存回配置值',
         applied: f8Mutated !== routePristine2,
@@ -1749,5 +1759,30 @@ check('⑯.17 ★★★ 快照里**没有配置值**（配置一律现问宿主 
     `写入前=${rawBefore.length} 字节，写入后=${rawAfterSeed.length} 字节，再来一次=${rawAfterSteady.length} 字节`);
 }
 
+// ── ⑯.19（F4b）：**拿不到宿主配置时也要归一化** ────────────────────────────
+//   真机症状：web 实例刚重启那一刻，路由回 defaultNewToolResident=undefined
+//   （宿主还没解析完配置 ⇒ readLiveConfig 拿不到 ⇒ 以前直接回**原始** cached
+//   ⇒ 缺键 ⇒ 页面那个开关就没了）。
+{
+  const f4bHost = makeHost({ toolNames: LIVE_TOOLS });
+  // ★ 故意**不给** fiber.config ⇒ readLiveConfig 拿不到（宿主还没解析完）。
+  const f4bRoute = registerSettingsRoute({
+    ctx: f4bHost.ctx,
+    // ★ 原始配置：缺 defaultNewToolResident 这个键（宿主还没灌下来）。
+    current: { hiddenTools: [] },
+    packageName: 'dsh-tool-visibility',
+    dataDir: FIXTURE_DIR,
+    getOwnership: () => FAKE_LIVE,
+  });
+  const f4bReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings?refresh=1' });
+  const f4bRes = makeRes();
+  f4bRoute.handler(f4bReq, f4bRes);
+  await tick();
+  const f4bBody = f4bRes.json();
+  check('⑯.19 ★★ 拿不到宿主配置时回的那份**也是规整过的**（键齐全、默认值对）',
+    f4bBody.value?.defaultNewToolResident === true
+    && Array.isArray(f4bBody.value?.hiddenTools),
+    JSON.stringify(f4bBody.value));
+}
 printConclusion();
 process.exit(failures === 0 ? 0 : 1);
