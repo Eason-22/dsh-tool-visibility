@@ -594,4 +594,47 @@ check('没有 peer 时仍走插件自己的闸（宿主那道闸说拒 ⇒ 拒�
   noPeerRes.statusCode === 403 && noPeerRes.json().error === 'host-rejected',
   `${noPeerRes.statusCode} ${noPeerRes.body}`);
 
+// ★★ 交给宿主的那份请求**必须和宿主自己判过的那份同形**（2026-12-13 真机 403 的根因）：
+//   宿主自己的准入钩子用的是 `{ ...request, url: request.url.href }`（url 是绝对地址），
+//   插件若把**原始 IncomingMessage**（url 是相对路径）递进去 ⇒ 宿主判出来是「拒」。
+let seenFacts = null;
+const shapeHostCtx = {
+  tools: unscoped.tools,
+  get: (key) => {
+    if (key === 'webServer') return { register: () => {} };
+    if (key === 'connection') {
+      return {
+        admit(request) {
+          seenFacts = request;
+          return { peer: { id: 'fixture-peer' } };
+        },
+      };
+    }
+    return undefined;
+  },
+  effect: (fn) => { fn(); return () => {}; },
+  logger: { warn: () => {}, info: () => {} },
+};
+const shapeRoute = registerSettingsRoute({
+  ctx: shapeHostCtx,
+  current: { hiddenTools: [] },
+  packageName: 'dsh-tool-visibility',
+  dataDir: FIXTURE_DIR,
+  getOwnership: () => null,
+});
+const shapeReq = makeReq({
+  method: 'GET',
+  headers: { host: '127.0.0.1:64405' },
+});
+const shapeRes = makeRes();
+shapeRoute.handler(shapeReq, shapeRes);
+check('宿主认出这个请求（准入通过 ⇒ 200）',
+  shapeRes.statusCode === 200 && shapeRes.json().ok === true,
+  `${shapeRes.statusCode} ${shapeRes.body}`);
+check('交给宿主的请求形状 = 宿主自己那份（url 是绝对地址）',
+  Boolean(seenFacts) && typeof seenFacts.url === 'string'
+  && /^https?:\/\//.test(seenFacts.url),
+  JSON.stringify(seenFacts && { url: seenFacts.url, method: seenFacts.method, transport: seenFacts.transport }));
+
+console.log('');
 finish('test/settings-payload.test.mjs');
