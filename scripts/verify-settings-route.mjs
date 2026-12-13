@@ -996,6 +996,22 @@ async function runNameListMutations() {
         '  const refreshed = await refreshSettingsSnapshot(ctx, options);',
         '  const refreshed = { ok: true, reason: `变异：没刷新` };',
       );
+      // t61-M：去掉**落盘兜底**那一次 POST（回到「表单成功就当存住了」）
+      //   ⇒ ⑯.21a（必须再走一次 POST）与 ⑯.21c（没落盘还敢报成功）必红。
+      const t61Mutated = pagePristine.replace(
+        '  const persisted = await saveResidentConfigViaRoute(ctx, values, options);',
+        '  const persisted = { ok: true, reason: `变异：没写持久配置` };',
+      );
+      results.push({
+        name: '⑯-M2 t61：去掉落盘兜底（表单成功就当存住了）',
+        applied: t61Mutated !== pagePristine,
+        run: () => {
+          fs.writeFileSync(pageFile, t61Mutated, 'utf8');
+          const r = runCopy();
+          fs.writeFileSync(pageFile, pagePristine, 'utf8');
+          return r;
+        },
+      });
       // F2-M：把「部分成功」改回「完全成功」。
       const f2Mutated = pagePristine.replace(
         '      ok: false,\n      partial: true,',
@@ -1053,7 +1069,7 @@ async function runNameListMutations() {
         '  const refreshed = await saveResidentConfigViaRoute(ctx, values, options);',
       );
       results.push({
-        name: '⑯-M2 R54-2：刷新改回 POST（一次保存写盘两次）',
+        name: '⑯-M2：快照刷新改回 POST（多写一次配置，且拿不到新快照）',
         applied: f4bMutated !== pagePristine,
         run: () => {
           fs.writeFileSync(pageFile, f4bMutated, 'utf8');
@@ -1389,18 +1405,40 @@ const formFetch = async (url, init) => {
   formCalls.push({ url, init });
   return { status: 200, json: async () => ({ ok: true, value: { hiddenTools: [] } }) };
 };
-const formSave = await saveResidentConfig(formCtx, { packages: [], tools: [] }, { fetch: formFetch });
+// ★ t61：这一组走 **view 线**（宿主 0.2.2）—— 表单不落盘 ⇒ 必须补一次 POST。
+const formSave = await saveResidentConfig(formCtx, { packages: [], tools: [] }, { fetch: formFetch, hostLine: 'view' });
 check('⑯.4 表单通道保存成功后**还要刷新一次插件路由**（否则重开读到旧值）',
   formSave.ok === true && formSave.channel === 'config-form' && formCalls.length >= 1,
   `channel=${formSave.channel} 路由调用=${formCalls.length}`);
-// ★★ R54-3：钉住**请求带的值**（不是「发过请求」就算数）。
-check('⑯.4c ★★ 刷新请求**不带配置值**（是 GET ⇒ 一次保存只写盘一次）',
-  formCalls.length === 1
+// ★★★ 2026-12-14（t61，真机抓到的回归）：一次保存 = **先 POST 落盘，再 GET 刷快照**。
+//   ★ 为什么改回带 POST：t58 的 R54-2 假设「表单自己会落盘」，而实测在
+//     宿主 **0.2.2-rc.2** 上表单 `set()` 回 true 却**一个字都没写进** profile
+//     （`grep -c hiddenTools` = 0）⇒ 用户取消的勾选在重启后彻底丢失。
+//   ⇒ 表单是**快速应用**（0.3.x 上不重启插件），路由 POST 才是**落盘证据**。
+check('⑯.4c ★★★ 一次保存 = 先 POST 落盘（带配置值）+ 再 GET 刷快照',
+  formCalls.length === 2
   && String(formCalls[0]?.url || '').includes('/dsh-tool-visibility/settings')
-  && String(formCalls[0]?.url || '').includes('refresh=1')
-  && (formCalls[0]?.init?.method || 'GET').toUpperCase() === 'GET'
-  && !formCalls[0]?.init?.body,
-  `url=${formCalls[0]?.url} method=${formCalls[0]?.init?.method} body=${formCalls[0]?.init?.body}`);
+  && String(formCalls[0]?.init?.method || '').toUpperCase() === 'POST'
+  && String(formCalls[1]?.url || '').includes('refresh=1')
+  && (formCalls[1]?.init?.method || 'GET').toUpperCase() === 'GET'
+  && !formCalls[1]?.init?.body,
+  `第1个=${formCalls[0]?.init?.method} 第2个=${formCalls[1]?.init?.method} 次数=${formCalls.length}`);
+// ★★ t59 契约③②那条字面要求现在重新成立：钉住 POST body 里带的名单。
+{
+  const postBody = (() => {
+    try {
+      return JSON.parse(String(formCalls[0]?.init?.body || '{}'));
+    } catch {
+      return null;
+    }
+  })();
+  const expectedForPost = selectionToConfig({ packages: [], tools: [] }).hiddenTools;
+  check('⑯.4f ★★★ POST body 的 changes.hiddenTools 就是这次要存的那份名单（M-K 类必红）',
+    Boolean(postBody)
+    && Array.isArray(postBody.changes?.hiddenTools)
+    && JSON.stringify(postBody.changes.hiddenTools) === JSON.stringify(expectedForPost),
+    JSON.stringify({ bodyKeys: Object.keys(postBody?.changes || {}), match: JSON.stringify(postBody?.changes?.hiddenTools) === JSON.stringify(expectedForPost) }));
+}
 check('⑯.4d ★★ 表单**写进去的值**是对的（钉住值，不是「调过就行」）',
   formSets.length === 1
   && formSets[0].field === 'hiddenTools'
@@ -1591,7 +1629,7 @@ const switchFetch = async (url, init) => {
   switchCalls.push({ url, init });
   return { status: 200, json: async () => ({ ok: true, value: { defaultNewToolResident: false } }) };
 };
-const switchSave = await saveNewToolResident(switchCtx, false, { fetch: switchFetch });
+const switchSave = await saveNewToolResident(switchCtx, false, { fetch: switchFetch, hostLine: 'view' });
 check('⑯.4b ★★ 开关那条保存路径**也要**刷新一次插件路由（否则重开看到旧开关）',
   switchSave.ok === true && switchSave.channel === 'config-form' && switchCalls.length >= 1,
   `channel=${switchSave.channel} 路由调用=${switchCalls.length}`);
@@ -1609,14 +1647,108 @@ const failFetch = async (url, init) => {
   failCalls.push({ url, init });
   throw new Error('route down');
 };
-const failSave = await saveResidentConfig(failCtx, { packages: [], tools: [] }, { fetch: failFetch });
+const failSave = await saveResidentConfig(failCtx, { packages: [], tools: [] }, { fetch: failFetch, hostLine: 'view' });
 check('⑯.10 ★★ 表单接受但路由失败 ⇒ **不许**报完全成功（要如实报部分成功）',
   failSave.ok !== true && failSave.partial === true,
   JSON.stringify(failSave));
-const failSwitch = await saveNewToolResident(failCtx, false, { fetch: failFetch });
+const failSwitch = await saveNewToolResident(failCtx, false, { fetch: failFetch, hostLine: 'view' });
 check('⑯.10b ★★ 开关那条路径也一样（表单写了、路由没刷新 ⇒ 部分成功）',
   failSwitch.ok !== true && failSwitch.partial === true,
   JSON.stringify(failSwitch));
+
+/* ── ⑯.21 表单成功 ≠ 落盘成功（t61，真机抓到的 web 回归）────────────────────
+ * 症状（宿主 0.2.2-rc.2 实测）：取消勾选 → 保存 → 界面说存住了；整页重载后
+ *   路由 GET 仍回 hidden=1，**但复选框全勾上、隐藏 0** —— 页面与配置自相矛盾。
+ * 根因：表单 `set()` 回 true 却**没写进** profile 持久配置（`grep -c hiddenTools` = 0），
+ *   而 t58 的 R54-2 把「表单后再 POST 一次」去掉了 ⇒ 落盘那条路被亲手拆掉。
+ * 判据：① 表单成功后**一定**发一次带值的 POST（落盘兜底可观测）；
+ *       ② 那次 POST 失败 ⇒ **不许**报完全成功（reason 要点名「没写进持久配置」）；
+ *       ③ 两条路径都一样。
+ */
+console.log('');
+console.log('⑯.21 表单成功 ≠ 落盘成功（必须再走一次 POST 才算存住）');
+
+// ① 兜底写**确实发生**且带对了值。
+const persistCalls = [];
+const persistSets = [];
+const persistCtx = {
+  configForms: {
+    get: () => ({
+      set: async (field, value) => { persistSets.push({ field, value }); return true; },
+    }),
+  },
+};
+const persistFetch = async (url, init) => {
+  persistCalls.push({ url, init });
+  return { status: 200, json: async () => ({ ok: true, value: { hiddenTools: [] } }) };
+};
+const persistSave = await saveResidentConfig(persistCtx, { packages: [], tools: [] }, { fetch: persistFetch, hostLine: 'view' });
+const persistPost = persistCalls.find((c) => String(c?.init?.method || '').toUpperCase() === 'POST');
+const persistPostBody = (() => {
+  try {
+    return JSON.parse(String(persistPost?.init?.body || '{}'));
+  } catch {
+    return null;
+  }
+})();
+check('⑯.21a ★★★ 表单成功后**一定**再走一次路由 POST（落盘兜底可观测）',
+  persistSave.ok === true && Boolean(persistPost),
+  JSON.stringify({ ok: persistSave.ok, methods: persistCalls.map((c) => c?.init?.method || 'GET') }));
+check('⑯.21b ★★★ 那次 POST 带的就是用户要存的那份名单（不是空 body）',
+  Boolean(persistPostBody)
+  && JSON.stringify(persistPostBody.changes?.hiddenTools) === JSON.stringify(persistSets[0]?.value),
+  JSON.stringify({ body: persistPostBody?.changes?.hiddenTools?.length, form: persistSets[0]?.value?.length }));
+
+// ② 落盘失败 ⇒ 不许报完全成功（reason 要说清「没写进持久配置」）。
+const notPersistedSave = await saveResidentConfig(persistCtx, { packages: [], tools: [] }, {
+  hostLine: 'view',
+  fetch: async (url, init) => {
+    if (String(init?.method || '').toUpperCase() === 'POST') {
+      return { status: 500, json: async () => ({ ok: false, error: 'no-config-editor', detail: '宿主没有提供 configEditor（无法保存配置）' }) };
+    }
+    return { status: 200, json: async () => ({ ok: true }) };
+  },
+});
+check('⑯.21c ★★★ 表单成功但**没落盘** ⇒ 不许报完全成功（要报部分成功）',
+  notPersistedSave.ok !== true && notPersistedSave.partial === true,
+  JSON.stringify(notPersistedSave));
+check('⑯.21d ★★★ 而且 reason 要点名「没写进持久配置」（不能只说「刷新失败」）',
+  /没写进持久配置/.test(String(notPersistedSave.reason || '')),
+  String(notPersistedSave.reason || ''));
+// ③ 开关那条路径同样。
+const notPersistedSwitch = await saveNewToolResident(persistCtx, false, {
+  hostLine: 'view',
+  fetch: async (url, init) => {
+    if (String(init?.method || '').toUpperCase() === 'POST') {
+      return { status: 500, json: async () => ({ ok: false, error: 'no-config-editor', detail: '宿主没有提供 configEditor（无法保存配置）' }) };
+    }
+    return { status: 200, json: async () => ({ ok: true }) };
+  },
+});
+check('⑯.21e ★★★ 开关那条路径也一样（没落盘 ⇒ 部分成功 + 点名持久配置）',
+  notPersistedSwitch.ok !== true
+  && notPersistedSwitch.partial === true
+  && /没写进持久配置/.test(String(notPersistedSwitch.reason || '')),
+  JSON.stringify(notPersistedSwitch));
+
+// ⑯.21f ★★★ registry 线（0.3.x）**不许回退**：表单自己会落盘 ⇒ 只刷快照，不补 POST。
+//   （真机实测：0.3.x 上表单写完之后 profile 的 patch 里就有那个键。）
+{
+  const regCalls = [];
+  const regSave = await saveResidentConfig(persistCtx, { packages: [], tools: [] }, {
+    hostLine: 'registry',
+    fetch: async (url, init) => {
+      regCalls.push({ url, init });
+      return { status: 200, json: async () => ({ ok: true }) };
+    },
+  });
+  check('⑯.21f ★★★ registry 线只刷快照、**不补 POST**（桌面保持一次写盘、免重启）',
+    regSave.ok === true
+    && regCalls.length === 1
+    && (regCalls[0]?.init?.method || 'GET').toUpperCase() === 'GET'
+    && String(regCalls[0]?.url || '').includes('refresh=1'),
+    JSON.stringify({ ok: regSave.ok, methods: regCalls.map((c) => c?.init?.method || 'GET') }));
+}
 
 // ── ⑯.13：快照分支返回**宿主权威**那份配置（F4 blocker） ────────────────────
 const F4_HOST_VALUE = 'host_new_value';

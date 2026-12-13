@@ -1422,22 +1422,27 @@ console.log('⑱ 两条保存路径共用一个实现；路由失败不得报完
 const switchRouteCalls = [];
 const saveCtx = { configForms: { get: () => ({ set: async () => true }) } };
 const switchSave = await saveNewToolResident(saveCtx, false, {
+  hostLine: 'view',
   fetch: async (url, init) => {
     switchRouteCalls.push({ url, init });
     return { status: 200, json: async () => ({ ok: true, value: { defaultNewToolResident: false } }) };
   },
 });
-check('⑱.1 ★★ 开关那条路径表单成功后**也**触发了插件路由（一次）',
-  switchSave.ok === true && switchRouteCalls.length === 1,
-  `路由调用=${switchRouteCalls.length}，结果=${JSON.stringify(switchSave)}`);
+check('⑱.1 ★★ 开关那条路径表单成功后**也**走了路由（先 POST 落盘，再 GET 刷快照）',
+  switchSave.ok === true && switchRouteCalls.length === 2
+  && String(switchRouteCalls[0]?.init?.method || '').toUpperCase() === 'POST'
+  && String(switchRouteCalls[1]?.url || '').includes('refresh=1'),
+  `路由调用=${switchRouteCalls.length} 方法=${switchRouteCalls.map((c) => c?.init?.method || 'GET').join(',')}，结果=${JSON.stringify(switchSave)}`);
 
 const brokenSave = await saveResidentConfig(saveCtx, { packages: [], tools: [] }, {
+  hostLine: 'view',
   fetch: async () => { throw new Error('route down'); },
 });
 check('⑱.2 ★★ 表单成功但路由失败 ⇒ **不许**报完全成功（要带 partial）',
   brokenSave.ok !== true && brokenSave.partial === true,
   JSON.stringify(brokenSave));
 const brokenSwitch = await saveNewToolResident(saveCtx, false, {
+  hostLine: 'view',
   fetch: async () => { throw new Error('route down'); },
 });
 check('⑱.3 ★★ 开关那条路径也一样（表单写了、路由没刷新 ⇒ 部分成功）',
