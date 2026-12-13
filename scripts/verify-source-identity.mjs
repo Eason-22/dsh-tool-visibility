@@ -40,7 +40,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { computeSourceFingerprint } from '../lib/diagnostics.js';
+import { computeSourceFingerprint, SOURCE_IDENTITY_FILES } from '../lib/diagnostics.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -120,7 +120,18 @@ function main() {
   say(`数据目录：${DATA_DIR}`);
   say('');
 
+  // ★★★ t65：进正题之前先守住「覆盖集不许漏设置页」这条 —— 它是 verifier 在 t64 里
+  //   抓到的机制缺口（改设置页、指纹不变 ⇒ 真机读数可能来自旧页面却没人发现）。
+  //   ★ 这里判的是**清单**而不是「某个文件在不在」：清单是唯一来源，它漏了就是全漏。
+  if (!SOURCE_IDENTITY_FILES.includes('lib/settings-page.js')) {
+    say('结论：不过 —— SOURCE_IDENTITY_FILES 里没有 lib/settings-page.js');
+    say('      设置页源码不在字节身份覆盖集里 ⇒ 改了页面指纹也不会变 ⇒ 宿主可能在跑旧页面');
+    process.exit(1);
+  }
+
   const current = computeSourceFingerprint(ROOT);
+  say(`覆盖 ${SOURCE_IDENTITY_FILES.length} 个源码文件（含 lib/settings-page.js）；`
+    + `构建产物 lib/client.js 不在其中（它是生成物，见 lib/diagnostics.js 的说明）`);
   say(`当前源码指纹：${current}`);
   say('');
 
@@ -207,7 +218,10 @@ function mutate() {
   let tamperedRoot = null;
   try {
     tamperedRoot = path.join(tmp, 'tampered-root');
-    for (const rel of ['package.json', 'lib/index.js', 'lib/diagnostics.js', 'lib/settings-route.js', 'lib/host-tools.js']) {
+    // ★★★ t65：**不再在这里抄一份清单** —— 直接遍历 lib/diagnostics.js 的那一份。
+    //   以前这里硬编码了 5 个文件名，于是「清单漏了设置页」这件事在自证里也看不出来：
+    //   自证只证明「它抄的那 5 个文件有牙」，证明不了「清单本身没漏洞」。
+    for (const rel of SOURCE_IDENTITY_FILES) {
       const to = path.join(tamperedRoot, rel);
       fs.mkdirSync(path.dirname(to), { recursive: true });
       fs.copyFileSync(path.join(ROOT, rel), to);
@@ -225,6 +239,38 @@ function mutate() {
     });
   } catch (error) {
     cases.push({ label: `① 造不出「改了字节」的副本：${error.message}`, current: real, persisted: null, expect: 'error' });
+  }
+
+  // ①b ★★★ t65：**逐个在册文件**翻一个 bit ⇒ 指纹必须变。
+  //   这条专门盯「清单漏了谁」：以前只翻 lib/index.js，所以「设置页没被覆盖」
+  //   这件事在自证里完全看不出来（改了设置页、指纹不变，而自证照样全绿）。
+  const perFile = [];
+  for (const rel of SOURCE_IDENTITY_FILES) {
+    try {
+      const oneRoot = path.join(tmp, 'one-' + rel.replace(/[\\/.]/g, '_'));
+      for (const f of SOURCE_IDENTITY_FILES) {
+        const to = path.join(oneRoot, f);
+        fs.mkdirSync(path.dirname(to), { recursive: true });
+        fs.copyFileSync(path.join(ROOT, f), to);
+      }
+      const target = path.join(oneRoot, rel);
+      const buf = fs.readFileSync(target);
+      if (buf.length === 0) { perFile.push({ rel, ok: false, why: '空文件，翻不了 bit' }); continue; }
+      buf[Math.floor(buf.length / 2)] ^= 0x01;
+      fs.writeFileSync(target, buf);
+      const fp = computeSourceFingerprint(oneRoot);
+      perFile.push({ rel, ok: fp !== real, why: fp === real ? '改了字节但指纹没变' : null });
+    } catch (error) {
+      perFile.push({ rel, ok: false, why: `造不出副本：${error.message}` });
+    }
+  }
+  const blind = perFile.filter((x) => !x.ok);
+  if (blind.length > 0) {
+    allOk = false;
+    console.log(`  [不过] ①b 逐文件翻 bit：有 ${blind.length} 个在册文件「改了字节指纹却没变」（= 覆盖集有漏洞）`);
+    for (const x of blind) console.log(`         ${x.rel}：${x.why}`);
+  } else {
+    console.log(`  [过] ①b 逐文件翻 bit：${SOURCE_IDENTITY_FILES.length} 个在册文件，每一个都「改一个 bit ⇒ 指纹必变」`);
   }
 
   // ② 落盘指纹被伪造成别的值
