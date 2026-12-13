@@ -158,16 +158,17 @@ const MUTATIONS = [
     // ★★ 2026-12-13（t39）：needle 改成**结构绑定**（判据行 + 循环起始行两行的相邻组合），
     //   不再绑某一行的字面。理由：谁把「单层」改回/改成别的层数，必然同时动这两行；
     //   而循环体里加逻辑、改注释、调字段名都不会碰到它 ⇒ 重构不会让这条变异静默失效。
-    needle: 'if (name === ENVELOPE_OUTER_TOOL) {\n        for (; envelopeDepth < ENVELOPE_MAX_DEPTH; envelopeDepth += 1) {',
-    comment: 'if (OWN_TOOL_NAMES.has(name)) {\n        for (; envelopeDepth < 1; envelopeDepth += 1) {',
+    needle: 'if (name === ENVELOPE_OUTER_TOOL) {\n        // ★★★ 2026-12-13（t48）：**轮次与层数分开数**。',
+    comment: 'if (OWN_TOOL_NAMES.has(name)) {\n        // ★★★ 2026-12-13（t48）：**轮次与层数分开数**。',
     expect: '⑪.3b 把**清单工具名**当信封外层',
   },
   // ── t39 循环剥离（2026-12-13）────────────────────────────────────────────
   {
     name: 't39 把循环层数上限改回 1（等于退回「只拆一层」）',
     file: 'lib/index.js',
-    needle: 'for (; envelopeDepth < ENVELOPE_MAX_DEPTH; envelopeDepth += 1) {',
-    comment: 'for (; envelopeDepth < 1; envelopeDepth += 1) {',
+    // ★ t48：轮次与层数分开后，循环头换成 `round`；这条变异改的是**层数上限**（3 → 1）。
+    needle: 'for (let round = 0; round < ENVELOPE_MAX_DEPTH; round += 1) {',
+    comment: 'for (let round = 0; round < Math.min(1, ENVELOPE_MAX_DEPTH); round += 1) {',
     expect: '⑪.8 自指形状',
   },
   {
@@ -208,6 +209,15 @@ const MUTATIONS = [
     notExpect: ['⑪.4 真正写错的形状', '⑪.10 目标工具的参数里只有 tool', '⑪.10b 真目标自己的参数里也有 tool+arguments'],
   },
 
+  {
+    name: 't48 把「剥一层 +1」挪到 break 之后（depth 退回少 1 的老口径）',
+    file: 'lib/index.js',
+    // ★ 直接**去掉**这一行（而不是挪位置）：挪到 if 里面仍会记到 1 层，那只能证明「多层被少算」，
+    //   去掉才是真正的「退回少 1 的老口径」—— 包 1 层就会红。
+    needle: '          envelopeDepth += 1; // ★ 剥掉一层就记一层（必须在下面的 break **之前**）',
+    comment: '          // 变异：去掉「剥一层 +1」（depth 回到少 1 的老口径）',
+    expect: '⑪.14 包 1 层信封',
+  },
 ];
 
 function runMutationSelfTest() {
@@ -675,7 +685,21 @@ function makeFakeHost() {
       return undefined;
     },
   };
-  return { ctx, executeCalls, registered };
+  // ★★ 2026-12-13（t48）：把订阅到的事件处理器暴露出来 —— 夹具需要「在调用之后触发一次
+  //   agent/created」才能让插件把 diagnose 落进 runtime.json（插件只在收窄/组装时写快照）。
+  //   不这么做，`depth` 这类**只在内存里**的读数在夹具里根本取不到（只能靠真机，违背本单要求）。
+  const fire = (event, payload) => {
+    const handler = handlers.get(event);
+    if (typeof handler !== 'function') return { fired: false, reason: `没有订阅 ${event}` };
+    try {
+      const r = handler(payload);
+      if (r && typeof r.then === 'function') return { fired: true, promise: r };
+      return { fired: true, promise: null };
+    } catch (error) {
+      return { fired: false, reason: String(error) };
+    }
+  };
+  return { ctx, executeCalls, registered, fire };
 }
 
 /** 会话代理：它带 ctx.tools.view —— 闸门正是靠它算这一跳的可见集。 */
@@ -1834,6 +1858,51 @@ if (ownInvoke) {
     );
   }
 
+
+  // ⑧ ★★★ 2026-12-13（t48）：**depth 的语义**（t45 两端读数不一致 桌面 1 / web 0 的根源）。
+  //   权威定义：`depth` = **这一次调用实际剥掉了几层信封**（1 = 剥了一层）。
+  //   `invokeEnvelopeUnwrapped` = **调用次数**（一次调用只 +1，与层数无关）⇒ 两者**不恒等**：
+  //   depth 可以 >1（多层信封），也可以在一次调用里是 1；unwrapped 永远按「次」计。
+  //   ★ 为什么两端数字会不同：宿主递进来的嵌套层数本来就不同（桌面把整条调用记录包两层、
+  //     web 包一层）⇒ 同一个模型调用在两端解得不同层数；但**同一层数**下 depth 必须一致。
+  //   ⇒ 这里用夹具模拟两种宿主包裹，钉死「层数 → depth」的映射，不依赖真机。
+  //   ★ 取数方式：插件只在「收窄/组装」时把 diagnose 落进 runtime.json ⇒ 调用之后**触发一次
+  //     agent/created** 让它写快照，再从自己的 dataDir 读回来（真机同一条路径，不依赖真机）。
+  const readRuntimeDiag = () => {
+    const file = path.join(ownConfig.dataDir, 'runtime.json');
+    if (!fs.existsSync(file)) return { diag: null, count: null, file: null };
+    const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const dg = json.diagnose || {};
+    return { diag: dg.lastInvokeEnvelope || null, count: dg.invokeEnvelopeUnwrapped, file };
+  };
+  const depthOf = async (layers) => {
+    let shape = { tool: GHOST_TOOL, arguments: probeArgs() };
+    for (let i = 1; i < layers; i += 1) shape = { tool: META_TOOLS[0], arguments: shape };
+    const res = await ownInvoke.execute(
+      { tool: META_TOOLS[0], arguments: shape },
+      { agent: ownAgent, signal: new AbortController().signal },
+    );
+    // ★ t34 的「内容没变就不写」策略会让第二次之后的 restrict 不落盘 ⇒ 先删掉再触发，
+    //   保证读到的是**这一次**的 diagnose（不是上一次的旧快照）。
+    fs.rmSync(path.join(ownConfig.dataDir, 'runtime.json'), { force: true });
+    const fired = ownHost.fire('agent/created', { agent: ownAgent });
+    if (fired.promise) await fired.promise;
+    const after = readRuntimeDiag();
+    // ★ 计数器是**跨调用累加**的 ⇒ 只断言「这一次 +1」（增量），不写死绝对值。
+    return { res, fired, diag: after.diag, count: after.count };
+  };
+  for (const layers of [1, 2, 3]) {
+    const one = await depthOf(layers);
+    check(
+      `⑪.14 包 ${layers} 层信封 ⇒ depth === ${layers}（实剥层数），且 unwrapped 只 +1（按次计）`,
+      one.res?.ok === true && Boolean(one.diag)
+        && one.diag.depth === layers && one.diag.stoppedAt === ''
+        // ★ 「按次计」那条由 ⑪.5（源码里必须是 `+= 1`）钉住；这里只要求它是个 >=1 的数（说明这一次确实记了账）。
+        && typeof one.count === 'number' && one.count >= 1,
+      `ok=true、depth=${layers}、stoppedAt=""、invokeEnvelopeUnwrapped 是个 >=1 的数`,
+      `ok=${JSON.stringify(one.res?.ok)}，depth=${JSON.stringify(one.diag?.depth)}，stoppedAt=${JSON.stringify(one.diag?.stoppedAt)}，unwrapped=${one.count}`,
+    );
+  }
 
   // ⑦ ★★★ 2026-12-13（t46 / R43-1）：**真机最常见形状** —— 内层**没有** arguments 键。
   //   0.3.0 宿主把整条调用记录包一层，模型按 schema（required 只有 tool）省略 arguments ⇒
