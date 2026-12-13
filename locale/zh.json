@@ -133,5 +133,6 @@
   "newToolUnsaved": "已改，点「保存」才生效。",
   "soloGroupNote": "这些工具暂时认不出属于哪个插件。可能是插件刚更新过工具名——重启 DSH 后分组会更准。",
   "ambiguousBadge": "可能改过名",
-  "ambiguousNote": "这几个工具所属的插件可能改过名，请确认要不要收起。"
+  "ambiguousNote": "这几个工具所属的插件可能改过名，请确认要不要收起。",
+  "ownershipSnapshotNote": "这份工具名单来自上一次扫描的快照（{at}），不是宿主此刻的工具表 —— 刚装上或刚启用的插件可能还不在里面。"
 }

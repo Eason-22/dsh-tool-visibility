@@ -34,11 +34,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// ★★ 2026-12-13（t10 审查 F1）：**自检一律不碰生产目录** ——
+//   把 DSH_HOME 指到临时目录 ⇒ 任何「默认落到 ~/.dsh/storages」的写法都落不到生产头上；
+//   再加上路由那一侧的口径（**没有明确 dataDir 就不写诊断**）⇒ 双保险。
+const SELF_TMP_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-payload-home-'));
+process.env.DSH_HOME = SELF_TMP_HOME;
+
 import {
   registerSettingsRoute,
   readLiveToolNames,
   scopedHostView,
   readPersistedOwnership,
+  buildProvenance,
+  writeSettingsRouteDiag,
+  resolveDiagDataDir,
 } from '../lib/settings-route.js';
 import { setRuntimeOwnership } from '../lib/packages.js';
 
@@ -594,12 +603,16 @@ check('没有 peer 时仍走插件自己的闸（宿主那道闸说拒 ⇒ 拒�
   noPeerRes.statusCode === 403 && noPeerRes.json().error === 'host-rejected',
   `${noPeerRes.statusCode} ${noPeerRes.body}`);
 
-// ★★ 交给宿主的那份请求**必须和宿主自己判过的那份同形**（2026-12-13 真机 403 的根因）：
-//   宿主自己的准入钩子用的是 `{ ...request, url: request.url.href }`（url 是绝对地址），
-//   插件若把**原始 IncomingMessage**（url 是相对路径）递进去 ⇒ 宿主判出来是「拒」。
+// ★★ 「请求形状」那条路**已被真机否证**（2026-12-13，t9/t10）：
+//   宿主 0.3.0 的准入**只读 headers**（host / sec-fetch-site / origin）——
+//   url / transport 从头到尾没被读过；而插件那次调用在读请求之前就抛了
+//   （cordis inject 错，见下面的 ⑨ 段）⇒ 「按宿主那份形状整一份」没有任何依据，已删干净。
+//   ⇒ 这里只钉住一件**真**的事：插件递给闸的**就是原始请求对象**（没有整形那一层）。
 let seenFacts = null;
+const rawReqFixture = { method: 'GET', url: '/dsh-tool-visibility/settings', headers: {} };
 const shapeHostCtx = {
   tools: unscoped.tools,
+  rawReq: rawReqFixture,
   get: (key) => {
     if (key === 'webServer') return { register: () => {} };
     if (key === 'connection') {
@@ -631,10 +644,147 @@ shapeRoute.handler(shapeReq, shapeRes);
 check('宿主认出这个请求（准入通过 ⇒ 200）',
   shapeRes.statusCode === 200 && shapeRes.json().ok === true,
   `${shapeRes.statusCode} ${shapeRes.body}`);
-check('交给宿主的请求形状 = 宿主自己那份（url 是绝对地址）',
-  Boolean(seenFacts) && typeof seenFacts.url === 'string'
-  && /^https?:\/\//.test(seenFacts.url),
-  JSON.stringify(seenFacts && { url: seenFacts.url, method: seenFacts.method, transport: seenFacts.transport }));
+// ★★ 那条「交给宿主的请求要按宿主那份形状整」的断言**已被真机否证，整条删掉**（2026-12-13，t10）：
+//   宿主 0.3.0 的准入只读 headers（host / sec-fetch-site / origin），
+//   而且插件那次调用在读请求之前就抛了（cordis inject 错）⇒ 形状从来没有起作用。
+//   ⇒ 现在只钉住一件**真**的事：**新旧两代锁拿到的都是同一个请求对象**（原始 Node 请求），
+//     不再有任何「整形」这一层。
+check('交给宿主的是**原始请求**（没有整形那一层）',
+  Boolean(seenFacts) && seenFacts === shapeReq
+  && seenFacts.method === 'GET' && seenFacts.headers?.host === '127.0.0.1:64405',
+  JSON.stringify(seenFacts && { url: seenFacts.url, method: seenFacts.method, host: seenFacts.headers?.host }));
+
+/* ═══════════════ ⑨ 对着宿主源码的回归：admit 在插件作用域会抛 ═════════ */
+
+console.log('');
+console.log('⑨ 对着宿主 0.3.0 源码的回归：插件作用域里调 connection.admit 会抛 inject 错');
+
+// ★ 宿主 0.3.0 的 admit() 在**调用时**用 ctx 代理取 `this['connection.authentication']`
+//   （dsh-client-connection/lib/index.js:422）；插件是从**自己的作用域**调它的
+//   ⇒ 那个属性在插件作用域里看不见 ⇒ cordis 抛
+//   `cannot get property "connection.authentication" without inject`
+//   ⇒ 插件的门锁包装器按 fail-closed 把它变成 403 ⇒ 两页都空。
+//   ⇒ 真正的解法：**宿主已经准入过（peer 在手）就不问第二遍**。
+const HOST_THROW_TEXT = 'cannot get property "connection.authentication" without inject';
+const throwingHost = {
+  tools: unscoped.tools,
+  get: (key) => {
+    if (key === 'webServer') return { register: () => {} };
+    // ★ 宿主那道闸：插件这边一调就抛（与真机同款）。
+    if (key === 'connection') {
+      return {
+        admit() { throw new Error(HOST_THROW_TEXT); },
+      };
+    }
+    return undefined;
+  },
+  effect: (fn) => { fn(); return () => {}; },
+  logger: { warn: () => {}, info: () => {} },
+};
+const throwingRoute = registerSettingsRoute({
+  ctx: throwingHost,
+  current: { hiddenTools: [] },
+  packageName: 'dsh-tool-visibility',
+  dataDir: FIXTURE_DIR,
+  getOwnership: () => null,
+});
+const throwingPeerReq = makeReq({ method: 'GET' });
+const throwingPeerRes = makeRes();
+throwingRoute.handler(throwingPeerReq, throwingPeerRes, { id: 'fixture-peer' });
+check('⑨.1 ★ 宿主那道闸一调就抛时，有 peer 仍然 200（没问第二遍）',
+  throwingPeerRes.statusCode === 200 && throwingPeerRes.json().ok === true,
+  `${throwingPeerRes.statusCode} ${throwingPeerRes.body}`);
+const throwingNoPeerReq = makeReq({ method: 'GET' });
+const throwingNoPeerRes = makeRes();
+throwingRoute.handler(throwingNoPeerReq, throwingNoPeerRes);
+check('⑨.2 ★ 没有 peer 时：闸抛错 ⇒ fail-closed ⇒ 403（不是放行）',
+  throwingNoPeerRes.statusCode === 403 && throwingNoPeerRes.json().error === 'host-rejected',
+  `${throwingNoPeerRes.statusCode} ${throwingNoPeerRes.body}`);
+
+/* ═══════════════ ⑩ F1：没有明确 dataDir ⇒ 不写诊断 ═══════════════ */
+
+console.log('');
+console.log('⑩ F1：没有明确 dataDir ⇒ 一个字节都不写（自检不许污染生产目录）');
+
+check('⑩.1 writeSettingsRouteDiag(null) ⇒ 不写（返回 null）',
+  writeSettingsRouteDiag(null, { a: 1 }) === null, '写了');
+check('⑩.2 writeSettingsRouteDiag("") ⇒ 不写（返回 null）',
+  writeSettingsRouteDiag('', { a: 1 }) === null, '写了');
+check('⑩.3 假 ctx（没有自己的 dataDir）⇒ 诊断目录 = null（没有就不写）',
+  resolveDiagDataDir({ get: () => undefined }) === null,
+  String(resolveDiagDataDir({ get: () => undefined })));
+check('⑩.4 显式给了 dataDir ⇒ 那个目录就是要写的',
+  resolveDiagDataDir({}, { dataDir: FIXTURE_DIR }) === FIXTURE_DIR,
+  String(resolveDiagDataDir({}, { dataDir: FIXTURE_DIR })));
+// ★ 真跑一遍：注册一条**没有 dataDir** 的路由 ⇒ 生产目录里不许多出文件。
+const prodDiag = path.join(os.homedir(), '.dsh', 'storages', 'dsh-tool-visibility', 'settings-route-diag.json');
+const prodBefore = fs.existsSync(prodDiag) ? fs.readFileSync(prodDiag) : null;
+const noDataDirRoute = registerSettingsRoute({
+  ctx: {
+    tools: unscoped.tools,
+    get: (key) => (key === 'webServer' ? { register: () => {} } : undefined),
+    effect: (fn) => { fn(); return () => {}; },
+    logger: { warn: () => {}, info: () => {} },
+  },
+  current: { hiddenTools: [] },
+  packageName: 'dsh-tool-visibility',
+  // ★ 故意**不给** dataDir ⇒ 诊断不该被写。
+  getOwnership: () => null,
+});
+const prodAfter = fs.existsSync(prodDiag) ? fs.readFileSync(prodDiag) : null;
+check('⑩.5 ★ 没有 dataDir 时注册路由 ⇒ 生产目录的诊断文件一个字节都没变',
+  (prodBefore === null && prodAfter === null)
+  || (prodBefore !== null && prodAfter !== null && prodBefore.equals(prodAfter)),
+  prodBefore === null ? '生产文件本来就没有' : '生产文件被改了');
+void noDataDirRoute;
+
+/* ═══════════════ ⑪ F4：载荷标注来源与新鲜度 ═══════════════ */
+
+console.log('');
+console.log('⑪ F4：载荷带「来源 + 新鲜度」，页面能看出这是旧数据');
+
+const provenance = buildProvenance({
+  live: { source: 'session-list', view: { known: ['a', 'b'] } },
+  runtime: null,
+  persisted: { hostToolNames: ['a', 'b'], scannedAt: new Date(Date.now() - 3600_000).toISOString() },
+  ownership: { hostPackageTools: { x: 'pkg' } },
+});
+check('⑪.1 provenance 说得出工具名从哪一路来',
+  Array.isArray(provenance.namesFrom) && provenance.namesFrom.includes('persisted'),
+  JSON.stringify(provenance.namesFrom));
+check('⑪.2 没有运行时归属时 ⇒ 归属来自上一次扫描的快照',
+  provenance.ownershipFrom === 'snapshot', provenance.ownershipFrom);
+check('⑪.3 一小时前的快照 ⇒ stale=true（页面据此说「这是旧数据」）',
+  provenance.stale === true, JSON.stringify(provenance));
+check('⑪.4 provenance 带扫描时刻与距今多久',
+  typeof provenance.scannedAt === 'string' && provenance.scannedAt.length > 0
+  && typeof provenance.ageMs === 'number' && provenance.ageMs > 60000,
+  JSON.stringify({ scannedAt: provenance.scannedAt, ageMs: provenance.ageMs }));
+check('⑪.5 provenance 里有宿主包映射的条数（41 那条不是「扫描失败」）',
+  provenance.hostPackageTools === 1, String(provenance.hostPackageTools));
+
+// ★ GET 路由真的把 provenance 挂上了吗？
+const provRoute = registerSettingsRoute({
+  ctx: {
+    tools: unscoped.tools,
+    get: (key) => (key === 'webServer' ? { register: () => {} } : undefined),
+    effect: (fn) => { fn(); return () => {}; },
+    logger: { warn: () => {}, info: () => {} },
+  },
+  current: { hiddenTools: [] },
+  packageName: 'dsh-tool-visibility',
+  dataDir: FIXTURE_DIR,
+  getOwnership: () => null,
+});
+const provReq = makeReq({ method: 'GET' });
+const provRes = makeRes();
+provRoute.handler(provReq, provRes, { id: 'fixture-peer' });
+const provBody = provRes.json();
+check('⑪.6 GET 的回包带 provenance（页面据此显示「这是旧数据」）',
+  Boolean(provBody && provBody.provenance && typeof provBody.provenance === 'object'
+    && Array.isArray(provBody.provenance.namesFrom)
+    && typeof provBody.provenance.stale === 'boolean'),
+  JSON.stringify(provBody && provBody.provenance));
 
 console.log('');
 finish('test/settings-payload.test.mjs');

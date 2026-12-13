@@ -33,6 +33,7 @@ import { createStatsRouteHandler } from '../lib/index.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -880,12 +881,60 @@ check('⑫.4b ★★ 没有 peer 时：闸抛错 ⇒ fail-closed ⇒ 403（不�
   throwingNoPeerRes.statusCode === 403 && throwingNoPeerRes.json().error === 'host-rejected',
   `${throwingNoPeerRes.statusCode} ${throwingNoPeerRes.body}`);
 
-// ⑤ 统计路由也用同一份门锁实现（index.js 从 ./settings-route.js 导入 resolveHostGate）
+// ⑥ 统计路由也用同一份门锁实现（index.js 从 ./settings-route.js 导入 resolveHostGate）
 //    ⇒ 「peer 在手就不问」这一条**只有一份实现**。
 check('⑫.5 ★ 统计路由与设置路由用同一份门锁实现（index.js 导入 resolveHostGate）',
   /import\s*\{[^}]*resolveHostGate[^}]*\}\s*from\s*'\.\/settings-route\.js'/.test(indexSrc)
   && (settingsRouteSrc.match(/export function resolveHostGate/g) || []).length === 1,
   'index.js 与 settings-route.js 之间不是同一份 resolveHostGate');
+
+/* ═══════════════ ⑬ F1：自检跑完，生产目录的诊断文件一个字节都没变 ═══ */
+
+console.log('');
+console.log('⑬ F1：跑完这几个自检，生产目录的 settings-route-diag.json 字节未变');
+
+// ★ 真机上的诊断文件在 **生产目录**（<DSH_HOME>/storages/dsh-tool-visibility/）。
+//   自检若把它覆盖成**假读数**，真机排查时看到的就是假数据（比没有诊断更坏）。
+// ⇒ 这里把生产那份**先记下来**，把三个会注册路由的自检**当子进程跑一遍**，
+//   再比一次：字节必须一模一样。
+const PROD_DIAG = path.join(
+  process.env.USERPROFILE || os.homedir(),
+  '.dsh', 'storages', 'dsh-tool-visibility', 'settings-route-diag.json',
+);
+const prodBefore = fs.existsSync(PROD_DIAG) ? fs.readFileSync(PROD_DIAG) : null;
+console.log(`   —— 生产诊断文件：${PROD_DIAG}（${prodBefore ? `${prodBefore.length} 字节` : '本来就没有'}）`);
+
+// ★ 子进程**故意不给** DSH_HOME 覆写 ⇒ 它们会按默认口径找目录
+//   ⇒ 要是 lib 侧「没有明确 dataDir 就别写」这条被改坏，它们就会写进生产目录。
+const childScripts = [
+  'scripts/verify-settings-route.mjs',
+  'scripts/verify-route-guard.mjs',
+  'scripts/verify-settings-groups.mjs',
+];
+const childResults = [];
+for (const rel of childScripts) {
+  const file = path.join(REPO, rel);
+  if (!fs.existsSync(file)) { childResults.push({ rel, ok: false, note: '脚本不存在' }); continue; }
+  try {
+    execFileSync(process.execPath, [file], { cwd: REPO, stdio: 'pipe', timeout: 120000 });
+    childResults.push({ rel, ok: true, note: '跑完' });
+  } catch (error) {
+    childResults.push({ rel, ok: false, note: String(error && error.message ? error.message : error).slice(0, 160) });
+  }
+}
+for (const r of childResults) console.log(`      ${r.ok ? 'PASS' : 'FAIL'}  ${r.rel} —— ${r.note}`);
+
+const prodAfter = fs.existsSync(PROD_DIAG) ? fs.readFileSync(PROD_DIAG) : null;
+const unchanged = (prodBefore === null && prodAfter === null)
+  || (prodBefore !== null && prodAfter !== null && prodBefore.equals(prodAfter));
+check('⑬.1 ★ 跑完这三个自检，生产目录的 settings-route-diag.json **一个字节都没变**',
+  unchanged,
+  prodBefore === null
+    ? `跑之前没有、跑之后有（${prodAfter ? prodAfter.length : 0} 字节）`
+    : `跑之前 ${prodBefore.length} 字节、跑之后 ${prodAfter ? prodAfter.length : 0} 字节`);
+check('⑬.2 ★ 那三个自检自己都跑通了（不然「没变」是因为压根没跑）',
+  childResults.every((r) => r.ok),
+  JSON.stringify(childResults.filter((r) => !r.ok)));
 
 // 清理临时数据目录
 for (const dir of [statsNoSession.dataDir, statsNewLock.dataDir, statsNoLock.dataDir,

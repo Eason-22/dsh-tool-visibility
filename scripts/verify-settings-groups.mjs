@@ -36,8 +36,21 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+/**
+ * 自检用的**临时数据目录**（诊断读数落这儿，退出前删掉）。
+ *
+ * ★★ 2026-12-13（t10 审查 F1）：注册路由时的诊断读数若按默认口径落盘，
+ *   会写到**生产目录**（~/.dsh/storages/dsh-tool-visibility）⇒ 把真机那份诊断
+ *   覆盖成自检的假读数 ⇒ 真机排查时看到的是假数据（比没有诊断更坏）。
+ */
+const SELF_CHECK_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-settings-groups-'));
+process.on('exit', () => {
+  try { fs.rmSync(SELF_CHECK_DATA_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
+});
 
 import {
   PAGE_COPY,
@@ -1366,6 +1379,10 @@ const fakeRouteCtx = {
 const fakeRoute = registerSettingsRoute({
   ctx: fakeRouteCtx,
   current: { hiddenTools: [] },
+  // ★★ 2026-12-13（t10 审查 F1）：自检一律给**临时目录** ——
+  //   注册路由会往 <dataDir>/settings-route-diag.json 落诊断读数；
+  //   不给就会按默认口径写到**生产目录**，把真机那份诊断覆盖成假读数。
+  dataDir: SELF_CHECK_DATA_DIR,
   // ★ 这一份就是 lib/index.js 每轮从 tools.view(scope) 取来的那份（接线的那一头）。
   getRestrictableNames: () => HOST_RESTRICTABLE,
 });
