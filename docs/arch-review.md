@@ -264,6 +264,7 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 |---|---|
 | `verify-ci-failure-summary.mjs` | CI 失败时把失败原文 + 环境指纹写进 GitHub 作业摘要（不用登录就能读），并守住它不被删/不被改坏 |
 | `verify-boot.mjs` | 插件能被宿主加载：`name`/`inject`/`apply` 形状、package.json 指向的文件存在、patch 里有 id、DEFAULTS 五个键、假 ctx 跑一次 apply 看钩子与工具注册 |
+| `verify-source-identity.mjs` | 字节身份：插件加载时自己算自身源文件 sha256 落进 boot.json / runtime.json；真机验收先核对，不一致 ⇒ 判红「宿主还在跑旧字节，请重启」 |
 | `verify-syntax.mjs` | `node --check` 三个关键文件（`settings-page.js` / `index.js` / `policy.js`） |
 | `verify-config-schema.mjs` | `export const Config` 存在且有 volatile 形态（宿主建不出表单 ⇒ 保存静默丢值） |
 | `verify-volatile-form.mjs` | volatile 表单契约 |

@@ -34,6 +34,7 @@ import { fileURLToPath } from 'node:url';
 
 import { META_TOOLS, isMainAgent, mainAgentHiddenToolNames, plainConfig } from '../lib/index.js';
 import { normalizeConfig } from '../lib/policy.js';
+import { computeSourceFingerprint } from '../lib/diagnostics.js';
 
 const QUIET = process.argv.includes('--quiet');
 const say = (line = '') => { if (!QUIET) console.log(line); };
@@ -47,6 +48,61 @@ const check = (ok, label, detail) => {
 
 const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
 const DATA_DIR = process.env.DSH_TOOL_VISIBILITY_DIR || path.join(DSH_HOME, 'storages', 'dsh-tool-visibility');
+
+/* ══════════════════════════════════════════════════════════════════════
+ * ★★ 2026-12-13（t44）：**前置核对 —— 宿主跑的是不是当前这份字节**
+ *
+ * 为什么必须在最前面：profile 用 link: 指向源码，但插件模块是**进程启动时加载**的。
+ * 改完源码不重启 ⇒ 宿主还在跑旧模块 ⇒ 下面所有读数都是**旧字节**的证据，
+ * 而两边都不报错（t41 复审就这样发现 R41-2：宿主 08:11:46Z 加载、t40 提交 09:29Z）。
+ *
+ * 判据：插件**自己算**的当前指纹（lib/diagnostics.js: computeSourceFingerprint）
+ *       vs 宿主落盘的那份（boot.json / runtime.json 的 diagnose.sourceFingerprint）。
+ *   · 不一致       ⇒ **判红**，并说「宿主还在跑旧字节（落盘 X ≠ 当前 Y），请重启」
+ *   · 落盘没指纹   ⇒ 打印提醒后继续（本脚本同时是一条自检，跑在隔离 DSH_HOME 里
+ *                    永远没有宿主写入；在这里判红会把整条自检链带成恒红 ⇒ 判据作废）
+ * ══════════════════════════════════════════════════════════════════════ */
+const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+{
+  const currentFingerprint = computeSourceFingerprint(PLUGIN_ROOT);
+  const rows = [];
+  for (const name of ['boot.json', 'runtime.json']) {
+    const row = { name, exists: false, fingerprint: null, loadedAt: null, instanceId: null };
+    try {
+      const file = path.join(DATA_DIR, name);
+      if (fs.existsSync(file)) {
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const diag = parsed?.diagnose && typeof parsed.diagnose === 'object' ? parsed.diagnose : {};
+        row.exists = true;
+        row.fingerprint = typeof diag.sourceFingerprint === 'string' ? diag.sourceFingerprint : null;
+        row.loadedAt = typeof diag.loadedAt === 'string' ? diag.loadedAt : null;
+        row.instanceId = typeof diag.instanceId === 'string' ? diag.instanceId : null;
+      }
+    } catch { /* 读不了就按「没有」处理，后面会说明 */ }
+    rows.push(row);
+  }
+  say(`当前源码指纹：${currentFingerprint}`);
+  for (const row of rows) {
+    const stateLabel = row.fingerprint
+      ? (row.fingerprint === currentFingerprint ? '（一致）' : '（**不一致**）')
+      : (row.exists ? '（没有 sourceFingerprint —— 宿主跑的是旧版本）' : '（文件不存在）');
+    const loaded = row.loadedAt ? '　加载于 ' + row.loadedAt : '';
+    const inst = row.instanceId ? '　实例 ' + row.instanceId : '';
+    say(`  ${row.name}：${row.fingerprint ?? '—'}${stateLabel}${loaded}${inst}`);
+  }
+  const mismatched = rows.filter((row) => row.fingerprint && row.fingerprint !== currentFingerprint);
+  if (mismatched.length) {
+    for (const row of mismatched) {
+      say(`【不过】宿主还在跑旧字节（落盘 ${row.fingerprint} ≠ 当前 ${currentFingerprint}），请重启`);
+    }
+    say('结论：不过 —— 字节身份对不上：下面的读数不能当作当前代码的证据。');
+    process.exit(1);
+  }
+  if (!rows.some((row) => row.fingerprint)) {
+    say('  （提醒：没有落盘指纹 —— 宿主还没重启过；下面的读数无法绑定到某一份字节）');
+  }
+  say();
+}
 
 /** 保护名单：从 lib/policy.js 的导出取，避免两份真相 */
 async function loadProtectNames() {
