@@ -226,17 +226,17 @@ const MUTATIONS = [
   },
   {
     name: 'M11 写「统计面板的那一条口径备注」的那一段（buildStatsPanel）',
-    // ★ 2026-12-10（t14）：那一段不再有 hasDaily 三元（按天表是唯一数据源 ⇒ 永远画）
-    //   ⇒ needle 重锚到现在的写法。
+    // ★★ 2026-12-13（t50）：**needle 重锚** —— 这条 needle 长期是**假阴性**：
+    //   那条备注的词条键已从 statsDailyNote 改成 **toolUsageStatsNote**（t14），
+    //   needle 还钉着旧键 ⇒ 在实现里 **0 命中** ⇒ 变异根本没打进去（改的是空气），
+    //   断言也不会红 —— 「变异在，但咬的是空气」。
+    //   现在绑**两行**（元素那一行 + 词条那一行）⇒ 在实现里恰好命中 1 次；
+    //   删掉它 ⇒ 那条备注（不含当天 / 从昨天往前数）从页面上消失 ⇒ ④.8 先红。
+    //   ★ needle 命中次数由 harness 统一护栏把关（必须恰好 1 次，见 runMutationSelfTest）。
     needle: "    el('p', { className: 'stats-note stats-scope-note' },\n"
-      + "      copy.statsDailyNote || PAGE_COPY.statsDailyNote),",
-    comment: '    /* 变异：这一行已删 */',
+      + "      copy.toolUsageStatsNote || PAGE_COPY.toolUsageStatsNote),",
+    comment: '    /* 变异：这一段已删 */',
     // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
-    //   ★★ 2026-12-08（task-39，t1）：这一段原来写的是 statsSnapshotNote / statsNoRunNote
-    //     —— t1 把那两条**删了**（口径说明合成一条）⇒ 注释掉它什么都不会发生
-    //     ⇒ 变异白测（needle 失效 = 白测）⇒ 改钉现在**唯一**的那条备注（statsDailyNote）。
-    //   ★ 2026-12-08（t12，队长拍板 F1）：那一段后来变成**有按天明细才画**
-    //     （hasDaily ? … : null）⇒ needle 跟着改成现在这段。
     //   这条备注（不含当天 / 从昨天往前数）**只**在这一段里 ⇒ 删了它 ④.8 先红。
     expect: '④.8 **有按天明细时**，统计面板的那条备注必须逐字等于新文案（含「不含当天」「从昨天往前数」）'
       + ' —— 期望 「每天 0 点后才会统计前一天的数据，不含当天数据。你选几天，就显示从昨天往前数几天的数据。」，实际',
@@ -280,20 +280,22 @@ const MUTATIONS = [
     expect: '⑤.1 全选态取消一个无前缀的工具 ⇒ 它的勾选框必须真的变成未勾选（真机：点了没反应，框还是勾着的）'
       + ' —— 期望 未勾选，实际 还是勾着的',
   },
-  {
-    name: 'M15 把「收不掉」的被减数改回**历史全量**（本次 t44 回归的形状）',
-    needle: '      listedNames.filter((name) => toolTable.names.has(name)),',
-    comment: '      listedNames,',
-    // ★ expect 用**失败行独有的整句**（带「期望…实际…」）——
-    //   只写标签的话，标签在 [过] 那行里也出现 ⇒ 就算没变红也会被当成抓住了（假绿）。
-    // ★★ 2026-12-08（t44）：这一行就是**本次 bug 的根**（t43 修的就是它）——
-    //   以前「不可取消」的被减数是**归属表里的全部工具**（含历史/已下线的老工具），
-    //   减数是宿主本轮的可收名单 ⇒ 两边口径错配 ⇒ 差额被撑大（真机：3 个 → 24 个）。
-    //   把它改回「不减」⇒ ⑦.1（历史工具不许算收不掉）先红，
-    //   ⑦.6（收不掉的名字必须在宿主本轮工具表里）与 ⑧.2（真实快照回归）跟着红。
-    expect: '⑦.1 归属表里有、但**宿主本轮工具表里没有**的历史工具 ⇒ 不许算「收不掉」（不进「不可取消」组）'
-      + ' —— 期望 「不可取消」组里没有 hist_tool，实际',
-  },
+  /* ★★ 2026-12-13（t50）：**M15 整条删掉**（§14：测的是已删除的旧设计，就不留用例）。
+   *
+   *   它原来钉的是页面侧那一行「被减数 = 宿主本轮工具表 ∩ 页面列出的」：
+   *       listedNames.filter((name) => toolTable.names.has(name)),
+   *   —— 那是**页面自己算「收不掉」**的老机制（t28 整条删干净了：
+   *   页面现在只读**判定层给的那份名单**，lib/index.js 的 judgedUnrestrictableNames
+   *   与可被收名单同一次计算、同一个作用域）。
+   *   ⇒ needle 在实现里 **0 命中**（HEAD 版本就已 0 命中）⇒ 这条变异长期是
+   *     **假阴性**：改的是空气，断言也不会红（--mutate 一直 2/16 红就是它俩）。
+   *
+   *   为什么**不重锚**：现在「历史工具不许算收不掉」这件事**在页面侧没有那一行了** ——
+   *   页面根本不再算（它连宿主工具表都不碰）⇒ 页面上**没有任何一行**能被变异成
+   *   「又自己算起来了」。这条性质现在住在**判定层**（lib/index.js：全集 − 可被收 − 锁名单），
+   *   由那边的守卫覆盖。
+   *   ⇒ 留一条测不到东西的用例 = 让下一个人以为它在保护什么（§14.2：连名字一起删）。
+   */
   {
     name: 'M16 「改天数下拉框」只记住天数的那一行（2026-12-10 t22）',
     needle: '          setStatsDays(next);',
@@ -373,10 +375,11 @@ function runMutationSelfTest() {
     if (!controlOk) console.log(controlOut);
 
     for (const m of MUTATIONS) {
-      // ★★ 2026-12-13（t47）：needle 必须**恰好命中一次** ——
+      // ★★ 2026-12-13（t47 加护栏 / t50 补「每条都打」）：needle 必须**恰好命中一次** ——
       //   · 0 次 ⇒ 实现改了、needle 失效 ⇒ 变异会变成「改了没影响」的假变异（白测）⇒ 直接判失败；
       //   · ≥2 次 ⇒ 变异会打在不 intended 的那一处 ⇒ 同样判失败。
       //   （findIndex 取的是第一处 ⇒ needle 指错地方 = 变异与断言不对应 = 白测。）
+      //   ★ **命中次数每条都打出来**（不只是失败的那些）—— 一眼能看出哪条 needle 已经失效。
       const hitCount = orig.split(m.needle).length - 1;
       if (hitCount !== 1) {
         console.log(
@@ -394,7 +397,7 @@ function runMutationSelfTest() {
       // ★ 只认**第一条** [FAIL]（最先被变异打红的那条断言）。
       const firstFail = failLines[0] ?? '';
       const red = run.status !== 0 && firstFail.includes(m.expect);
-      console.log(`  [${red ? '过' : '不过'}] ${m.name} —— 注释掉那一行后，自检退出码 ${run.status}`);
+      console.log(`  [${red ? '过' : '不过'}] ${m.name} —— needle 命中 ${hitCount} 次；注释掉那一段后，自检退出码 ${run.status}`);
       console.log(`      第一条红：${firstFail.trim() || '（一条 [FAIL] 都没有）'}`);
       for (const line of failLines) {
         console.log(`      ${line.trim()}`);
