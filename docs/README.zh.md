@@ -229,7 +229,7 @@ tool_visibility_invoke({ tool: "cua_driver_native__click", arguments: { x: 100, 
 
 ## 自检
 
-`scripts/` 下现在有 **55 条**自检（54 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），一条命令跑完：
+`scripts/` 下现在有 **56 条**自检（55 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），一条命令跑完：
 
 ```bash
 node scripts/run-all-checks.mjs            # 跑全部，逐条报过/挂，末尾给总数
@@ -238,7 +238,7 @@ node scripts/run-all-checks.mjs --verbose  # 顺带把每条的输出也打出�
 
 任一脚本退出码非 0 即未通过。**规矩：`verify-host-link` 不通过时不许声称「改完生效了」**——那说明宿主跑的是另一份副本。
 
-要单跑某一条（下面 55 条是 `ls scripts/verify-*` 的真实清单，与仓库里实际存在的文件一一对应）：
+要单跑某一条（下面 56 条是 `ls scripts/verify-*` 的真实清单，与仓库里实际存在的文件一一对应）：
 
 ```bash
 node scripts/verify-artifact-freshness.mjs        # 产物 lib/client.js 里烘的包判定表过期了要能被发现
@@ -259,6 +259,7 @@ node scripts/verify-live-narrow.mjs               # 真机收窄证据（只读�
 node scripts/verify-lock-ask-user-question.mjs     # 「ask_user_question 进锁」：锁赢过用户名单，设置页里灰掉
 node scripts/verify-lock-scope.mjs                # 「锁死范围」：锁正好 3 个（两个元工具 + ask_user_question），edit/write/todo_write/skill 都不锁
 node scripts/verify-main-agent-default.mjs         # 「主代理只读」默认关着：主代理直接看得见 edit/write，开关本身还留着
+node scripts/verify-no-local-paths.mjs           # 仓内脚本禁本机绝对路径 / 用户名 / 端口 / profile 名（这个插件要发市场）
 node scripts/verify-narrow.mjs                    # 收窄自检：在真正生效的那条路上验
 node scripts/verify-ownership-live.mjs            # 「映射死链」自检（防映射表过期）
 node scripts/verify-ownership-scope.mjs           # 归属表必须用「宿主全量工具表」（取数口径）
