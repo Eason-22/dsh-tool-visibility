@@ -15,6 +15,7 @@
   "hiddenLabel": "Hidden",
   "hiddenUnit": "tools",
   "saveHint": "Save — it applies from the next turn",
+  "configPending": "Reading the host configuration; the tick state will follow",
   "save": "Save",
   "saving": "Saving…",
   "saved": "Saved — it applies from the next turn",

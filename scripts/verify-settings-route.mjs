@@ -33,6 +33,9 @@ import {
   saveNewToolResident,
   selectionFromConfig,
   selectionToConfig,
+  buildViewModel,
+  renderToHtml,
+  PAGE_COPY,
   fetchLiveOwnership,
   applyLiveOwnership,
   getOwnershipSource,
@@ -1002,6 +1005,22 @@ async function runNameListMutations() {
         '  const persisted = await saveResidentConfigViaRoute(ctx, values, options);',
         '  const persisted = { ok: true, reason: `变异：没写持久配置` };',
       );
+      // t65-M：去掉「待定」判断（回到「没读到宿主配置也照常勾上」）
+      //   ⇒ ⑯.22a（不许勾上）与 ⑯.22b（必须灰）必红。
+      const t65Mutated = pagePristine.replace(
+        '        checked: locked || unrestrictable ? true : (configPending ? false : toolIsResident(name, selection, rows)),',
+        '        checked: locked || unrestrictable || toolIsResident(name, selection, rows), // 变异：不看待定',
+      );
+      results.push({
+        name: '⑯-M2 t65：去掉首帧「待定」（没读到配置也照常勾上）',
+        applied: t65Mutated !== pagePristine,
+        run: () => {
+          fs.writeFileSync(pageFile, t65Mutated, 'utf8');
+          const r = runCopy();
+          fs.writeFileSync(pageFile, pagePristine, 'utf8');
+          return r;
+        },
+      });
       results.push({
         name: '⑯-M2 t61：去掉落盘兜底（表单成功就当存住了）',
         applied: t61Mutated !== pagePristine,
@@ -2012,6 +2031,71 @@ console.log('⑯.20 快照必须属于此刻这份配置（配置变了就不算
     && cfgChangedBody.value.hiddenTools.includes('cfg_v2_tool')
     && !cfgChangedBody.value.hiddenTools.includes('cfg_v1_tool'),
     JSON.stringify(cfgChangedBody.value?.hiddenTools));
+}
+
+/* ── ⑯.22 首帧「待定」：没读到宿主配置时不许声称任何一行常驻（t65）───────────
+ * 真机症状（WSL web 0.2.2-rc.2 / view 线，高频采样）：面板第一次画出行时是
+ *   `已选 40 / 隐藏 0`（**全勾上**），**252ms 后**才翻正成 `39 / 1` ——
+ *   正是用户说的「取消勾选保存后重开又变回勾上」，也是 t62/t64 判红的读数。
+ * 根因：行清单先到、勾选状态后到；首帧的 selection 兜底用 `props.config`，
+ *   而它在 view 线上**没有 hiddenTools 这个键** ⇒ 「没配」被当成「一个都没收起」。
+ * 判据：configPending=true 时，可勾选的工具行必须 **checked=false 且 disabled**；
+ *       configPending=false 时行为不变（该勾的照勾）。
+ */
+console.log('');
+console.log('⑯.22 首帧待定：没读到宿主配置时不许声称常驻');
+{
+  // ★ 工具名**从真实的 rows 里取**（脚本前面的块已经把宿主工具表装进了模块状态），
+  //   而且只从「既没锁死、也不是不可取消」的组里取 —— 那两类本来就该勾着，不能当判据。
+  const TOOL_A_PLACEHOLDER = null;
+  // ★ 用**与页面同一条**取数函数（buildRows 的正式签名）造行 —— 换成别的形状会造出 0 组，
+  //   断言就变成「什么都没渲染也没勾」的假绿。
+  const rows = buildRows(
+    { merged: { pending_probe_tool: 3 } },
+    ['dsh-tool-visibility'],
+    {},
+  );
+  const pickable = (rows.groups || [])
+    .filter((g) => g.unremovable !== true && g.id !== '__locked__')
+    .flatMap((g) => g.names || []);
+  const TOOL_A = pickable[0];
+  check('⑯.22-0 夹具自己先立住：挑到一个**既没锁死、也不可取消**的工具行',
+    typeof TOOL_A === 'string' && TOOL_A !== '',
+    JSON.stringify({ pickable: pickable.length, groups: (rows.groups || []).map((g) => g.id) }));
+  // 首帧：勾选值还没可信来源（selection 只拿到 props.config 那份空的）。
+  const pendingVm = buildViewModel({
+    rows,
+    selection: { hiddenTools: [] },
+    copy: PAGE_COPY,
+    configPending: true,
+  });
+  const pendingHtml = renderToHtml(pendingVm);
+  // ★ 盯**具体那个普通工具**（锁死/收不掉的行本来就该勾着且灰着，拿它们做判据会误判）。
+  const boxOf = (html, id) => {
+    const hit = html.match(new RegExp('<input[^>]*data-id="' + id + '"[^>]*>'));
+    return hit ? hit[0] : '';
+  };
+  const pendingBox = boxOf(pendingHtml, TOOL_A);
+  check('⑯.22a ★★★ 待定时普通工具行**不许被勾上**（不声称常驻）',
+    pendingBox !== '' && !/checked/.test(pendingBox),
+    pendingBox);
+  check('⑯.22b ★★★ 待定时那一行是**灰的**（让用户知道现在点不了）',
+    /disabled/.test(pendingBox),
+    pendingBox);
+  check('⑯.22c ★★ 待定时底部说清在等什么（不是「点保存才生效」那种会误导的话）',
+    pendingHtml.includes(PAGE_COPY.configPending),
+    PAGE_COPY.configPending);
+  // 宿主配置到了 ⇒ 恢复正常（该勾的照勾，不灰）。
+  const readyVm = buildViewModel({ rows, selection: { hiddenTools: [] }, copy: PAGE_COPY });
+  const readyHtml = renderToHtml(readyVm);
+  const readyBox = boxOf(readyHtml, TOOL_A);
+  check('⑯.22e ★★★ 待定时**三个计数都不许报数**（报出来就是假的）',
+    pendingHtml.includes(PAGE_COPY.unknownValue)
+    && !new RegExp(`${PAGE_COPY.selectedLabel} \\d+`).test(pendingHtml),
+    `unknownValue 出现=${pendingHtml.includes(PAGE_COPY.unknownValue)}`);
+  check('⑯.22d ★★ 宿主配置到了 ⇒ 同一行恢复正常（空收起名单 = 勾上、不灰）',
+    readyBox !== '' && /checked/.test(readyBox) && !/disabled/.test(readyBox),
+    readyBox);
 }
 
 printConclusion();
