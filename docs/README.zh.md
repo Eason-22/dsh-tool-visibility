@@ -290,6 +290,7 @@ node scripts/verify-settings-groups.mjs           # 设置页按前缀分组、�
 node scripts/verify-settings-newtool-ui.mjs       # 设置页：「新工具默认」开关（默认常驻）、归属缺失提示只在独立组出现、「可能改过名」徽标只在 ambiguous 非空时出现
 node scripts/verify-settings-route.mjs            # 宿主侧设置路由真注册到 webServer
 node scripts/verify-stats-filter-ui.mjs            # 排行榜：「已移除」徽标 + 「所有工具 / 当前生效工具」筛选
+node scripts/verify-source-identity.mjs           # 宿主跑的是不是当前这份字节（插件自己算自身源文件 sha256；对不上 ⇒ 先重启再复测）
 node scripts/verify-stats-source.mjs               # 统计必须来自磁盘上那份快照（不是产物里烘死的旧快照）；结果落盘后重开能读回
 node scripts/verify-stats-daily.mjs                # 按天明细（存 10 天）+ 书签式增量：同一个会话扫两次不许重复计数
 node scripts/verify-stats-daily-ui.mjs             # 设置页按天统计：天数下拉框恢复可用、选几天就是从昨天往前数几个整天、当天数据不算、昨天的数也不冒充今天

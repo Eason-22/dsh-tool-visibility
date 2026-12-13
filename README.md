@@ -296,6 +296,7 @@ node scripts/verify-settings-count.mjs            # settings page "counts": is t
 node scripts/verify-settings-groups.mjs           # settings page groups by prefix, groups expand for per-tool untick, list comes from the host tool table
 node scripts/verify-settings-route.mjs            # the host-side settings route really registers with webServer
 node scripts/verify-stats-filter-ui.mjs            # leaderboard: the "removed" badge + the all-tools / current-tools filter
+node scripts/verify-source-identity.mjs           # the host must be running the bytes we are verifying (plugin self-computes sha256 of its own sources; mismatch ⇒ "restart first")
 node scripts/verify-stats-source.mjs               # the stats must come from the on-disk snapshot (not the one baked into the artifact); results persist and are readable on reopen
 node scripts/verify-stats-daily.mjs                # per-day detail (10 days) + bookmark-style incremental scan: rescanning the same session must not double-count
 node scripts/verify-stats-daily-ui.mjs             # settings page per-day stats: the day dropdown is usable again, "N days" means "N whole days counting back from yesterday", today is not counted, and yesterday's numbers are never faked as today's

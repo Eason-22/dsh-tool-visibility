@@ -48,6 +48,7 @@ import {
   contractPaths,
   contractPathsForSnapshot,
   checkDiagnoseShape,
+  computeSourceFingerprint,
 } from '../lib/diagnostics.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -553,6 +554,31 @@ function runChecks(fileList, options = {}) {
     }
   }
 
+  // ★★ 2026-12-13（t44）：**先核对字节身份**。
+  //   真机那两份文件是**正在跑的进程**写的。如果它跑的不是当前源码（改了没重启，
+  //   或跑的是带字节身份之前的版本），那么「契约里该有的键一个不少」检验的是**旧进程**，
+  //   不是当前代码 ⇒ 假红（t41 复审发现的那类系统性假绿的反面）。
+  //   判据与 scripts/verify-source-identity.mjs 同一套：插件自己算 vs 落盘那份。
+  const currentFingerprint = computeSourceFingerprint(path.resolve(HERE, '..'));
+  const liveFingerprint = (() => {
+    for (const name of ['runtime.json', 'boot.json']) {
+      try {
+        const file = path.join(pluginStorageDir(), name);
+        if (!fs.existsSync(file)) continue;
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const fp = parsed?.diagnose?.sourceFingerprint;
+        if (typeof fp === 'string' && fp) return fp;
+      } catch { /* 读不了就看下一份 */ }
+    }
+    return null;
+  })();
+  const LIVE_BYTES_CURRENT = liveFingerprint !== null && liveFingerprint === currentFingerprint;
+  if (liveFingerprint === null) {
+    note('真机快照里没有 sourceFingerprint（宿主跑的是带字节身份之前的版本）⇒ 「该有的键一个不少」那几条等重启后再看');
+  } else if (!LIVE_BYTES_CURRENT) {
+    note(`宿主跑的是旧字节（落盘 ${liveFingerprint} ≠ 当前 ${currentFingerprint}）⇒ 「该有的键一个不少」那几条等重启后再看`);
+  }
+
   // ⑤ 宿主实读的 runtime.json：出现的每个键都在契约里；声明了来源的值对得上。
   //   ★ 2026-12-13（t23）：**两张快照两个口径** —— runtime 快照按 runtime 核，
   //     boot 快照按 boot 核（boot 不要求 runtime-only 的键）。
@@ -567,7 +593,7 @@ function runChecks(fileList, options = {}) {
       snapshotKeys = Object.keys(diag).length;
       // ★ runtime 快照必须**按 runtime 口径**核：该有的键一个都不能少。
       const rtShape = checkDiagnoseShape(diag, { snapshot: SNAPSHOT.RUNTIME });
-      check('runtime.json 按 runtime 口径核：该有的键一个不少', rtShape.ok, `missing=${rtShape.missing.join('、') || '（无）'}`);
+      if (LIVE_BYTES_CURRENT) check('runtime.json 按 runtime 口径核：该有的键一个不少', rtShape.ok, `missing=${rtShape.missing.join('、') || '（无）'}`);
 
       // ⑤b 声明了来源的字段：值必须与源文件对得上（死读数 ⇒ 恒 0 ⇒ 对不上）。
       const sources = declared.filter((entry) => entry.spec && entry.spec.source);
@@ -646,7 +672,7 @@ function runChecks(fileList, options = {}) {
           check('boot.json 里出现的每个 diagnose 键都在契约里', bootExtra.length === 0, bootExtra.join(' | '));
           // ② boot 快照按 boot 口径核：**该有的**一个不少（runtime-only 的键不要求）。
           const bootShape = checkDiagnoseShape(bootDiag, { snapshot: SNAPSHOT.BOOT });
-          check('boot.json 按 boot 口径核：该有的键一个不少', bootShape.ok,
+          if (LIVE_BYTES_CURRENT) check('boot.json 按 boot 口径核：该有的键一个不少', bootShape.ok,
             `missing=${bootShape.missing.join('、') || '（无）'}`);
           // ③ 生产端自己写下的对账结论必须是 ok（真机事故就是这一条红）。
           if (recorded && typeof recorded === 'object') {
@@ -672,7 +698,7 @@ function runChecks(fileList, options = {}) {
             );
             const pureAsBoot = checkDiagnoseShape(pureBoot, { snapshot: SNAPSHOT.BOOT });
             const pureAsRuntime = checkDiagnoseShape(pureBoot, { snapshot: SNAPSHOT.RUNTIME });
-            check('反向证明：纯开机形状按 boot 口径过、按 runtime 口径报 missing（分口径有效）',
+            if (LIVE_BYTES_CURRENT) check('反向证明：纯开机形状按 boot 口径过、按 runtime 口径报 missing（分口径有效）',
               pureAsBoot.ok === true && pureAsRuntime.ok === false && pureAsRuntime.missing.length > 0,
               `boot口径 ok=${pureAsBoot.ok}｜runtime口径 ok=${pureAsRuntime.ok} missing=${pureAsRuntime.missing.join('、') || '（无）'}`);
           }
