@@ -48,6 +48,14 @@ import { fileURLToPath } from 'node:url';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+// ── 自检不许碰生产目录（t10 F1 / t58）──────────────────────────────────────
+//   本自检里有几条「没有明确 dataDir」的路由（⑯.16 专门验它们不写盘）。
+//   ⇒ 把 DSH_HOME 指到**临时 home** ⇒ 万一哪条路由漏了 dataDir，
+//     写出去的也只是临时目录，**不是**用户的生产目录。
+//   （2026-12-13，t58：F7 那条变异曾把自检的读数写进生产目录 ⇒ 一次变异跑脏生产。）
+const SELF_CHECK_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-selfcheck-home-'));
+process.env.DSH_HOME = SELF_CHECK_HOME;
+
 // ★ 2026-12-13（t29）：变异自测（--mutate）—— 证明这套守卫**真的咬得住**。
 //   两种改坏方式都必须红；注入只发生在临时副本里，真仓一个字不改。
 if (process.argv.includes('--mutate')) {
@@ -66,6 +74,9 @@ const FIXTURE_TOOL = 'fixture_persisted_tool';
 const FIXTURE_PACKAGE = 'fixture-pkg';
 fs.writeFileSync(path.join(FIXTURE_DIR, 'tool-ownership.json'), JSON.stringify({
   version: 3,
+  // ★ t58 R54-5：带扫描时刻 ⇒ provenance.ageMs **每次读都变**（真机就是这样）
+  //   ⇒ 稳态零写入的断言才有牙（不剔掉 ageMs 就会每次重写）。
+  scannedAt: new Date().toISOString(),
   tools: { [FIXTURE_TOOL]: FIXTURE_PACKAGE },
   hostPackageTools: {},
   hostToolNames: [FIXTURE_TOOL],
@@ -893,8 +904,13 @@ async function runNameListMutations() {
     fs.copyFileSync(path.join(REPO, 'package.json'), path.join(tmp, 'package.json'));
     const routeFile = path.join(tmp, 'lib', 'settings-route.js');
     const pristine = fs.readFileSync(routeFile, 'utf8');
+    // ★ DSH_HOME 指向**临时 home** ⇒ 任何「改坏了就往默认目录写」的变异
+    //   （比如 F7：没有明确 dataDir 也照默认目录写）都只碰这个临时目录，
+    //   **碰不到生产目录**（t10 F1 的同一条规矩：自检不许碰生产数据）。
+    const mutationHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-mutation-home-'));
     const runCopy = () => cp.spawnSync(process.execPath, [path.join(tmp, 'scripts', 'verify-settings-route.mjs')], {
       cwd: tmp, encoding: 'utf8', timeout: 300000,
+      env: { ...process.env, DSH_HOME: mutationHome },
     });
 
     // ① 把落盘缓存的名字并回主名单（旧的三份并集行为）
@@ -1097,6 +1113,16 @@ async function runNameListMutations() {
         name: '⑯-M2 R54-5：稳态每次都重写快照',
         applied: f9Mutated !== routePristine2,
         run: () => { fs.writeFileSync(routeFile2, f9Mutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+      // R54-5b-M：内容指纹**不剔掉每次都变的字段**（ageMs）⇒ 必红。
+      const f10Mutated = routePristine2.replace(
+        '    delete provenance.ageMs;',
+        '    // 变异：不剔掉 ageMs（每次读都变的字段）',
+      );
+      results.push({
+        name: '⑯-M2 R54-5b：内容指纹不剔掉 ageMs（每次读都变 ⇒ 每次都重写）',
+        applied: f10Mutated !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, f10Mutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
       });
     }
 
