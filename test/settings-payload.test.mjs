@@ -49,12 +49,18 @@ import {
   writeSettingsRouteDiag,
   resolveDiagDataDir,
 } from '../lib/settings-route.js';
-import { setRuntimeOwnership, getRuntimeOwnership } from '../lib/packages.js';
+import {
+  setRuntimeOwnership,
+  getRuntimeOwnership,
+  setLiveRuntimeOwnership,
+  resolveResidentSelection,
+} from '../lib/packages.js';
 // ★ 2026-12-13（t47）：「已选 N 个工具」的口径回归（页头药丸 / 页签 / 统计条）。
 import {
   buildViewModel,
   renderToHtml,
   summarize,
+  selectionFromConfig,
   PAGE_COPY,
 } from '../lib/settings-page.js';
 
@@ -1351,6 +1357,55 @@ if (!process.env.DTV_COUNT_MUTATE_CHILD) {
   check('⑭.8 ★★ 变异自测：把计数改回**包数** ⇒ 本文件当场变红（证明这条回归不是摆设）',
     mutationResult.ok, '副本退出码非 0 且报出 ⑭.2 那条失败', mutationResult.detail);
 }
+
+/* ── ⑰ 优先级：已保存名单优先（t52，用户报障）─────────────────────────────
+ * 症状：用户把工具取消勾选并保存 ⇒ 重开设置页又变回勾上（偏好被真的吃掉）。
+ * 判据（可判定）：
+ *   ① **已保存名单优先** —— 默认「新出现=常驻」也不许把已保存的收起项放出来；
+ *   ② **只有第一次出现的工具**才由「新出现默认」决定（以前见过的照旧）；
+ *   ③ 页面算出来的收起名单与判定层**逐名相同**（同一份实现，不会各说各话）。
+ */
+console.log('');
+console.log('⑰ 优先级：已保存名单优先；新出现的工具才用默认策略');
+
+const PRIORITY_TOOLS = ['saved_hidden_tool', 'known_resident_tool', 'fresh_tool'];
+const PRIORITY_SEEN = ['saved_hidden_tool', 'known_resident_tool'];
+setLiveRuntimeOwnership({
+  degraded: false,
+  namesSource: 'live',
+  tools: {},
+  hostPackageTools: {},
+  hostToolNames: PRIORITY_TOOLS,
+  verdicts: {},
+  knownToolNames: PRIORITY_SEEN,
+  previousToolNames: PRIORITY_SEEN,
+  renamedTools: {},
+  ambiguousTools: [],
+});
+const prioCtx = { toolNames: PRIORITY_TOOLS };
+const prioSaved = selectionFromConfig(
+  { hiddenTools: ['saved_hidden_tool'], defaultNewToolResident: true },
+  prioCtx,
+);
+check('⑰.1 ★★ 已保存名单优先（默认「新出现=常驻」也不许覆盖它）',
+  prioSaved.hiddenTools.includes('saved_hidden_tool'),
+  JSON.stringify(prioSaved.hiddenTools));
+const prioDefaultOff = selectionFromConfig(
+  { hiddenTools: ['saved_hidden_tool'], defaultNewToolResident: false },
+  prioCtx,
+);
+check('⑰.2 ★★ 只有第一次出现的工具才用默认策略（以前见过的照旧）',
+  prioDefaultOff.hiddenTools.includes('fresh_tool')
+  && !prioDefaultOff.hiddenTools.includes('known_resident_tool')
+  && prioDefaultOff.hiddenTools.includes('saved_hidden_tool'),
+  JSON.stringify(prioDefaultOff.hiddenTools));
+const prioJudged = resolveResidentSelection(
+  { hiddenTools: ['saved_hidden_tool'], defaultNewToolResident: false },
+  prioCtx,
+);
+check('⑰.3 ★★ 页面与判定层是同一份实现（收起名单逐名相同）',
+  JSON.stringify([...prioDefaultOff.hiddenTools].sort()) === JSON.stringify([...prioJudged.hiddenTools].sort()),
+  `页面=${JSON.stringify([...prioDefaultOff.hiddenTools].sort())}；判定层=${JSON.stringify([...prioJudged.hiddenTools].sort())}`);
 
 console.log('');
 finish('test/settings-payload.test.mjs');

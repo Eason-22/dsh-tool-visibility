@@ -29,6 +29,7 @@ import { LOCAL_CONFIG_KEYS } from '../lib/policy.js';
 import {
   SETTINGS_ROUTE_PATH as PAGE_ROUTE_PATH,
   saveResidentConfig,
+  selectionFromConfig,
   fetchLiveOwnership,
   applyLiveOwnership,
   getOwnershipSource,
@@ -37,7 +38,7 @@ import {
   localTodayKey,
   shiftLocalDateKey,
 } from '../lib/settings-page.js';
-import { setLiveRuntimeOwnership, getRuntimeOwnership } from '../lib/packages.js';
+import { setLiveRuntimeOwnership, getRuntimeOwnership, resolveResidentSelection } from '../lib/packages.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -438,7 +439,7 @@ const liveBody = liveRes.json();
 check('GET 返回体里带上了 ownership（宿主此刻的归属表）',
   Boolean(liveBody && liveBody.ownership && typeof liveBody.ownership === 'object'),
   JSON.stringify(liveBody).slice(0, 200));
-check('ownership 的形状就是那五个键（不多不少）',
+check('ownership 的形状就是 OWNERSHIP_FIELDS 那些键（不多不少）',
   JSON.stringify(Object.keys(liveBody.ownership || {}).sort())
   === JSON.stringify([...OWNERSHIP_FIELDS].sort()),
   JSON.stringify(Object.keys(liveBody.ownership || {})));
@@ -461,7 +462,7 @@ check('GET 原来那三个键一个没少（ok / value / routeRegistered）',
   liveBody.ok === true && liveBody.routeRegistered === true && liveBody.value
   && typeof liveBody.value === 'object',
   JSON.stringify(liveBody).slice(0, 200));
-check('归属表只挑了那五个键（页面上用不着的字段没挂上去）',
+check('归属表只挑了 OWNERSHIP_FIELDS 那些键（页面上用不着的字段没挂上去）',
   JSON.stringify(Object.keys(pickOwnership(FAKE_LIVE)).sort())
   === JSON.stringify([...OWNERSHIP_FIELDS].sort()),
   JSON.stringify(Object.keys(pickOwnership(FAKE_LIVE))));
@@ -896,25 +897,31 @@ async function runNameListMutations() {
 
     // ① 把落盘缓存的名字并回主名单（旧的三份并集行为）
     {
+      const needle = 'const names = new Set(snapshotNames || []);';
+      const hitCount = pristine.split(needle).length - 1;
       const mutated = pristine.replace(
-        'const names = new Set(snapshotNames || []);',
+        needle,
         'const names = new Set([...(snapshotNames || []), ...(persisted.hostToolNames || [])]);',
       );
       results.push({
         name: '① 把落盘缓存的名字并回主名单（旧的三份并集）',
-        applied: mutated !== pristine,
+        applied: hitCount === 1 && mutated !== pristine,
         run: () => { fs.writeFileSync(routeFile, mutated, 'utf8'); return runCopy(); },
       });
     }
     // ② 在 payload 里多塞一份并列的工具名单
+    //   ★ 锚点必须**恰好命中一次**（2026-12-13，t52）：锚点含糊 ⇒ 变异改到了别处
+    //   ⇒ 守卫根本没被碰到 ⇒ 变异自测 falsely 报「没抓住」。
     {
+      const needle = '        instanceId,\n        snapshotStale: lifecycle.snapshotStale,\n';
+      const hitCount = pristine.split(needle).length - 1;
       const mutated = pristine.replace(
-        '        ownership,\n',
-        '        ownership,\n        hostToolNames: payload.ownership.hostToolNames,\n',
+        needle,
+        needle + '        hostToolNames: payload.ownership.hostToolNames,\n',
       );
       results.push({
         name: '② payload 里多塞一份并列的工具名单',
-        applied: mutated !== pristine,
+        applied: hitCount === 1 && mutated !== pristine,
         run: () => { fs.writeFileSync(routeFile, mutated, 'utf8'); return runCopy(); },
       });
     }
@@ -935,12 +942,37 @@ async function runNameListMutations() {
       });
     }
 
+    // ⑯-M ★★ t52：把优先级改回「**新出现默认覆盖已保存**」⇒ 回归必须红。
+    //   改的是判定层那一份实现（lib/packages.js）—— 页面与判定层**共用**它，
+    //   所以改坏它 ⇒ 页面算出来的勾选跟着错（用户看到的就是「取消勾选又变回勾上」）。
+    {
+      const pkgFile = path.join(tmp, 'lib', 'packages.js');
+      const pkgPristine = fs.readFileSync(pkgFile, 'utf8');
+      const needle = '    if (hiddenTools.has(name)) continue;';
+      const hitCount = pkgPristine.split(needle).length - 1;
+      const mutated = pkgPristine.replace(
+        needle,
+        '    if (hiddenTools.has(name) && defaultNewToolResident) { hiddenTools.delete(name); continue; }',
+      );
+      results.push({
+        name: '⑯-M 把优先级改回「新出现默认覆盖已保存」',
+        // ★ 锚点必须**恰好命中一次**（0 次 = 实现变了；≥2 次 = 改的不是那一处）。
+        applied: hitCount === 1 && mutated !== pkgPristine,
+        run: () => {
+          fs.writeFileSync(pkgFile, mutated, 'utf8');
+          const r = runCopy();
+          fs.writeFileSync(pkgFile, pkgPristine, 'utf8');
+          return r;
+        },
+      });
+    }
+
     let bad = 0;
     console.log('');
-    console.log('== 变异自测：把「名单只有一份 / 保存时剔除陈旧名」改坏，看守卫会不会当场变红 ==');
+    console.log('== 变异自测：把「名单只有一份 / 保存时剔除陈旧名 / 优先级」改坏，看守卫会不会当场变红 ==');
     for (const item of results) {
       if (!item.applied) {
-        console.log(`  [不过] ${item.name} —— 变异点没找到（实现变了？先修变异脚本）`);
+        console.log(`  [不过] ${item.name} —— 变异点没找到或命中不唯一（实现变了？先修变异脚本）`);
         bad += 1;
         continue;
       }
@@ -1139,5 +1171,133 @@ const formSave = await saveResidentConfig(formCtx, { packages: [], tools: [] }, 
 check('⑯.4 表单通道保存成功后**还要走一次插件路由**（否则重开读到旧值）',
   formSave.ok === true && formSave.channel === 'config-form' && formCalls.length >= 1,
   `channel=${formSave.channel} 路由调用=${formCalls.length}`);
+
+/* ── ⑯.5~⑯.9 优先级 + 首屏（t52，用户报障）─────────────────────────────────
+ * 症状二：用户把工具取消勾选并保存 ⇒ 重开设置页又变回勾上。
+ * 判据：① **已保存名单优先**（默认「新出现=常驻」也不许覆盖它）；
+ *       ② **只有第一次出现的工具**才由「新出现默认」决定；
+ *       ③ 页面算出来的收起名单与判定层**逐名相同**（同一份实现）；
+ *       ④ 路由载荷带着「以前见过」的历史（页面才判得出「新出现」）；
+ *       ⑤ 首屏不刷新也立刻回一份带工具名单的载荷（不必等实时扫描）。
+ * 变异：把优先级改回「新出现默认覆盖已保存」⇒ ⑯.5 必红（见 harness 里的 ⑯-M）。
+ */
+console.log('');
+console.log('⑯.5~⑯.9 优先级（已保存名单优先）+ 首屏（快照秒回）');
+
+const PRIORITY_TOOLS = ['saved_hidden_tool', 'known_resident_tool', 'fresh_tool'];
+const PRIORITY_SEEN = ['saved_hidden_tool', 'known_resident_tool'];
+const PRIORITY_RUNTIME = {
+  degraded: false,
+  namesSource: 'live',
+  tools: {},
+  hostPackageTools: {},
+  hostToolNames: PRIORITY_TOOLS,
+  verdicts: {},
+  knownToolNames: PRIORITY_SEEN,
+  previousToolNames: PRIORITY_SEEN,
+  renamedTools: {},
+  ambiguousTools: [],
+};
+// 浏览器半侧的槽位（页面与判定层读的是**同一个**模块级槽位）。
+setLiveRuntimeOwnership(PRIORITY_RUNTIME);
+const prioCtx = { toolNames: PRIORITY_TOOLS };
+
+const savedFirst = selectionFromConfig(
+  { hiddenTools: ['saved_hidden_tool'], defaultNewToolResident: true },
+  prioCtx,
+);
+check('⑯.5 ★★ 已保存名单优先：默认「新出现=常驻」也不许把已保存的收起项放出来',
+  savedFirst.hiddenTools.includes('saved_hidden_tool'),
+  JSON.stringify(savedFirst.hiddenTools));
+
+const defaultOff = selectionFromConfig(
+  { hiddenTools: ['saved_hidden_tool'], defaultNewToolResident: false },
+  prioCtx,
+);
+check('⑯.6 ★★ 新出现的工具才用默认策略：只有 fresh 那个按开关收起，以前见过的照旧',
+  defaultOff.hiddenTools.includes('fresh_tool')
+  && !defaultOff.hiddenTools.includes('known_resident_tool')
+  && defaultOff.hiddenTools.includes('saved_hidden_tool'),
+  JSON.stringify(defaultOff.hiddenTools));
+
+const judged = resolveResidentSelection(
+  { hiddenTools: ['saved_hidden_tool'], defaultNewToolResident: false },
+  prioCtx,
+);
+check('⑯.7 ★★ 页面与判定层是同一份实现（收起名单逐名相同）',
+  JSON.stringify([...defaultOff.hiddenTools].sort()) === JSON.stringify([...judged.hiddenTools].sort()),
+  `页面=${JSON.stringify([...defaultOff.hiddenTools].sort())}；判定层=${JSON.stringify([...judged.hiddenTools].sort())}`);
+
+const pickedHistory = pickOwnership(PRIORITY_RUNTIME);
+check('⑯.8 ★ 路由载荷带着「以前见过」的历史（页面才判得出「新出现」）',
+  Array.isArray(pickedHistory.knownToolNames)
+  && pickedHistory.knownToolNames.includes('known_resident_tool')
+  && Array.isArray(pickedHistory.previousToolNames)
+  && pickedHistory.previousToolNames.includes('known_resident_tool')
+  && pickedHistory.renamedTools && typeof pickedHistory.renamedTools === 'object'
+  && Array.isArray(pickedHistory.ambiguousTools),
+  JSON.stringify({
+    known: pickedHistory.knownToolNames,
+    prev: pickedHistory.previousToolNames,
+  }));
+
+const firstPaintReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings' });
+const firstPaintRes = makeRes();
+handler(firstPaintReq, firstPaintRes);
+await tick();
+const firstPaint = firstPaintRes.json();
+check('⑯.9 ★ 首屏不空白：不刷新也立刻回一份带工具名单的载荷（页面不必等实时扫描）',
+  firstPaint.ok === true
+  && firstPaint.fromSnapshot === true
+  && Array.isArray(firstPaint.ownership?.hostToolNames)
+  && firstPaint.ownership.hostToolNames.length > 0,
+  JSON.stringify({
+    fromSnapshot: firstPaint.fromSnapshot,
+    tools: firstPaint.ownership?.hostToolNames?.length,
+  }));
+
+// ⑯.10 ★★★ **真 bug 的根因**：路由回的配置必须是**宿主此刻生效**那份，
+//   不是插件装载那一刻的那份（`current`）。
+//   以前回 `cached`（= 装载那一刻）⇒ 保存走宿主表单通道（不经这条路由）时
+//   它永远停在旧值 ⇒ 用户取消勾选保存后，重开设置页又变回勾上（偏好被真的吃掉）。
+const liveCfgHost = makeHost({ toolNames: LIVE_TOOLS });
+liveCfgHost.ctx.config = {
+  // ★ volatile 叶子在宿主那边是**盒子**（`{ get() }`），不是值本身（task-56）。
+  hiddenTools: { get: () => ['live_config_tool'] },
+  defaultNewToolResident: { get: () => false },
+};
+const liveCfgRoute = registerSettingsRoute({
+  ctx: liveCfgHost.ctx,
+  // ← 装载那一刻那份（旧的）：页面**不许**回它。
+  current: { hiddenTools: ['startup_tool'], defaultNewToolResident: true },
+  packageName: 'dsh-tool-visibility',
+  dataDir: FIXTURE_DIR,
+});
+const liveCfgReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings?refresh=1' });
+const liveCfgRes = makeRes();
+liveCfgRoute.handler(liveCfgReq, liveCfgRes);
+await tick();
+const liveCfgBody = liveCfgRes.json();
+check('⑯.10 ★★★ 路由回的是**宿主此刻生效**那份配置（不是装载那一刻的）',
+  Array.isArray(liveCfgBody?.value?.hiddenTools)
+  && liveCfgBody.value.hiddenTools.includes('live_config_tool')
+  && !liveCfgBody.value.hiddenTools.includes('startup_tool'),
+  JSON.stringify(liveCfgBody?.value?.hiddenTools));
+check('⑯.10b ★ 「新出现的工具默认」那个开关也读**活值**（不是装载时那份）',
+  liveCfgBody?.value?.defaultNewToolResident === false,
+  JSON.stringify(liveCfgBody?.value?.defaultNewToolResident));
+
+// ⑯.11 载荷里的 ownership 带着历史四件（页面判「新出现」的那份）。
+check('⑯.11 ★ 载荷里的 ownership 带着历史四件（页面判「新出现」的那份）',
+  Array.isArray(liveCfgBody?.ownership?.knownToolNames)
+  && liveCfgBody.ownership.knownToolNames.includes('known_resident_tool')
+  && Array.isArray(liveCfgBody?.ownership?.previousToolNames)
+  && Array.isArray(liveCfgBody?.ownership?.ambiguousTools)
+  && liveCfgBody.ownership.renamedTools
+  && typeof liveCfgBody.ownership.renamedTools === 'object',
+  JSON.stringify({
+    known: liveCfgBody?.ownership?.knownToolNames,
+    prev: liveCfgBody?.ownership?.previousToolNames,
+  }));
 
 process.exit(failures === 0 ? 0 : 1);
