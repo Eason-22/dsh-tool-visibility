@@ -210,7 +210,7 @@ const MUTATIONS = [
     name: 'M8 去掉 token 预算（2026-12-14 t20 补的）',
     needle: '  const budget = Number.isInteger(budgetRaw) && budgetRaw > 0 ? budgetRaw : CATALOG_TOKEN_BUDGET;',
     comment: '  const budget = 1e9;',
-    expect: '整段**真的**没超预算',
+    expect: '整段估算 ≤ 400',
   },
   {
     // ★ 2026-12-14（t20）：只展开前两条（= 「展开一半」那种误导）⇒ 「没有半截组」必须当场红。
@@ -227,6 +227,28 @@ const MUTATIONS = [
     needle: "  return lines.join('\\n');",
     comment: "  return lines.join('\\n') + '\\n  - vault_apply：夹具外名字塞进来'; // 变异：塞一条夹具外的工具名",
     expect: '夹具外的名字：vault_apply',
+  },
+
+  {
+    // ★ 2026-12-15（t34 F1）：把「整组不列」的那组**又算进** folded ⇒ 同一个组数两遍（旧 bug）
+    name: 'M11 同一个组数两遍（t34 F1 补的）',
+    needle: '    if (!placed) omittedCount += 1;',
+    comment: '    if (!placed) { foldedCount += 1; omittedCount += 1; }',
+    expect: '绝不重复计数',
+  },
+  {
+    // ★ 2026-12-15（t34 F2）：不预留末尾提示的开销 ⇒ 提示行把整段顶出预算（旧 bug）
+    name: 'M12 提示行不计预算（t34 F2 补的）',
+    needle: '  const reserve = N > 0 ? noticeLine(N, N).length + 1 : 0;   // +1 = 它前面那个换行',
+    comment: '  const reserve = 0;',
+    expect: '硬上限',
+  },
+  {
+    // ★ 2026-12-15（t34 F4）：前缀组也只给「按包名查」的指引（旧 bug）
+    name: 'M13 前缀组指引说成按包名查（t34 F4 补的）',
+    needle: '  const hintOnlyLines = (block) => [block.header, HINT_BY_KIND[block.kind] || HINT_BY_KIND.lone];',
+    comment: '  const hintOnlyLines = (block) => [block.header, \'  （名字用 tool_visibility_list 按包名查）\'];',
+    expect: '前缀组折到「只给数量」时',
   },
 
 ];
@@ -679,21 +701,38 @@ check('实现里没有任何「这台机器才有的组名/前缀」（换台没
   return present.length === 0;
 });
 
-/* ═══════════════ 五-f 目录 token 预算 + 超预算**整组**折叠（2026-12-14 t20） ═══════════════
+/* ═══════════════ 五-f 目录 token 预算 + 超预算**整组**折叠（t20，t34 收口） ═══════════════
  *
  * 用户拍板：整段目录设 token 预算（参考 MiniMax Code 约 2000）；预算不够时**整组折叠** ——
  * 一个组要么整组全展开、要么整组只给数量/名字，**绝不许「展开一半」**：
  * 那会让模型以为被截掉的那些工具不存在，比不列更糟（它们明明能用代理调）。
+ *
+ * ★ 2026-12-15（t34，复核 t33 的 4 条 finding）：
+ *   F1 末尾提示把同一个组数了两遍 ⇒ 现在**每组只落一个档**、按最终档位只归一次类；
+ *      并断言「提示里的两个数之和 == 实际被折叠/省略的组数 ≤ 总组数」。
+ *   F2 预算不是硬上限（提示行不计预算 + 各块 round 相加 ≠ 整段复算）⇒ 现在按**字符数**
+ *      累计、按整段 estimateTokens 判定，并**预留**提示行的最坏开销；
+ *      断言「预算 ≥ 地板时，最终整段估算 ≤ 预算」在**一整段紧预算**上都成立（不是只测 400）。
+ *   F3 组大小正则匹配不到前缀组表头 ⇒ 改成 `/（(\d+) 个/`，夹具**补一个前缀组**，
+ *      断言前缀组同样「要么全展开、要么只给数量」。
+ *   F4 前缀组折到只给数量时写「按包名查」不成立 ⇒ 指引按组类型给；断言前缀组指引不含「包名」。
  */
 console.log('');
 console.log('五-f、目录 token 预算：超预算按**整组**折叠，不许出现半截');
 
-/** 造一份「一个巨大包 + 一个小包」的夹具（全是假名字，不碰任何真工具）。 */
+/**
+ * 夹具：一个巨大包（120 个工具）+ 一个小包（2 个）+ 一个**按前缀归并**的组
+ * （`zzpfx_alpha / zzpfx_beta / zzpfx_gamma` 三个**无归属**、同前缀 ≥2 ⇒ 前缀组）。
+ * 全是假名字，不碰任何真工具。
+ */
 function bigFixture() {
   const owners = {};
   for (let i = 0; i < 120; i += 1) owners[`zz_big_tool_${i}`] = 'zz-pkg-big';
   owners.zz_small_one = 'zz-pkg-small';
   owners.zz_small_two = 'zz-pkg-small';
+  owners.zzpfx_alpha = null;
+  owners.zzpfx_beta = null;
+  owners.zzpfx_gamma = null;
   return owners;
 }
 const BIG_OWNERS = bigFixture();
@@ -707,41 +746,70 @@ const bigBuild = (budget) => buildCapabilityCatalog(
 );
 const tokenOf = (text) => estimateTokens(text.length);
 
-/** 每组「明细行」（`  - 名：说明`）有几条 —— 用来验「整组」不变式。 */
-function detailCountPerGroup(text) {
+/**
+ * 把目录按组解析出来：表头、**组大小**、明细行数、是否给了名字、是否给了指引行。
+ *
+ * ★ F3：组大小正则改成 `/（(\d+) 个/` —— 兼容两种表头：
+ *   `- pkg（2 个）` 与 `- 按前缀归并：zzpfx_（3 个；这**不是**包名）`。
+ *   旧写法 `/（(\d+) 个）/` 对前缀组**匹配不到** ⇒ size=0 ⇒ 前缀组整组展开会被
+ *   `details === size` 误判成「半截」（假红），而且前缀组的「不许展开一半」其实没验到。
+ */
+function groupInfo(text) {
   const out = [];
   let cur = null;
   for (const line of text.split('\n')) {
     if (line.startsWith('- ') || line.startsWith('未归属')) {
-      cur = { header: line, details: 0 };
+      const m = /（(\d+) 个/.exec(line);
+      cur = { header: line, size: m ? Number(m[1]) : 0, details: 0, names: 0, hint: '' };
       out.push(cur);
       continue;
     }
-    if (cur && line.startsWith('  - ')) cur.details += 1;
+    if (!cur) continue;
+    if (line.startsWith('  - ')) cur.details += 1;
+    else if (line.startsWith('  （')) cur.hint = line;
+    else if (line.startsWith('  ') && line.trim()) cur.names = line.split('、').length;
   }
   return out;
 }
-const bigCounts = (text) => JSON.stringify(detailCountPerGroup(text).map((g) => [g.header.slice(0, 26), g.details]));
+/** 末尾那句「为省篇幅…」里的两个计数（读不到就都是 0）。 */
+function noticeCounts(text) {
+  const line = text.split('\n').find((l) => l.startsWith('（为省篇幅：')) || '';
+  const folded = Number((/(\d+) 个组只给了名字或数量/.exec(line) || [])[1] || 0);
+  const omitted = Number((/(\d+) 个组整个省略/.exec(line) || [])[1] || 0);
+  return { line, folded, omitted };
+}
+/** 每组当前落在哪一档：expanded / names / hint / omitted（不在目录里）。 */
+function tierOf(g) {
+  if (!g) return 'omitted';
+  if (g.details > 0) return 'expanded';
+  if (g.hint) return 'hint';
+  if (g.names > 0) return 'names';
+  return 'omitted';
+}
+const TIERS = ['expanded', 'names', 'hint', 'omitted'];
 
 const budgetFull = bigBuild(1000000);
-check('五-f.1 夹具立住：给足预算时**全部**组都整组展开（120 个工具全有明细行）', () => (
-  detailCountPerGroup(budgetFull).reduce((n, g) => n + g.details, 0) === BIG_NAMES.length
+const fullGroups = groupInfo(budgetFull);
+check('五-f.0 夹具立住：含包组（120 / 2）与**按前缀归并**的组（3）—— 三类组都在', () => (
+  fullGroups.length === 3
+  && fullGroups.some((g) => g.header.includes('zz-pkg-big') && g.size === 120)
+  && fullGroups.some((g) => g.header.includes('zz-pkg-small') && g.size === 2)
+  && fullGroups.some((g) => g.header.includes('按前缀归并') && g.header.includes('zzpfx_') && g.size === 3)
+));
+check('五-f.1 给足预算时**全部**组都整组展开（120 + 2 + 3 全有明细行）', () => (
+  fullGroups.reduce((n, g) => n + g.details, 0) === BIG_NAMES.length
 ));
 
 const budgetTight = bigBuild(400);
-check('五-f.2 预算 400 ⇒ 整段**真的**没超预算（用实现同一个 estimateTokens 复算）', () => (
+check('五-f.2 预算 400 ⇒ 整段估算 ≤ 400（用实现同一个 estimateTokens 复算）', () => (
   tokenOf(budgetTight) <= 400
 ));
-check('五-f.3 ★★★ 超预算时**没有半截组**（每组的明细行数 = 0 或 = 组内工具数）', () => (
-  detailCountPerGroup(budgetTight).every((g) => {
-    const m = /（(\d+) 个）/.exec(g.header);
-    const size = m ? Number(m[1]) : 0;
-    return g.details === 0 || g.details === size;
-  })
+check('五-f.3 ★★★ 超预算时**没有半截组**（每组的明细行数 = 0 或 = 组内工具数；**前缀组也算**）', () => (
+  groupInfo(budgetTight).every((g) => g.size > 0 && (g.details === 0 || g.details === g.size))
 ));
-check('五-f.4 巨大的那个组被**整组**折叠（0 条明细），小组仍然整组展开（2 条明细）', () => (
-  detailCountPerGroup(budgetTight).some((g) => g.header.includes('zz-pkg-big') && g.details === 0)
-    && detailCountPerGroup(budgetTight).some((g) => g.header.includes('zz-pkg-small') && g.details === 2)
+check('五-f.4 巨大的那个组被**整组**折叠（0 条明细），小包仍整组展开（2 条明细）', () => (
+  groupInfo(budgetTight).some((g) => g.header.includes('zz-pkg-big') && g.details === 0)
+    && groupInfo(budgetTight).some((g) => g.header.includes('zz-pkg-small') && g.details === 2)
 ));
 check('五-f.5 折叠了就要**说出来**（模型得知道目录不是全部，回去查清单）', () => (
   /为省篇幅：/.test(budgetTight) && /tool_visibility_list/.test(budgetTight)
@@ -750,9 +818,131 @@ check('五-f.6 预算常量默认 2000（可被配置项 catalogTokenBudget 覆�
   CATALOG_TOKEN_BUDGET === 2000
 ));
 check('五-f.7 不给预算 ⇒ 用默认 2000（不是「不限」）', () => (
-  // 夹具 122 个工具约 3.1k token ⇒ 默认预算下**必定**有组被折叠。
-  detailCountPerGroup(bigBuild(undefined)).some((g) => g.details === 0)
+  groupInfo(bigBuild(undefined)).some((g) => g.details === 0)
 ));
+
+/* ── F1（t34）：同一个组**只归一次类** —— 提示里的两个数之和 == 实际折叠+省略的组数 ── */
+
+/** 按实际输出算出「有几组被折叠（names/hint）、几组被省略（不在输出里）」。 */
+function countByTier(text) {
+  const groups = groupInfo(text);
+  const byTier = { expanded: 0, names: 0, hint: 0, omitted: 0 };
+  for (const g of groups) byTier[tierOf(g)] += 1;
+  // 总组数 = 夹具里的 3 个组（big / small / prefix）
+  byTier.omitted = 3 - (byTier.expanded + byTier.names + byTier.hint);
+  return byTier;
+}
+for (const [tag, budget] of [['400', 400], ['564', 564], ['55', 55], ['106', 106], ['614', 614]]) {
+  check(`五-f.8 [${tag}] 提示里两个计数之和 == 实际折叠/省略的组数（≤ 总组数 3，绝不重复计数）`, () => {
+    const text = bigBuild(budget);
+    const n = noticeCounts(text);
+    const byTier = countByTier(text);
+    const folded = byTier.names + byTier.hint;
+    const omitted = byTier.omitted;
+    const okFolded = n.folded === folded;
+    const okOmitted = n.omitted === omitted;
+    const okSum = (n.folded + n.omitted) === (folded + omitted) && (n.folded + n.omitted) <= 3;
+    if (!(okFolded && okOmitted && okSum)) {
+      throw new Error(`budget=${budget} 提示={folded:${n.folded}, omitted:${n.omitted}} 实际={folded:${folded}, omitted:${omitted}} line=${n.line}`);
+    }
+    return true;
+  });
+}
+
+/* ── F2（t34）：预算是**硬上限** —— 对「预算 ≥ 地板」的每个值都成立，不是只测 400 ── */
+
+/** 地板：最小的、输出估算 ≤ 预算 的预算值（低于它时输出保底那三行，超预算是**故意**的）。 */
+const FLOOR = (() => {
+  for (let b = 1; b <= 300; b += 1) if (tokenOf(bigBuild(b)) <= b) return b;
+  return -1;
+})();
+check('五-f.9 地板存在且 ≤ 80（低于它的预算是「保底输出」：两行头部 + 一句提示）', () => (
+  FLOOR > 0 && FLOOR <= 80
+));
+check('五-f.10 ★★★ 硬上限：预算从地板到 900 的**每一个值**，最终整段估算都 ≤ 预算（不是只测 400）', () => {
+  const over = [];
+  for (let b = FLOOR; b <= 900; b += 1) {
+    const tok = tokenOf(bigBuild(b));
+    if (tok > b) over.push([b, tok]);
+  }
+  if (over.length > 0) throw new Error(`超预算的预算值 ${over.length} 个，例如 ${JSON.stringify(over.slice(0, 5))}`);
+  return true;
+});
+check('五-f.11 预算低于地板 ⇒ 输出就是保底那三行（头部两行 + 提示）；地板之上才长出来', () => {
+  const floorText = bigBuild(1);
+  const lines = floorText.split('\n');
+  let allBelowSame = true;
+  for (let b = 1; b < FLOOR; b += 1) if (bigBuild(b) !== floorText) allBelowSame = false;
+  // 地板 = 保底文本自己的估算（55）：到了地板才「不超」；再往上、预算够了才长出更多行。
+  return lines.length === 3
+    && lines[2].startsWith('（为省篇幅：')
+    && allBelowSame
+    && tokenOf(floorText) === FLOOR
+    && bigBuild(FLOOR + 30) !== floorText;
+});
+check('五-f.12 地板以下超出的最大 token 数有界（≤ 60）—— 不属于「硬上限」的部分要说得出来', () => {
+  let worst = 0;
+  for (let b = 1; b < FLOOR; b += 1) {
+    const tok = tokenOf(bigBuild(b));
+    worst = Math.max(worst, tok - b);
+  }
+  return worst <= 60;
+});
+
+/* ── F3（t34）：前缀组也受「整组」约束，且组大小真的被解析出来 ── */
+
+check('五-f.13 前缀组表头被正则解析出大小 = 3（旧的 `/（(\\d+) 个）/` 这里读成 0）', () => {
+  const g = fullGroups.find((x) => x.header.includes('按前缀归并'));
+  return !!g && g.size === 3;
+});
+check('五-f.14 前缀组同样「要么全展开、要么只给数量」：扫预算 1..900，每组每档都不许出现半截', () => {
+  const offenders = [];
+  for (let b = 1; b <= 900; b += 1) {
+    for (const g of groupInfo(bigBuild(b))) {
+      if (g.size === 0) offenders.push([b, g.header, 'size=0']);
+      if (g.details !== 0 && g.details !== g.size) offenders.push([b, g.header, `details=${g.details}/${g.size}`]);
+    }
+  }
+  if (offenders.length > 0) throw new Error(`半截/解析失败：${JSON.stringify(offenders.slice(0, 5))}`);
+  return true;
+});
+check('五-f.15 前缀组三档都真实可达（展开 / 只给名字 / 只给数量）—— 不是只有展开一种', () => {
+  const seen = new Set();
+  for (const b of [1000000, 700, 106]) seen.add(tierOf(groupInfo(bigBuild(b)).find((x) => x.header.includes('按前缀归并'))));
+  return seen.has('expanded') && seen.has('names') && seen.has('hint');
+});
+
+/* ── F4（t34）：指引按组类型给 —— 前缀组没有包名，不许叫它「按包名查」 ── */
+
+check('五-f.16 ★★ 前缀组折到「只给数量」时，指引说的是**前缀**、不是「包名」', () => {
+  const g = groupInfo(bigBuild(106)).find((x) => x.header.includes('按前缀归并'));
+  return !!g && g.hint !== '' && g.hint.includes('前缀') && !g.hint.includes('包名');
+});
+check('五-f.17 包组折到「只给数量」时，指引仍说「按包名查」（该有的没丢）', () => {
+  const g = groupInfo(bigBuild(74)).find((x) => x.header.includes('zz-pkg'));
+  return !!g && g.hint.includes('按包名');
+});
+check('五-f.18 末尾提示不写「<包名>」（被折叠的可能是前缀组 / 孤立名，它们没有包名）', () => {
+  const texts = [55, 106, 400, 564, 614, 700].map((b) => bigBuild(b));
+  return texts.every((t) => {
+    const n = noticeCounts(t);
+    return n.line !== '' && !n.line.includes('<包名>') && n.line.includes('tool_visibility_list');
+  });
+});
+check('五-f.19 三类组都真的会落进「省篇幅」的某一档（大包/小包/前缀组；提示必须存在）', () => {
+  let sawFoldedOrOmittedPrefix = false;
+  let sawFoldedOrOmittedPackage = false;
+  for (let b = 1; b <= 900; b += 1) {
+    for (const g of groupInfo(bigBuild(b))) {
+      if (tierOf(g) === 'names' || tierOf(g) === 'hint') {
+        if (g.header.includes('按前缀')) sawFoldedOrOmittedPrefix = true;
+        if (g.header.includes('zz-pkg')) sawFoldedOrOmittedPackage = true;
+      }
+    }
+    if (sawFoldedOrOmittedPrefix && sawFoldedOrOmittedPackage) break;
+  }
+  return sawFoldedOrOmittedPrefix && sawFoldedOrOmittedPackage;
+});
 
 
 /* ═══════════════ 五-c 能力说明截断不切断单词（2026-12-11 审查员发现） ═══════════════ */
