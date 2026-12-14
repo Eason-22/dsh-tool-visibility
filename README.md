@@ -117,6 +117,23 @@ The output lands in `<DSH_HOME>/storages/dsh-tool-visibility/policy.json`, which
 
 > Why there is **no** profile subdirectory here: the host process has no reliable `DSH_PROFILE`, so the stats script and the plugin each built their own profile directory and could not read each other's files (this plugin hit exactly that in v0.1.0: the script wrote one path, the plugin read another). Both sides now use the same absolute path, so that kind of silent mismatch cannot happen.
 
+### The tool list is the host's **complete registry** (2026-12-14)
+
+The list the settings page shows is **the host's complete tool registry**, read across **every live session scope** — not just the one session the route happens to borrow:
+
+- The host keeps its tools in **layers**: a **global layer** (what your profile plugins register) plus a **session layer** (the host's own `read` / `pwsh` / `terminal_*` / `job_*` / `present` …, which **only that session has**).
+- Borrowing a **subagent** session therefore only ever shows the global layer. The host's session-layer tools were **missing from the page altogether** — you could not search for them, could not tick them, and the stats page even labelled them **"removed"**. Measured on this machine: **114** names on the page vs **147** in the host's registry ⇒ **33 tools invisible** (`pwsh`, `read`, `present`, `job_*`, `terminal_*`, `web_search`, …).
+- The page now reads **all live sessions' scopes** plus the global directory ⇒ the list **is** the host's complete registry, name for name.
+
+Two different things live in two different fields — they are never mixed:
+
+| What | Field | What it answers |
+| --- | --- | --- |
+| **Complete registry** — everything the host has registered right now | `ownership.hostToolNames` | "Does the host still have this tool?" ⇒ the **"removed"** badge |
+| **Visible set** — what the host still hands out after narrowing | `ownership.visibleToolNames` | "Can the model see it right now?" |
+
+**Hidden is not removed.** A tool the host still has is never labelled "removed", whether or not you narrowed it away. `scripts/verify-settings-route.mjs` pins both halves: the list must contain everything in the registry (including tools that only exist in another session's scope), and the "removed" badge must be judged by the registry — the mutation self-test (`node scripts/verify-settings-route.mjs --mutate`) breaks each half on purpose and has to go red.
+
 ## Where the tools and packages come from (stop guessing, and stop building mapping tables)
 
 > This section is the conclusion of the 2026-12-02 investigation — **copy it and you never have to look it up again**.
@@ -295,7 +312,7 @@ node scripts/verify-selftest-isolation.mjs        # self-check isolation: after 
 node scripts/verify-settings-newtool-ui.mjs       # settings page: "new tools default" switch (resident by default), attribution-missing note only on the solo group, "possibly renamed" badge only when ambiguous is non-empty
 node scripts/verify-settings-count.mjs            # settings page "counts": is the tool count on a package row correct
 node scripts/verify-settings-groups.mjs           # settings page groups by prefix, groups expand for per-tool untick, list comes from the host tool table
-node scripts/verify-settings-route.mjs            # the host-side settings route really registers with webServer
+node scripts/verify-settings-route.mjs            # the host-side settings route really registers with webServer; the tool list is the host's COMPLETE registry (all live session scopes) and the narrowed visible set is a separate field
 node scripts/verify-stats-filter-ui.mjs            # leaderboard: the "removed" badge + the all-tools / current-tools filter
 node scripts/verify-source-identity.mjs           # the host must be running the bytes we are verifying (plugin self-computes sha256 of its own sources; mismatch ⇒ "restart first")
 node scripts/verify-stats-source.mjs               # the stats must come from the on-disk snapshot (not the one baked into the artifact); results persist and are readable on reopen

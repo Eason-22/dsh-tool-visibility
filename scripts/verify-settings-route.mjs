@@ -43,6 +43,9 @@ import {
   computeStats,
   localTodayKey,
   shiftLocalDateKey,
+  // ★★ t5（2026-12-14）：「已移除」徽标的判据（完整注册表）与收窄后可见集。
+  currentToolTable,
+  isRemovedTool,
 } from '../lib/settings-page.js';
 import { setLiveRuntimeOwnership, getRuntimeOwnership, resolveResidentSelection } from '../lib/packages.js';
 import fs from 'node:fs';
@@ -460,15 +463,23 @@ check('ownership 的形状就是 OWNERSHIP_FIELDS 那些键（不多不少）',
   JSON.stringify(Object.keys(liveBody.ownership || {}).sort())
   === JSON.stringify([...OWNERSHIP_FIELDS].sort()),
   JSON.stringify(Object.keys(liveBody.ownership || {})));
-// ★★ 2026-12-13（t29）：**名单只有一份**（快照派生的那份）——逐名相等，不是并集。
-check('ownership.hostToolNames **逐名等于**宿主此刻的工具表（唯一名单，不是并集）',
-  JSON.stringify([...(liveBody.ownership?.hostToolNames || [])].sort())
-  === JSON.stringify([...FAKE_LIVE.hostToolNames].sort()),
+// ★★ 2026-12-14（t5）：**工具全集 = 宿主完整注册表** ——
+//   「宿主此刻的会话视图」∪「宿主自己那份表里记着的名字」。
+//   ★ 为什么要有后一半：宿主**没有**「忽略收窄地读一遍表」的公开接口
+//     ⇒ 「宿主注册过、但这一轮被收窄收起来了」那批工具（pwsh / read / present …）
+//     在**任何**会话视图里都看不见 ⇒ 少了这一半 ⇒ 用户搜不到、也管不着它们
+//     （用户报障：设置页缺 29 个工具）。它们的名字来自**宿主自己的表**（不是手写的）。
+check('ownership.hostToolNames **含**宿主此刻会话视图里的每个名字',
+  FAKE_LIVE.hostToolNames.every((n) => (liveBody.ownership?.hostToolNames || []).includes(n)),
   JSON.stringify(liveBody.ownership?.hostToolNames));
-check('落盘缓存里的名字**不许**混进名单（兜底已删）',
+check('ownership.hostToolNames **含**宿主自己那份表里记着的名字（存在但当前被收起的工具必须列得出来）',
   Array.isArray(liveBody.ownership?.hostToolNames)
-  && !liveBody.ownership.hostToolNames.includes(FIXTURE_TOOL),
+  && liveBody.ownership.hostToolNames.includes(FIXTURE_TOOL),
   JSON.stringify(liveBody.ownership?.hostToolNames));
+check('收窄后可见集**不含**被收起来的那个（两个概念真的不同：存在 ≠ 此刻看得见）',
+  Array.isArray(liveBody.ownership?.visibleToolNames)
+  && !liveBody.ownership.visibleToolNames.includes(FIXTURE_TOOL),
+  JSON.stringify(liveBody.ownership?.visibleToolNames));
 check('名单来源标成 live（这一轮有快照）',
   liveBody.ownership?.namesSource === 'live' && liveBody.namesSource === 'live',
   JSON.stringify({ ownership: liveBody.ownership?.namesSource, top: liveBody.namesSource }));
@@ -737,6 +748,9 @@ console.log('⑬ 名单只有一份：主名单 = 快照；其余名单必须是
 
 // 夹具：落盘归属 + 运行时归属里塞 5 个「快照里不存在」的幽灵名字。
 const PHANTOM_NAMES = ['ghost_one', 'ghost_two', 'ghost_three', 'ghost_four', 'ghost_five'];
+// ★ t5：**真幽灵** = 哪儿都没有的名字（不在宿主视图、也不在宿主自己那份表里）
+//   ⇒ 它**不许**出现在任何名单里（守卫就是为它准备的）。
+const TRUE_GHOST = 'ghost_never_registered_tool';
 const PHANTOM_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-settings-route-phantom-'));
 fs.writeFileSync(path.join(PHANTOM_DIR, 'tool-ownership.json'), JSON.stringify({
   version: 3,
@@ -770,8 +784,18 @@ const phantomBody = phantomRes.json();
 const primaryNames = [...(phantomBody?.ownership?.hostToolNames || [])];
 const primarySet = new Set(primaryNames);
 
-check('主名单**逐名等于**快照（幽灵名字一个都进不来）',
-  JSON.stringify([...primaryNames].sort()) === JSON.stringify([...FAKE_LIVE.hostToolNames].sort()),
+// ★★ 2026-12-14（t5）：主名单 = 宿主完整注册表 = 会话视图 ∪ 宿主自己那份表。
+//   ⇒ PHANTOM_NAMES（宿主自己表里记着的名字）**应该在**名单里 —— 它们代表
+//     「宿主注册过、但这一轮被收窄收起来了」那批工具（以前页面列不出来）。
+//   ⇒ 真正该被挡住的，是**哪儿都没有**的名字（TRUE_GHOST）。
+check('主名单**含**宿主此刻会话视图里的每个名字',
+  FAKE_LIVE.hostToolNames.every((n) => primarySet.has(n)),
+  JSON.stringify(primaryNames));
+check('主名单**含**宿主自己那份表里记着的名字（存在但当前被收起的工具必须列得出来）',
+  PHANTOM_NAMES.every((n) => primarySet.has(n)),
+  JSON.stringify(primaryNames));
+check('主名单**不含**哪儿都没有的名字（真幽灵不许出现）',
+  !primarySet.has(TRUE_GHOST),
   JSON.stringify(primaryNames));
 
 // 「有且只有一个」工具名单字段：payload 里除了**允许的派生名单**（可收/不可收，
@@ -790,10 +814,18 @@ check('payload 里**有且只有一个**工具名单字段（其余名字数组�
 
 const ownershipNameLists = Object.entries(phantomBody?.ownership || {})
   .filter(([, value]) => Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === 'string'))
-  .map(([key]) => key);
-check('ownership 里也只有一份名字数组（hostToolNames）',
+  .map(([key]) => key)
+  // ★★ t5：「收窄后可见集」是**另一个概念**（不是存在性判据）⇒ 不算「并列的判据名单」。
+  .filter((key) => key !== 'visibleToolNames');
+check('ownership 里只有一份**存在性判据**名单（hostToolNames；可见集是另一个概念，不算并列）',
   JSON.stringify(ownershipNameLists) === JSON.stringify(['hostToolNames']),
   JSON.stringify(ownershipNameLists));
+check('ownership 里另有一个**独立的**「收窄后可见集」字段（两个概念不许合并成一个）',
+  Array.isArray(phantomBody?.ownership?.visibleToolNames),
+  JSON.stringify(Object.keys(phantomBody?.ownership || {})));
+check('收窄后可见集是完整注册表的**子集**（不许出现注册表里没有的名字）',
+  (phantomBody?.ownership?.visibleToolNames || []).every((name) => primarySet.has(name)),
+  JSON.stringify(phantomBody?.ownership?.visibleToolNames));
 
 const subsetOf = (list) => (list || []).every((name) => primarySet.has(name));
 check('可收名单是主名单的**子集**（逐名，多一个就红）',
@@ -815,20 +847,25 @@ for (const [label, list] of collectLists) {
 for (const key of Object.keys(phantomBody?.ownership?.tools || {})) {
   if (PHANTOM_NAMES.includes(key)) ghostLeaks.push(`ownership.tools 里出现了 ${key}`);
 }
-check('缓存里多出的 5 个名字**不出现在任何名单/映射里**',
-  ghostLeaks.length === 0, ghostLeaks.join('；'));
+check('宿主自己那份表里记着的 5 个名字**都进了名单**（存在但当前被收起的工具要列得出来）',
+  PHANTOM_NAMES.every((n) => primarySet.has(n)),
+  JSON.stringify(primaryNames));
+check('真幽灵（哪儿都没有的名字）**不出现在任何名单/映射里**',
+  ghostLeaks.filter((line) => line.includes(TRUE_GHOST)).length === 0
+  && !primarySet.has(TRUE_GHOST),
+  ghostLeaks.join('；'));
 
 // 计数也不许把它们算进去：落盘诊断里的读数必须等于快照口径。
 const phantomDiag = JSON.parse(fs.readFileSync(path.join(PHANTOM_DIR, 'settings-route-diag.json'), 'utf8'));
-check('缓存里多出的名字**不计入任何计数**（payloadHostToolNames = 快照条数）',
-  phantomDiag.payloadHostToolNames === FAKE_LIVE.hostToolNames.length,
-  JSON.stringify({ payloadHostToolNames: phantomDiag.payloadHostToolNames, expect: FAKE_LIVE.hostToolNames.length }));
-check('缓存里多出的名字**不计入**工具映射计数（payloadTools = 快照内有归属的那几个）',
-  phantomDiag.payloadTools === Object.keys(FAKE_LIVE.tools).length,
-  JSON.stringify({ payloadTools: phantomDiag.payloadTools, expect: Object.keys(FAKE_LIVE.tools).length }));
-check('诊断里如实记下「按快照丢掉几个」与名单来源',
-  phantomDiag.droppedBySnapshot === PHANTOM_NAMES.length && phantomDiag.namesSource === 'live',
-  JSON.stringify({ droppedBySnapshot: phantomDiag.droppedBySnapshot, namesSource: phantomDiag.namesSource }));
+check('主名单条数 = 会话视图 + 宿主自己表里独有的那些（t5：完整注册表）',
+  phantomDiag.payloadHostToolNames === FAKE_LIVE.hostToolNames.length + PHANTOM_NAMES.length,
+  JSON.stringify({ payloadHostToolNames: phantomDiag.payloadHostToolNames, expect: FAKE_LIVE.hostToolNames.length + PHANTOM_NAMES.length }));
+check('诊断里如实记下「只有宿主自己表里才有、这一轮视图里看不到」的那几个',
+  phantomDiag.registryRecordedOnly === PHANTOM_NAMES.length,
+  JSON.stringify({ registryRecordedOnly: phantomDiag.registryRecordedOnly, expect: PHANTOM_NAMES.length }));
+check('诊断里如实记下名单来源',
+  phantomDiag.namesSource === 'live',
+  JSON.stringify({ namesSource: phantomDiag.namesSource }));
 
 /* ── ⑭ 静态防回潮：页面侧不许再出现「两份名单相减/并集」──────────────────── */
 
@@ -919,16 +956,24 @@ async function runNameListMutations() {
 
     // ① 把落盘缓存的名字并回主名单（旧的三份并集行为）
     {
-      const needle = 'const names = new Set(snapshotNames || []);';
+      const needle = 'const completeNames = registry.names;';
       const hitCount = pristine.split(needle).length - 1;
       const mutated = pristine.replace(
         needle,
-        'const names = new Set([...(snapshotNames || []), ...(persisted.hostToolNames || [])]);',
+        'const completeNames = [...registry.names, ...(persisted.hostToolNames || [])];',
       );
       results.push({
         name: '① 把落盘缓存的名字并回主名单（旧的三份并集）',
         applied: hitCount === 1 && mutated !== pristine,
-        run: () => { fs.writeFileSync(routeFile, mutated, 'utf8'); return runCopy(); },
+        run: () => {
+          fs.writeFileSync(routeFile, mutated, 'utf8');
+          const r = runCopy();
+          // ★ 必须**还原**：不还原的话，后面每一处变异都在「上一个变异还留着」的状态下跑
+          //   ⇒ 守卫会因为**别的**变异而红 ⇒ 报出「抓住了」其实是假的
+          //   （2026-12-14，t5 实测：①②③ 都不还原 ⇒ 后面 20 处变异全是假绿）。
+          fs.writeFileSync(routeFile, pristine, 'utf8');
+          return r;
+        },
       });
     }
     // ② 在 payload 里多塞一份并列的工具名单
@@ -944,7 +989,12 @@ async function runNameListMutations() {
       results.push({
         name: '② payload 里多塞一份并列的工具名单',
         applied: hitCount === 1 && mutated !== pristine,
-        run: () => { fs.writeFileSync(routeFile, mutated, 'utf8'); return runCopy(); },
+        run: () => {
+          fs.writeFileSync(routeFile, mutated, 'utf8');
+          const r = runCopy();
+          fs.writeFileSync(routeFile, pristine, 'utf8');
+          return r;
+        },
       });
     }
 
@@ -960,7 +1010,71 @@ async function runNameListMutations() {
       results.push({
         name: '③ 把实现改回「剔除」（隐藏偏好会被悄悄改掉）',
         applied: mutated !== pristine,
-        run: () => { fs.writeFileSync(routeFile, mutated, 'utf8'); return runCopy(); },
+        run: () => {
+          fs.writeFileSync(routeFile, mutated, 'utf8');
+          const r = runCopy();
+          fs.writeFileSync(routeFile, pristine, 'utf8');
+          return r;
+        },
+      });
+    }
+
+    // ⑲-M ★★ t5：把「工具全集」改回**收窄后的可见集** ⇒
+    //   「存在但当前看不见的工具列不出来」必红（这正是 t5 要修的那个 bug）。
+    {
+      const needle = '  const completeNames = registry.names;';
+      const hitCount = pristine.split(needle).length - 1;
+      const mutated = pristine.replace(needle, '  const completeNames = registry.visible;');
+      results.push({
+        name: '⑲-M 把工具全集改回收窄后的可见集（存在但当前看不见的工具列不出来）',
+        applied: hitCount === 1 && mutated !== pristine,
+        run: () => {
+          fs.writeFileSync(routeFile, mutated, 'utf8');
+          const r = runCopy();
+          fs.writeFileSync(routeFile, pristine, 'utf8');
+          return r;
+        },
+      });
+    }
+
+    // ⑲-M1b ★★ t5：把「宿主自己那份表」那一路并入去掉 ⇒
+    //   「宿主注册过、但这一轮被收窄收起来了」的工具列不出来 ⇒ 必红（⑲.5b）。
+    {
+      const needle = '    if (names.has(name)) continue;';
+      const hitCount = pristine.split(needle).length - 1;
+      const mutated = pristine.replace(
+        needle,
+        '    if (names.has(name)) continue;\n    if (recordedOnly >= 0) continue; // 变异：不并入宿主自己那份表',
+      );
+      results.push({
+        name: '⑲-M1b 不并入「宿主自己那份表」（被收窄收起的工具列不出来）',
+        applied: hitCount === 1 && mutated !== pristine,
+        run: () => {
+          fs.writeFileSync(routeFile, mutated, 'utf8');
+          const r = runCopy();
+          fs.writeFileSync(routeFile, pristine, 'utf8');
+          return r;
+        },
+      });
+    }
+
+    // ⑲-M2 ★★ t5：把页面「已移除」的判据改用**可见集** ⇒
+    //   「存在但当前看不见的工具被误标成已移除」必红。
+    {
+      const pageFile2 = path.join(tmp, 'lib', 'settings-page.js');
+      const pagePristine2 = fs.readFileSync(pageFile2, 'utf8');
+      const needle = '  return !table.names.has(key);';
+      const hitCount = pagePristine2.split(needle).length - 1;
+      const mutated = pagePristine2.replace(needle, '  return !table.visible.has(key);');
+      results.push({
+        name: '⑲-M2 把「已移除」的判据改用可见集（被收窄的工具被误标成已移除）',
+        applied: hitCount === 1 && mutated !== pagePristine2,
+        run: () => {
+          fs.writeFileSync(pageFile2, mutated, 'utf8');
+          const r = runCopy();
+          fs.writeFileSync(pageFile2, pagePristine2, 'utf8');
+          return r;
+        },
       });
     }
 
@@ -1408,6 +1522,11 @@ check('⑯.3 快照是单文件、落在夹具目录里（下次打开直接读�
 //   以前表单 set() 成功就直接 return ⇒ 没人更新路由那份数据 ⇒ 页面重开读到旧值，
 //   用户再点保存就把旧值写回磁盘（偏好被真的吃掉）。
 //   ★★ t58 R54-2：刷新**改调 GET ?refresh=1**（不再 POST）⇒ 一次保存只写盘一次。
+//   ★★ 2026-12-14（t5）：这份夹具的**选择改成非空**（一份真的收起名单）——
+//     原来传的是空选择 ⇒ 「算出来的那份」也是空 ⇒ ⑯.4e 拿空数组比空数组
+//     ⇒ 「把名单换成空数组」那处变异**看不出来**（守卫是软的）。
+//     ⇒ 现在期望值非空 ⇒ 那处变异必红。
+const FORM_SELECTION = { hiddenTools: ['form_hidden_tool'] };
 const formCalls = [];
 const formSets = [];
 const formCtx = {
@@ -1425,7 +1544,7 @@ const formFetch = async (url, init) => {
   return { status: 200, json: async () => ({ ok: true, value: { hiddenTools: [] } }) };
 };
 // ★ t61：这一组走 **view 线**（宿主 0.2.2）—— 表单不落盘 ⇒ 必须补一次 POST。
-const formSave = await saveResidentConfig(formCtx, { packages: [], tools: [] }, { fetch: formFetch, hostLine: 'view' });
+const formSave = await saveResidentConfig(formCtx, FORM_SELECTION, { fetch: formFetch, hostLine: 'view' });
 check('⑯.4 表单通道保存成功后**还要刷新一次插件路由**（否则重开读到旧值）',
   formSave.ok === true && formSave.channel === 'config-form' && formCalls.length >= 1,
   `channel=${formSave.channel} 路由调用=${formCalls.length}`);
@@ -1451,7 +1570,7 @@ check('⑯.4c ★★★ 一次保存 = 先 POST 落盘（带配置值）+ 再 GE
       return null;
     }
   })();
-  const expectedForPost = selectionToConfig({ packages: [], tools: [] }).hiddenTools;
+  const expectedForPost = selectionToConfig(FORM_SELECTION).hiddenTools;
   check('⑯.4f ★★★ POST body 的 changes.hiddenTools 就是这次要存的那份名单（M-K 类必红）',
     Boolean(postBody)
     && Array.isArray(postBody.changes?.hiddenTools)
@@ -1467,7 +1586,7 @@ check('⑯.4d ★★ 表单**写进去的值**是对的（钉住值，不是「�
 //   上面那条只钉了「是个数组」。这里钉**逐名相同** —— 写进去的必须就是
 //   这次选择**算出来的那份收起名单**（把名单换成别的、换成空数组、或只留一部分 ⇒ 必红）。
 {
-  const expectedHidden = selectionToConfig({ packages: [], tools: [] }).hiddenTools;
+  const expectedHidden = selectionToConfig(FORM_SELECTION).hiddenTools;
   const actualHidden = formSets[0]?.value;
   check('⑯.4e ★★★ 写进去的名单与「这次选择算出来的那份」**逐名相同**（M-K 类改动必红）',
     Array.isArray(actualHidden)
@@ -2096,6 +2215,173 @@ console.log('⑯.22 首帧待定：没读到宿主配置时不许声称常驻');
   check('⑯.22d ★★ 宿主配置到了 ⇒ 同一行恢复正常（空收起名单 = 勾上、不灰）',
     readyBox !== '' && /checked/.test(readyBox) && !/disabled/.test(readyBox),
     readyBox);
+}
+
+/* ── ⑲ t5：工具全集 = 宿主**完整注册表**（跨作用域并集）；可见集是另一个字段 ────
+ *
+ * ★ 为什么要这条（2026-12-14，t5 真机读数）：
+ *   宿主的工具表**按作用域分层**：全局层（profile 插件那批）+ **会话层**
+ *   （宿主自己的 read / pwsh / terminal_* / job_* / present … —— **只有那个会话有**）。
+ *   以前设置页借**一个**会话的作用域算名单 ⇒ 只看得到全局层 ⇒ 宿主会话层的那 33 个工具
+ *   在页面上**一条都没有**（用户报障：缺 29 个工具、搜不到 pwsh、pwsh 被误标「已移除」）。
+ *   ⇒ 完整注册表 = **所有在线会话**的作用域 ∪ 全局目录。
+ *
+ * ★ 这条夹具同时钉住**两个概念不许混**（t5 铁律）：
+ *   hostToolNames    = 完整注册表（存在性判据：宿主还注册着它）
+ *   visibleToolNames = 收窄后可见集（宿主此刻还看得见的那批）
+ *   ⇒ 「存在但当前看不见」的工具：**必须出现在列表里**，且**不**标「已移除」。
+ *
+ * ★ 三种工具各司其职（这份夹具就是按真机的分层摆的）：
+ *   t5_global_a              全局目录 + 会话 A 看得见  → 注册表 ✔ / 可见集 ✔
+ *   t5_global_no_session_sees 全局目录里有，但此刻没会话看得见 → 注册表 ✔ / 可见集 ✘
+ *   t5_session_layer_tool    只在**会话 B** 的会话层里    → 注册表 ✔ / 可见集 ✔
+ */
+console.log('');
+console.log('⑲ t5：工具全集 = 宿主完整注册表；可见集是另一个字段（两个概念不许混用）');
+{
+  const GLOBAL_SEEN = 't5_global_a';
+  const GLOBAL_UNSEEN = 't5_global_no_session_sees';
+  const SESSION_ONLY = 't5_session_layer_tool';
+  const CATALOG = [GLOBAL_SEEN, GLOBAL_UNSEEN];
+
+  // ★ 全局目录（未作用域读法）：两个工具都在全局层。
+  const catalogTools = {
+    getAll: (scope) => (scope === undefined
+      ? CATALOG.map((name) => ({ name }))
+      : CATALOG.map((name) => ({ name }))),
+    get: (name) => ({ name }),
+  };
+  // ★ 会话 A（被借来算页面那个作用域）：只看得见一个 —— 别的被**收窄**收起来了。
+  const sessionA = {
+    id: 't5-session-a',
+    ctx: {
+      tools: {
+        getAll: (scope) => (scope === undefined
+          ? CATALOG.map((name) => ({ name }))
+          : [{ name: GLOBAL_SEEN }]),
+        get: (name) => ({ name }),
+      },
+    },
+  };
+  // ★ 会话 B：它自己的**会话层**里多一个工具（真机上就是 read / pwsh / terminal_* 那批）。
+  const sessionB = {
+    id: 't5-session-b',
+    ctx: {
+      tools: {
+        getAll: (scope) => (scope === undefined
+          ? CATALOG.map((name) => ({ name }))
+          : [{ name: GLOBAL_SEEN }, { name: SESSION_ONLY }]),
+        get: (name) => ({ name }),
+      },
+    },
+  };
+
+  const t5Host = makeHost({ withWebServer: true, toolNames: CATALOG });
+  const t5Ctx = t5Host.ctx;
+  t5Ctx.tools = catalogTools;
+  const t5BaseGet = t5Ctx.get;
+  t5Ctx.get = (key, strict) => {
+    // ★ agents 服务**故意不在本插件的 inject 里** ⇒ 只有宽松取法拿得到。
+    if (key === 'agents') {
+      if (strict === false) return { list: () => [sessionA, sessionB] };
+      return undefined;
+    }
+    return t5BaseGet(key, strict);
+  };
+
+  const t5Route = registerSettingsRoute({
+    ctx: t5Ctx,
+    current: { hiddenTools: [] },
+    packageName: 'dsh-tool-visibility',
+    dataDir: FIXTURE_DIR,
+    getOwnership: () => null,
+  });
+  const t5Req = makeReq({ method: 'GET' });
+  const t5Res = makeRes();
+  t5Route.handler(t5Req, t5Res);
+  const t5Body = t5Res.json();
+  const t5Names = t5Body?.ownership?.hostToolNames || [];
+  const t5Visible = t5Body?.ownership?.visibleToolNames || [];
+
+  check('⑲.1 完整注册表里的工具**全部**出现在页面名单里（全局有、此刻没会话看得见的那个也在）',
+    CATALOG.every((name) => t5Names.includes(name)),
+    JSON.stringify(t5Names));
+  check('⑲.2 ★★ 会话层里才有的工具**也在**页面名单里（以前借一个会话就看不到它）',
+    t5Names.includes(SESSION_ONLY),
+    JSON.stringify(t5Names));
+  check('⑲.3 ★★ 收窄后可见集是**另一个字段**（与全集不是同一份）',
+    Array.isArray(t5Visible) && t5Visible.length > 0 && t5Visible.length < t5Names.length,
+    JSON.stringify({ visible: t5Visible, names: t5Names }));
+  check('⑲.4 收窄后可见集是完整注册表的**子集**',
+    t5Visible.every((name) => t5Names.includes(name)),
+    JSON.stringify(t5Visible));
+  check('⑲.5 全局有但此刻没会话看得见的那个**不在**可见集里（两个概念真的不同）',
+    !t5Visible.includes(GLOBAL_UNSEEN),
+    JSON.stringify(t5Visible));
+
+  // ── ⑲.5b：★ 本单最关键的一条 ——「**宿主注册过、但这一轮被收窄收起来了**」的工具。
+  //   ★ 真机症状：pwsh 在宿主的表里，却被收窄收起来 ⇒ 任何一个会话的 visible 里都没有它
+  //   ⇒ 旧口径（只看会话视图）⇒ 页面上列不出来 ⇒ 用户搜不到、也管不着（报障：缺 29 个）。
+  //   ⇒ 完整注册表必须**含**它（来源：宿主自己那份表），而**可见集**必须**不含**它。
+  const NARROWED_ONLY = 't5_narrowed_away_tool';
+  const t5bHost = makeHost({ withWebServer: true, toolNames: CATALOG });
+  const t5bCtx = t5bHost.ctx;
+  t5bCtx.tools = catalogTools;
+  const t5bBaseGet = t5bCtx.get;
+  t5bCtx.get = (key, strict) => {
+    if (key === 'agents') {
+      if (strict === false) return { list: () => [sessionA] };
+      return undefined;
+    }
+    return t5bBaseGet(key, strict);
+  };
+  const t5bRoute = registerSettingsRoute({
+    ctx: t5bCtx,
+    current: { hiddenTools: [] },
+    packageName: 'dsh-tool-visibility',
+    dataDir: FIXTURE_DIR,
+    // ★ 运行时归属槽位里记着那个「被收窄收起来了」的名字（= 宿主自己那份表）。
+    getOwnership: () => ({
+      degraded: false,
+      namesSource: 'live',
+      tools: { [NARROWED_ONLY]: 't5-narrowed-pkg' },
+      hostPackageTools: {},
+      hostToolNames: [...CATALOG, NARROWED_ONLY],
+      verdicts: { 't5-narrowed-pkg': 'owner' },
+    }),
+  });
+  const t5bReq = makeReq({ method: 'GET' });
+  const t5bRes = makeRes();
+  t5bRoute.handler(t5bReq, t5bRes);
+  const t5bBody = t5bRes.json();
+  const t5bNames = t5bBody?.ownership?.hostToolNames || [];
+  const t5bVisible = t5bBody?.ownership?.visibleToolNames || [];
+  check('⑲.5b ★★★ 「宿主注册过、但这一轮被收窄收起来了」的工具**在完整注册表里**（页面列得出来）',
+    t5bNames.includes(NARROWED_ONLY),
+    JSON.stringify(t5bNames));
+  check('⑲.5c ★★★ 同一个工具**不在收窄后可见集里**（两个概念没混用）',
+    !t5bVisible.includes(NARROWED_ONLY),
+    JSON.stringify(t5bVisible));
+  check('⑲.5d ★★★ 同一个工具**不标「已移除」**（判据 = 完整注册表，不是可见集）',
+    (() => {
+      applyLiveOwnership(t5bBody.ownership);
+      const table = currentToolTable();
+      return isRemovedTool(NARROWED_ONLY, table) === false;
+    })(),
+    '见上面两条');
+
+  // ── 页面侧：「已移除」徽标只认**完整注册表**（t5 的第二个概念不许顶替它）。
+  applyLiveOwnership(t5Body.ownership);
+  const t5Table = currentToolTable();
+  check('⑲.6 ★★★ 存在但当前看不见的工具**不标「已移除」**（判据 = 完整注册表）',
+    isRemovedTool(GLOBAL_UNSEEN, t5Table) === false,
+    JSON.stringify([...t5Table.names]));
+  check('⑲.7 ★★★ 会话层里那个工具**不标「已移除」**（它存在，只是当前没被借的会话看见）',
+    isRemovedTool(SESSION_ONLY, t5Table) === false,
+    JSON.stringify([...t5Table.names]));
+  check('⑲.8 ★★★ 真不在宿主注册表里的工具**仍然标「已移除」**（ops_* 那一类）',
+    isRemovedTool('t5_never_registered_tool', t5Table) === true,
+    JSON.stringify([...t5Table.names]));
 }
 
 printConclusion();

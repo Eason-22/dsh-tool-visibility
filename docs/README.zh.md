@@ -117,6 +117,23 @@ node scripts/audit-tools.mjs --dry-run       # 只看表，不写文件
 
 > 为什么这里**不带** profile 子目录：宿主进程里没有可靠的 `DSH_PROFILE`，统计脚本和插件各拼一份 profile 目录就会互相读不到（本插件 v0.1.0 就踩过这个坑：脚本写了一份、插件读的是另一份）。两边统一用同一个绝对路径，这类静默失配就不存在了。
 
+### 设置页列出的「工具全集」= 宿主**完整注册表**（2026-12-14）
+
+设置页列出的名单 = 宿主**此刻的完整工具注册表**，而且是**把所有在线会话的作用域都读一遍**得来的 —— 不再只借**一个**会话：
+
+- 宿主把工具**分层**放：**全局层**（profile 插件注册的那批）+ **会话层**（宿主自己的 `read` / `pwsh` / `terminal_*` / `job_*` / `present` …，**只有那个会话有**）。
+- 只借一个**子代理**会话 ⇒ 只能看见全局层那一批。宿主会话层的那批工具在页面上**一条都没有** —— 搜不到、勾不了，统计页还把它们标成「**已移除**」。真机读数：页面 **114** 条 vs 宿主注册表 **147** 条 ⇒ **33 个工具看不见**（`pwsh`、`read`、`present`、`job_*`、`terminal_*`、`web_search` …）。
+- 现在把所有在线会话的作用域 ∪ 全局目录一起读 ⇒ 名单**就是**完整注册表，逐名对得上。
+
+两个概念、两个字段，**不许混用**：
+
+| 是什么 | 字段 | 回答什么问题 |
+| --- | --- | --- |
+| **完整注册表**（宿主此刻注册着的全部工具） | `ownership.hostToolNames` | 「宿主**还注册着**它吗？」⇒ 「**已移除**」徽标 |
+| **收窄后可见集**（收窄生效后宿主还看得见的那批） | `ownership.visibleToolNames` | 「模型**此刻看得见**吗？」 |
+
+**收起 ≠ 已移除。** 宿主还注册着的工具，无论你收没收它，都不会标「已移除」。`scripts/verify-settings-route.mjs` 把两半都钉住：名单必须包含注册表里的每个名字（包括只在别的会话作用域里才有的那些），「已移除」的判据必须是完整注册表 —— 变异自测（`node scripts/verify-settings-route.mjs --mutate`）会把两半**分别**改坏，两处都必须当场变红。
+
 ## 工具和包是从哪拿到的（别再猜，也别再建映射表）
 
 > 这一节是 2026-12-02 的排查结论，**照抄这段就不用再查一遍**。
@@ -289,7 +306,7 @@ node scripts/verify-selftest-isolation.mjs        # 自检隔离：全部自检�
 node scripts/verify-settings-count.mjs            # 设置页「计数」：包行显示的工具数对不对
 node scripts/verify-settings-groups.mjs           # 设置页按前缀分组、组可展开逐个取消、名单来自宿主工具表
 node scripts/verify-settings-newtool-ui.mjs       # 设置页：「新工具默认」开关（默认常驻）、归属缺失提示只在独立组出现、「可能改过名」徽标只在 ambiguous 非空时出现
-node scripts/verify-settings-route.mjs            # 宿主侧设置路由真注册到 webServer
+node scripts/verify-settings-route.mjs            # 宿主侧设置路由真注册到 webServer；工具全集 = 宿主完整注册表（并所有在线会话的作用域），收窄后可见集是另一个字段
 node scripts/verify-stats-filter-ui.mjs            # 排行榜：「已移除」徽标 + 「所有工具 / 当前生效工具」筛选
 node scripts/verify-source-identity.mjs           # 宿主跑的是不是当前这份字节（插件自己算自身源文件 sha256；对不上 ⇒ 先重启再复测）
 node scripts/verify-stats-source.mjs               # 统计必须来自磁盘上那份快照（不是产物里烘死的旧快照）；结果落盘后重开能读回

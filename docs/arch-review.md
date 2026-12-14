@@ -286,7 +286,7 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-live-narrow.mjs` | **读** runtime.json + 会话归档，证明收窄在跑（读读数，不是测逻辑） |
 | `verify-realtime-restrict.mjs` | 运行中启停插件时，收窄判据跟得上（表没变就零开销、变了就重建） |
 | `verify-narrow.mjs` | **assemble waterfall** 的收窄行为 + 畸形 assembly 原样放行 + policy.json 坏掉时 fail-open |
-| `verify-settings-route.mjs` | 路由真注册到宿主 webServer；宿主没有 webServer 时会重试 |
+| `verify-settings-route.mjs` | 路由真注册到宿主 webServer；宿主没有 webServer 时会重试；**t5（2026-12-14）**：工具全集 = 宿主**完整注册表**（并所有在线会话的作用域 ⇒ 只在别的会话里才有的工具也列得出来），「收窄后可见集」是**另一个字段**（不许与全集混用），「已移除」徽标只认完整注册表 |
 | `verify-save-fallback.mjs` | 本地退路 `config.json` **写完真的读回来** |
 | `verify-save-reason.mjs` | 保存失败时 reason 说清断在哪一环（表单/编辑器/退路） |
 | `verify-status-schema.mjs` | 状态工具返回值里不许有 null（宿主严格 schema） |

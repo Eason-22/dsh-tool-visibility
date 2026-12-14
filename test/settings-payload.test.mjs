@@ -594,11 +594,17 @@ const sessionBody = sessionRes.json();
 check('有会话时 GET 的工具表里有那个会话的工具',
   (sessionBody.ownership?.hostToolNames || []).includes('fixture_session_tool'),
   JSON.stringify(sessionBody.ownership?.hostToolNames));
-// ★ 2026-12-13（t29）：名单**只有一份**（在线会话的宿主工具视图）⇒ 落盘那份**不并进来**
-//   （以前是 runtime + live + persisted 三份并集 ⇒ 两份不同源 ⇒ 页面相减冒出假「不让藏」）。
-check('有会话时落盘那份**不并进来**（名单只有一份：会话的宿主工具视图）',
-  !(sessionBody.ownership?.hostToolNames || []).includes(FIXTURE_OWNERSHIP_TOOL),
+// ★★ 2026-12-14（t5）：名单 = 宿主**完整注册表** = 会话视图 ∪「宿主自己那份表」。
+//   ⇒ 落盘那份（宿主自己表里记着的名字）**要**并进来 ——
+//     「宿主注册过、但这一轮被收窄收起来了」的那批工具（pwsh / read / present …）
+//     在**任何**会话视图里都看不见 ⇒ 少了这一半 ⇒ 页面上列不出来（报障：缺 29 个工具）。
+//   ★ 但**收窄后可见集**里不许有它（两个概念不许混用）。
+check('有会话时「宿主自己那份表」里的名字**进得来**（存在但当前被收起的工具必须列得出来）',
+  (sessionBody.ownership?.hostToolNames || []).includes(FIXTURE_OWNERSHIP_TOOL),
   JSON.stringify(sessionBody.ownership?.hostToolNames));
+check('但它**不在**收窄后可见集里（存在 ≠ 此刻看得见：两个概念不许混用）',
+  !(sessionBody.ownership?.visibleToolNames || []).includes(FIXTURE_OWNERSHIP_TOOL),
+  JSON.stringify(sessionBody.ownership?.visibleToolNames));
 check('有会话时 namesSource=live（这一轮拿到的是在线会话的工具表）',
   sessionBody.namesSource === 'live' || sessionBody.ownership?.namesSource === 'live',
   `${sessionBody.namesSource} / ${sessionBody.ownership?.namesSource}`);
