@@ -216,6 +216,15 @@ const MUTATIONS = [
     comment: '  const expandedLines = (block) => [block.header, ...block.names.slice(0, 2).map((name) => `  - ${toolCatalogLine(name, describe)}`)];',
     expect: '没有半截组',
   },
+  {
+    // ★★★ 2026-12-14（t31，复核 t30-F2）：往**目录输出**里塞一条夹具外的真实工具名 ⇒
+    //   五-e.1 必须当场变红（旧断言只抽 zz_ 形态 ⇒ 当时塞了照样绿）。
+    //   ★ 这条就是复核者那个洞的反面：现在目录里出现任何夹具外的名字都会被逐行抓出来。
+    name: 'M10 往目录输出里塞一条夹具外的工具名（vault_apply，2026-12-14 t31 补的）',
+    needle: "  return lines.join('\\n');",
+    comment: "  return lines.join('\\n') + '\\n  - vault_apply：夹具外名字塞进来'; // 变异：塞一条夹具外的工具名",
+    expect: '夹具外的名字：vault_apply',
+  },
 
 ];
 
@@ -637,11 +646,25 @@ check('不给描述来源时也能渲染（退化而不是抛错），且不编�
 console.log('');
 console.log('五-e、目录是给别人的机器看的：这台机器才有的名字一个都不许写进实现');
 
-check('夹具里只给 zz_* 假名字 ⇒ 目录里出现的工具名全在夹具里', () => {
+// ★★★ 2026-12-14（t31，复核 t30-F2）：**目录里的每一条明细行**都要查，不是只抽 zz_ 形态。
+//   洞（复核者实测）：旧断言只取 `text.match(/zz_pkg_tool_[a-z0-9]+/g)` ⇒ 往目录输出里塞一条
+//   夹具外的**硬编码真实工具名**（如 vault_apply），旧断言照样全绿 ⇒「不许硬编码工具名」没被钉住。
+//   ⇒ 现在：把目录输出里**所有** `  - <名字>[:：]` 行解析出来取名字，逐个必须在夹具名字集合里；
+//   解析到 0 条也算红（防止输出格式一变 ⇒ 正则静默匹配不到 ⇒ 假绿）。
+//   ⇒ 变异 M10 往目录输出末尾塞一条 `  - vault_apply：…` ⇒ 这条当场变红（并打印塞进来的名字）。
+check('五-e.1 目录里**每一条明细行**（`  - <名字>[:：]`）的工具名都必须在夹具里 —— 夹具外任何名字都不许出现', () => {
   const fixture = ['zz_pkg_tool_c', 'zz_pkg_tool_b', 'zz_pkg_tool_a'];
   const text = buildCapabilityCatalog(fixture, () => 'dsh-zz-pkg', describeFake);
-  const shown = (text.match(/zz_pkg_tool_[a-z0-9]+/g) ?? []);
-  return shown.length > 0 && shown.every((name) => fixture.includes(name));
+  const detailNames = [];
+  for (const line of text.split('\n')) {
+    // 明细行的形状：`  - <名字>：<说明>` 或 `  - <名字>`（没描述时只有名字）。
+    const m = /^ {2}- ([^\s：:]+)(?:[：:]|$)/.exec(line);
+    if (m) detailNames.push(m[1]);
+  }
+  if (detailNames.length === 0) throw new Error('一条明细行都没解析到（夹具或输出格式变了？）');
+  const extra = [...new Set(detailNames.filter((name) => !fixture.includes(name)))];
+  if (extra.length > 0) throw new Error(`夹具外的名字：${extra.join('、')}`);
+  return true;
 });
 
 check('实现里没有任何「这台机器才有的组名/前缀」（换台没有它们的机器也不该冒出来）', () => {
