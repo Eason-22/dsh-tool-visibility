@@ -72,6 +72,7 @@ import {
   loadLiveRows,
   getOwnershipSource,
   ownerOfTool,
+  materializeSelection,
   LOCKED_GROUP_ID,
   SELF_META_TOOLS,
   SELF_TOOL_PREFIX,
@@ -192,6 +193,19 @@ const MUTATIONS = [
     needle: '  const sortedGroups = applyDisplayOrder(filteredGroups, displayOrder);',
     comment: '  const sortedGroups = applyDisplayOrder(filteredGroups, computeDisplayOrder(filteredGroups.map((group) => ({ ...group, allNames: group.names })), rows, selection, { unrestrictable: unrestrictableSet }));',
     expect: '⑪.7 搜索只筛不重排：搜索后的组顺序必须是未搜索顺序的**子序列**（且确实筛到了 ≥2 组） —— 期望',
+  },
+  // ★★★ 2026-12-14（t26，复核 t23-F1）：**前缀组不进 `packages`**（t16 引入的那条规则）。
+  //   ★ 这条变异就是复核者实测的那个洞：删掉这一行，`materializeSelection` 的 `packages`
+  //     从 `[]` 变成 `['canvas_', 'web_']`（凭空编出不存在的包名）。
+  //   ★ 在补 ⑳.8 之前，删掉这一行**本脚本 118 条照样全绿**（规则没有守卫）。
+  //     现在删掉它 ⇒ ⑳.8 当场变红 ⇒ 这条规则被钉住了。
+  //   ★ expect 用**失败行独有的整句**（标签 + 「 —— 期望 …」）：只写标签的话，
+  //     `[过]` 那行里也有标签 ⇒ out.includes(expect) 恒真 ⇒ 假绿。
+  {
+    name: 'M11 前缀组也能进 `packages`（t16 那条规则被改回去）',
+    needle: '    if (group.byPrefix) continue;',
+    comment: '    /* 变异：这一行已删 */',
+    expect: '⑳.8 前缀组**不进 materializeSelection 的 packages**（那份是包名清单，把 `web_` 塞进去就是编了一个不存在的包） —— 期望 [](空数组)，实际',
   },
 ];
 
@@ -2111,5 +2125,30 @@ check(
   '没有前缀组 + 两个都在独立工具组里',
   JSON.stringify({ byPrefix: byPrefixGroups(t16GroupsLocked).map((g) => g.prefix), solo: soloGroup(t16GroupsLocked)?.names }),
 );
+
+// ★★★ ⑳.8（2026-12-14，t26；复核 t23-F1 的 medium）：**前缀组不进 `packages`**。
+//   这是 t16 那条规则（lib/settings-page.js 里 `if (group.byPrefix) continue;`）的守卫。
+//   复核实测（t23-F1）：删掉那一行，本脚本**118 条照样全绿** —— 也就是说那条规则
+//   当时只写在代码里、没有任何东西拦着它被改回去。按 AGENTS.md §13（每条新机制必须带
+//   「故意改坏 ⇒ 必红」的用例），这里补上。
+//   ★ 洞是什么：`materializeSelection` 返回的 `packages` 是「**整组常驻的包名**」，
+//     而前缀组的组名是**前缀原文**（`web_`）不是包名 ⇒ 一旦漏进 `packages`，
+//     就等于凭空编了一个叫 `web_` 的包（目前无用户可见损害 —— 写回配置只写 hiddenTools，
+//     但口径已经错了，下游谁把 packages 当包名用就会踩到）。
+//   ★ 判据（不依赖任何手写清单）：`packages` 里**既不许有前缀名**，**也不许有 `__prefix__:` 开头项**。
+//   ★ 变异 M11 把那一行换成注释 ⇒ 本断言当场变红（已接进上面的变异框架，不是手工跑一次）。
+{
+  const t16PrefixSelection = materializeSelection({ groups: t16GroupsPrefix }, { hiddenTools: [] });
+  const t16PrefixPkgList = Array.isArray(t16PrefixSelection?.packages) ? t16PrefixSelection.packages : [];
+  const t16PrefixNames = t16Pg.map((g) => g.prefix);
+  const t16Leaked = t16PrefixPkgList.filter((pkg) => t16PrefixNames.includes(pkg)
+    || String(pkg).startsWith('__prefix__:'));
+  check(
+    '⑳.8 前缀组**不进 materializeSelection 的 packages**（那份是包名清单，把 `web_` 塞进去就是编了一个不存在的包）',
+    t16Leaked.length === 0 && t16PrefixPkgList.length === 0,
+    '[](空数组)',
+    JSON.stringify(t16PrefixPkgList),
+  );
+}
 
 finish('verify-settings-groups');
