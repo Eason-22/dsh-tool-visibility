@@ -26,6 +26,7 @@ import {
   registerSettingsRoute,
   buildProvenance,
   resolveSnapshotDir,
+  createPluginInstanceId,
 } from '../lib/settings-route.js';
 import { LOCAL_CONFIG_KEYS } from '../lib/policy.js';
 import {
@@ -56,10 +57,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// ★★ 2026-12-14（t10，F4）：实例标识的**真实形状**是 `<pid>@<启动时刻>#<序号>` ——
-//   快照的「那份属于谁 / 那个实例还在不在」判据要靠它（pid 与启动时刻）。
-//   ⇒ 自检里也用**这个形状**：同一个 pid + **另一个**启动时刻 ⇒ 「上一个模块实例」
-//     ⇒ 已经没了 ⇒ 本实例可以接手那份快照（否则上一条自检写的快照会挡住这一条）。
+// ★★ 2026-12-14（t10，F4；t21 同步口径）：实例标识的**真实形状**是 `<pid>@<启动时刻>#<序号>` ——
+//   快照的「那份属于谁」判据靠 pid；**年龄**只在「不是本进程」时参与
+//   （见 isForeignInstanceAlive 的注释：同 pid ⇒ 可接手是**决定**，不看启动时刻）。
+//   ⇒ 自检里也用**这个形状**：同一个 pid（哪怕启动时刻/序号不同）⇒ 「本进程的上一代实例」
+//     ⇒ 可以接手那份快照（否则上一条自检写的快照会挡住这一条）。
 const TEST_INSTANCE = (seq = 1) => `${process.pid}@2026-12-14T00:00:00.000Z#${seq}`;
 /** 另一个**进程**写的（pid 不同）—— 用来演「两个实例共用一个 dataDir」。 */
 const FOREIGN_PROCESS_INSTANCE = (seq = 1, at = new Date().toISOString()) => `999999@${at}#${seq}`;
@@ -1488,25 +1490,43 @@ async function runNameListMutations() {
         run: () => { fs.writeFileSync(routeFile2, noHostPrefixExemption, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
       });
       // ★★★ 2026-12-14（t10，F4）：两个实例共用一个 dataDir 时的「不互相覆盖」。
-      //   ③ 总覆盖（不管那个实例还在不在）⇒ 每次 GET 都写盘 ⇒ ⑯-S3 必红。
+      //   ③ 总覆盖（连**别的 pid** 还新鲜的那份也盖掉）⇒ 每次 GET 都写盘 ⇒ ⑯-S3 必红。
       const alwaysOverwrite = routePristine2.replace(
         '        if (isForeignInstanceAlive(foreignId, { probe: options.isForeignInstanceAlive, ageMs, maxAgeMs: SNAPSHOT_MAX_AGE_MS })) {',
         '        if (false) { // 变异：总覆盖',
       );
       results.push({
-        name: '⑯-M2 t10-F4：总覆盖别的实例那份快照（两个实例共用 dataDir ⇒ 每次 GET 都写盘）',
+        name: '⑯-M2 t10-F4：总覆盖别的进程那份快照（两个实例共用 dataDir ⇒ 每次 GET 都写盘）',
         applied: alwaysOverwrite !== routePristine2,
         run: () => { fs.writeFileSync(routeFile2, alwaysOverwrite, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
       });
-      //   ④ 永不接手（那个实例早就退了也不接）⇒ 那份文件永远轮不到本实例写 ⇒ ⑯-S5 必红。
+      //   ④ 永不接手（**别的 pid** 那份早就过期了也不接）⇒ 那份文件永远轮不到本实例写 ⇒ ⑯-S5 必红。
       const neverTakeOver = routePristine2.replace(
         '        if (isForeignInstanceAlive(foreignId, { probe: options.isForeignInstanceAlive, ageMs, maxAgeMs: SNAPSHOT_MAX_AGE_MS })) {',
         '        if (true) { // 变异：永不接手',
       );
       results.push({
-        name: '⑯-M2 t10-F4b：那份 foreign 快照过期了也不接手（永远轮不到本实例写）',
+        name: '⑯-M2 t10-F4b：别的进程那份 foreign 快照过期了也不接手（永远轮不到本实例写）',
         applied: neverTakeOver !== routePristine2,
         run: () => { fs.writeFileSync(routeFile2, neverTakeOver, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+      // ★★★ 2026-12-14（t21，复核 t15-F2）：把「同 pid ⇒ 可接手」改回**比启动时刻** ⇒
+      //   同 pid 的上一实例（启动时刻与本模块相同、只差序号）被判「还活着」⇒ 新实例不敢接手
+      //   ⇒ ⑯-S6 必红。★ 这是「改回去就红」的锁定：它是**决定**（同进程读的是同一份工具表），
+      //   不是 bug —— 别按「两个实例不该互相覆盖」的直觉改回来。
+      //   ★ 锚点带上后面三行（老口径那句注释）⇒ 只命中「同一个 pid」那个分支的 return，
+      //     不会误改 `if (ageMs === null) return false;`。
+      const samePidBranch = '      return false;\n    }\n  }\n'
+        + '  // 别的进程（或形状看不出来）⇒ 按年龄判：新鲜的当它还活着，过期的当它没了。';
+      const startupCompareBack = routePristine2.replace(
+        samePidBranch,
+        '      return raw.slice(at + 1, raw.indexOf(\'#\') > 0 ? raw.indexOf(\'#\') : raw.length) === PLUGIN_MODULE_LOADED_AT; // 变异：改回「比启动时刻」\n    }\n  }\n'
+          + '  // 别的进程（或形状看不出来）⇒ 按年龄判：新鲜的当它还活着，过期的当它没了。',
+      );
+      results.push({
+        name: '⑯-M2 t21-F2：把「同 pid ⇒ 可接手」改回**比启动时刻**（同 pid 的上一实例又变成「还活着」）',
+        applied: routePristine2.split(samePidBranch).length - 1 === 1 && startupCompareBack !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, startupCompareBack, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
       });
       // ★★★ 同一单的另一头：把剪枝判据放宽成「**扫不动**（unknown）也剪」⇒
       //   真工具被误杀 ⇒ ⑲.6b 必红。
@@ -2361,7 +2381,8 @@ check('⑯.17 ★★★ 快照里**没有配置值**（配置一律现问宿主 
   // ── ⑯-S3：混入**别的实例**的数据 ⇒ 丢弃（不参与渲染）**且不覆盖它**
   //   ★★★ 2026-12-14（t10，F4）：两个实例共用同一个 dataDir 时（桌面 + 本机 dsh web），
   //     互相判 foreign ⇒ 谁写谁把它盖掉 ⇒ **每次 GET 都写盘**（稳态零写入被打破）。
-  //   ⇒ 那份**还新鲜**（= 写它那个实例 presumed 还活着）⇒ **本实例不覆盖它**。
+  //   ⇒ **别的 pid** 且那份**还新鲜**（= 那个进程 presumed 还活着）⇒ **本实例不覆盖它**。
+  //   ★ 同 pid 的上一实例**不**走这条（必须接手）—— 见 isForeignInstanceAlive 的注释与 ⑯-S6。
   const foreignSnapshot = {
     version: 3,
     instanceId: FOREIGN_PROCESS_INSTANCE(1),
@@ -2406,7 +2427,7 @@ check('⑯.17 ★★★ 快照里**没有配置值**（配置一律现问宿主 
     }),
   );
 
-  // ── ⑯-S5：那份 foreign 快照**过期**了 ⇒ 接管（写它那个实例 presumed 已退出） ──
+  // ── ⑯-S5：**别的 pid** 写的那份 foreign 快照**过期**了 ⇒ 接管（那个进程 presumed 已退出） ──
   const staleForeignSnapshot = {
     version: 3,
     instanceId: FOREIGN_PROCESS_INSTANCE(2, new Date(Date.now() - 30 * 60 * 1000).toISOString()),
@@ -2441,6 +2462,55 @@ check('⑯.17 ★★★ 快照里**没有配置值**（配置一律现问宿主 
     JSON.stringify({ fromSnapshot: staleBody.fromSnapshot, instanceId: takenOverBody.instanceId }),
     JSON.stringify({ fromSnapshot: staleBody.fromSnapshot, instanceId: takenOverBody.instanceId }),
   );
+
+  // ── ⑯-S6（t21，复核 t15-F2）：**同一个 pid 的上一实例** ⇒ **必须接手**（新鲜也不等） ──
+  //   ★ 这是**决定，不是 bug**（理由见 lib/settings-route.js 里 isForeignInstanceAlive 的注释）：
+  //     同进程里的几条线（设置路由 / 统计路由 / 插件被换掉后的新模块实例 / 自检里多次注册）
+  //     读的是**同一份工具表** ⇒ 抢同一份快照没有数据风险；
+  //     反倒「启动时刻不同 ⇒ 判它还活着」会让新实例一直不敢写（等 5 分钟过期 ⇒ 首屏走慢路径）。
+  //   ★ 夹具特意用「**本模块真实启动时刻** + 同一个 pid + 另一个序号」：
+  //     这正是老口径（只比 pid + 启动时刻）会判「还活着」、新口径必须接手的那个组合。
+  //     那份快照写的是**刚刚**（新鲜）—— 年龄不参与这个判断。
+  //   ★ 变异 ⑯-M2 t21-F2 把它改回「比启动时刻」⇒ 这条当场变红（改回去 = 红）。
+  {
+    const ownId = createPluginInstanceId();
+    const ownStartedAt = ownId.slice(ownId.indexOf('@') + 1, ownId.lastIndexOf('#'));
+    const SAME_PROCESS_PREV = `${process.pid}@${ownStartedAt}#999`;
+    const samePidSnapshot = {
+      version: 3,
+      instanceId: SAME_PROCESS_PREV,
+      configKey: '{}',
+      ownership: { hostToolNames: ['same_pid_previous_tool'], tools: {} },
+      provenance: null,
+      restrictableNames: [],
+      unrestrictableNames: [],
+      namesSource: 'live',
+      at: new Date().toISOString(),   // ★ 刚刚写的（新鲜）：同 pid 的接手与年龄无关
+    };
+    fs.writeFileSync(snapshotPath, JSON.stringify(samePidSnapshot), 'utf8');
+    const samePidRoute = registerSettingsRoute({
+      ctx: makeHost({ toolNames: LIVE_TOOLS }).ctx,
+      current: {},
+      packageName: 'dsh-tool-visibility',
+      dataDir: FIXTURE_DIR,
+      instanceId: TEST_INSTANCE(7),
+      getOwnership: () => FAKE_LIVE,
+    });
+    const samePidReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings' });
+    const samePidRes = makeRes();
+    samePidRoute.handler(samePidReq, samePidRes);
+    await tick();
+    const samePidBody = samePidRes.json();
+    const samePidAfter = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
+    check('⑯-S6 ★★★ **同一个 pid 的上一实例**（同启动时刻、只差序号）⇒ 本实例**必须接手**'
+      + '（同进程读的是同一份工具表；年龄不参与这个判断 —— 这是决定，不是 bug）',
+      samePidBody.fromSnapshot !== true
+        && !(samePidBody.ownership?.hostToolNames || []).includes('same_pid_previous_tool')
+        && samePidAfter.instanceId === TEST_INSTANCE(7),
+      JSON.stringify({ fromSnapshot: samePidBody.fromSnapshot, instanceId: samePidAfter.instanceId }),
+      JSON.stringify({ fromSnapshot: samePidBody.fromSnapshot, instanceId: samePidAfter.instanceId }),
+    );
+  }
 
   // ── ⑯-S4：静态 —— 没有「多槽」那套，且快照**只有一处**直接读 ──
   const routeSource = fs.readFileSync(path.join(REPO, 'lib', 'settings-route.js'), 'utf8');
