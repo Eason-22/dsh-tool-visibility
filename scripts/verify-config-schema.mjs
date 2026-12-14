@@ -147,6 +147,9 @@ export const VOLATILE_FIELDS = Object.freeze([
 export const PLAIN_FIELDS = Object.freeze([
   'dataDir', 'packageOverrides',
   'mainAgentHidden', 'packageResident',
+  // ★ 2026-12-14（t20）：能力目录的 token 预算。**刻意不进设置页表单** ——
+  //   它是给高级用户手改配置的旋钮（改大了上下文变贵），不该在页面上被顺手拨到。
+  'catalogTokenBudget',
 ]);
 
 const leaves = Object.entries(Config?.dict ?? {});
@@ -156,7 +159,7 @@ const notVolatile = leaves.filter(([, leaf]) => leaf?.meta?.volatile !== true).m
 check('表里的 5 个字段都带 .volatile()',
   VOLATILE_FIELDS.every((key) => actualVolatile.includes(key)),
   `实际带 volatile：${actualVolatile.join(', ')}`);
-check('表里的 4 个字段都不带 .volatile()（它们不进宿主表单）',
+check('表里的 5 个字段都不带 .volatile()（它们不进宿主表单）',
   PLAIN_FIELDS.every((key) => notVolatile.includes(key)),
   `实际不带 volatile：${notVolatile.join(', ')}`);
 check('带 volatile 的字段集合恰好等于表里的 5 个（不多不少）',
@@ -281,7 +284,7 @@ check('进表单的字段 = 表里的 5 个 volatile 字段（不多不少）',
   && formKeys.length === VOLATILE_FIELDS.length
   && VOLATILE_FIELDS.every((key) => formKeys.includes(key)),
   `volatileForm 保留：${JSON.stringify(formKeys)}`);
-check('不带 volatile 的 6 个字段确实被 volatileForm 滤掉（刻意藏起来）',
+check('不带 volatile 的 5 个字段确实被 volatileForm 滤掉（刻意藏起来）',
   expectedOut.every((key) => notInForm.includes(key)) && unexpectedOut.length === 0,
   `被滤掉：${notInForm.join(', ')}｜不该被滤掉却没了：${unexpectedOut.join(', ')}`);
 

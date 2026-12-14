@@ -47,11 +47,14 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+import { estimateTokens } from '../lib/policy.js';
+
 import {
   fallbackCatalog,
   buildOverviewGroups,
   buildListDetail,
   buildCapabilityCatalog,
+  CATALOG_TOKEN_BUDGET,
   filterPoolByPackage,
   matchRow,
   tokenizeForSearch,
@@ -199,6 +202,21 @@ const MUTATIONS = [
     comment: '  return `${name}：一句手写的说明`;',
     expect: '每条工具那一行 = 名字 + 它自己定义里的说明',
   },
+  {
+    // ★ 2026-12-14（t20）：预算整段失效（= 全量展开）⇒ 「没超预算」那条必须当场红。
+    name: 'M8 去掉 token 预算（2026-12-14 t20 补的）',
+    needle: '  const budget = Number.isInteger(budgetRaw) && budgetRaw > 0 ? budgetRaw : CATALOG_TOKEN_BUDGET;',
+    comment: '  const budget = 1e9;',
+    expect: '整段**真的**没超预算',
+  },
+  {
+    // ★ 2026-12-14（t20）：只展开前两条（= 「展开一半」那种误导）⇒ 「没有半截组」必须当场红。
+    name: 'M9 组里只展开一半（2026-12-14 t20 补的）',
+    needle: '  const expandedLines = (block) => [block.header, ...block.names.map((name) => `  - ${toolCatalogLine(name, describe)}`)];',
+    comment: '  const expandedLines = (block) => [block.header, ...block.names.slice(0, 2).map((name) => `  - ${toolCatalogLine(name, describe)}`)];',
+    expect: '没有半截组',
+  },
+
 ];
 
 /**
@@ -634,6 +652,82 @@ check('实现里没有任何「这台机器才有的组名/前缀」（换台没
   if (present.length > 0) console.log(`      （命中：${present.join('、')}）`);
   return present.length === 0;
 });
+
+/* ═══════════════ 五-f 目录 token 预算 + 超预算**整组**折叠（2026-12-14 t20） ═══════════════
+ *
+ * 用户拍板：整段目录设 token 预算（参考 MiniMax Code 约 2000）；预算不够时**整组折叠** ——
+ * 一个组要么整组全展开、要么整组只给数量/名字，**绝不许「展开一半」**：
+ * 那会让模型以为被截掉的那些工具不存在，比不列更糟（它们明明能用代理调）。
+ */
+console.log('');
+console.log('五-f、目录 token 预算：超预算按**整组**折叠，不许出现半截');
+
+/** 造一份「一个巨大包 + 一个小包」的夹具（全是假名字，不碰任何真工具）。 */
+function bigFixture() {
+  const owners = {};
+  for (let i = 0; i < 120; i += 1) owners[`zz_big_tool_${i}`] = 'zz-pkg-big';
+  owners.zz_small_one = 'zz-pkg-small';
+  owners.zz_small_two = 'zz-pkg-small';
+  return owners;
+}
+const BIG_OWNERS = bigFixture();
+const BIG_NAMES = Object.keys(BIG_OWNERS);
+const bigDescribe = (name) => `A long English description that eats budget for ${name}.`;
+const bigBuild = (budget) => buildCapabilityCatalog(
+  BIG_NAMES,
+  (name) => BIG_OWNERS[name],
+  bigDescribe,
+  budget === undefined ? {} : { tokenBudget: budget },
+);
+const tokenOf = (text) => estimateTokens(text.length);
+
+/** 每组「明细行」（`  - 名：说明`）有几条 —— 用来验「整组」不变式。 */
+function detailCountPerGroup(text) {
+  const out = [];
+  let cur = null;
+  for (const line of text.split('\n')) {
+    if (line.startsWith('- ') || line.startsWith('未归属')) {
+      cur = { header: line, details: 0 };
+      out.push(cur);
+      continue;
+    }
+    if (cur && line.startsWith('  - ')) cur.details += 1;
+  }
+  return out;
+}
+const bigCounts = (text) => JSON.stringify(detailCountPerGroup(text).map((g) => [g.header.slice(0, 26), g.details]));
+
+const budgetFull = bigBuild(1000000);
+check('五-f.1 夹具立住：给足预算时**全部**组都整组展开（120 个工具全有明细行）', () => (
+  detailCountPerGroup(budgetFull).reduce((n, g) => n + g.details, 0) === BIG_NAMES.length
+));
+
+const budgetTight = bigBuild(400);
+check('五-f.2 预算 400 ⇒ 整段**真的**没超预算（用实现同一个 estimateTokens 复算）', () => (
+  tokenOf(budgetTight) <= 400
+));
+check('五-f.3 ★★★ 超预算时**没有半截组**（每组的明细行数 = 0 或 = 组内工具数）', () => (
+  detailCountPerGroup(budgetTight).every((g) => {
+    const m = /（(\d+) 个）/.exec(g.header);
+    const size = m ? Number(m[1]) : 0;
+    return g.details === 0 || g.details === size;
+  })
+));
+check('五-f.4 巨大的那个组被**整组**折叠（0 条明细），小组仍然整组展开（2 条明细）', () => (
+  detailCountPerGroup(budgetTight).some((g) => g.header.includes('zz-pkg-big') && g.details === 0)
+    && detailCountPerGroup(budgetTight).some((g) => g.header.includes('zz-pkg-small') && g.details === 2)
+));
+check('五-f.5 折叠了就要**说出来**（模型得知道目录不是全部，回去查清单）', () => (
+  /为省篇幅：/.test(budgetTight) && /tool_visibility_list/.test(budgetTight)
+));
+check('五-f.6 预算常量默认 2000（可被配置项 catalogTokenBudget 覆盖）', () => (
+  CATALOG_TOKEN_BUDGET === 2000
+));
+check('五-f.7 不给预算 ⇒ 用默认 2000（不是「不限」）', () => (
+  // 夹具 122 个工具约 3.1k token ⇒ 默认预算下**必定**有组被折叠。
+  detailCountPerGroup(bigBuild(undefined)).some((g) => g.details === 0)
+));
+
 
 /* ═══════════════ 五-c 能力说明截断不切断单词（2026-12-11 审查员发现） ═══════════════ */
 
