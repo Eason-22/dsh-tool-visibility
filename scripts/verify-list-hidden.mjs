@@ -224,23 +224,37 @@ const MUTATIONS = [
     //   五-e.1 必须当场变红（旧断言只抽 zz_ 形态 ⇒ 当时塞了照样绿）。
     //   ★ 这条就是复核者那个洞的反面：现在目录里出现任何夹具外的名字都会被逐行抓出来。
     name: 'M10 往目录输出里塞一条夹具外的工具名（vault_apply，2026-12-14 t31 补的）',
-    needle: "  return lines.join('\\n');",
-    comment: "  return lines.join('\\n') + '\\n  - vault_apply：夹具外名字塞进来'; // 变异：塞一条夹具外的工具名",
+    needle: "  if (plan.folded === 0 && plan.omitted.length === 0) return plan.out.join('\\n');",
+    comment: "  if (plan.folded === 0 && plan.omitted.length === 0) return plan.out.join('\\n') + '\\n  - vault_apply：夹具外名字塞进来'; // 变异：塞一条夹具外的工具名",
     expect: '夹具外的名字：vault_apply',
   },
 
   {
-    // ★ 2026-12-15（t34 F1）：把「整组不列」的那组**又算进** folded ⇒ 同一个组数两遍（旧 bug）
+    // ★ 2026-12-15（t34 F1 → t36 改了实现）：把被省略的组又算进 folded ⇒ 同一个组数两遍
     name: 'M11 同一个组数两遍（t34 F1 补的）',
-    needle: '    if (!placed) omittedCount += 1;',
-    comment: '    if (!placed) { foldedCount += 1; omittedCount += 1; }',
+    needle: '    plan.out.push(noticeLine(plan.folded, plan.omitted.map((b) => b.label)));',
+    comment: '    plan.out.push(noticeLine(plan.folded + plan.omitted.length, plan.omitted.map((b) => b.label)));',
     expect: '绝不重复计数',
   },
   {
-    // ★ 2026-12-15（t34 F2）：不预留末尾提示的开销 ⇒ 提示行把整段顶出预算（旧 bug）
-    name: 'M12 提示行不计预算（t34 F2 补的）',
-    needle: '  const reserve = N > 0 ? noticeLine(N, N).length + 1 : 0;   // +1 = 它前面那个换行',
-    comment: '  const reserve = 0;',
+    // ★ 2026-12-15（t34 F2 → t36 改成按需预留）：无条件预留 ⇒ 刚好够全展开的预算被无谓挤掉
+    name: 'M12 无条件扣 reserve（t36 改实现后的 F2 回归线）',
+    needle: '  let plan = layout(0);\n  if (plan.folded === 0 && plan.omitted.length === 0) return plan.out.join(\'\\n\');',
+    comment: '  let plan = layout(worstNoticeChars);',
+    expect: '不扣 reserve',
+  },
+  {
+    // ★ 2026-12-15（t36 F1）：省略的组**不点名**（旧版只写「1 个组整个省略」）
+    name: 'M14 省略的组不点名（t36 F1 补的）',
+    needle: '    plan.out.push(noticeLine(plan.folded, plan.omitted.map((b) => b.label)));',
+    comment: '    plan.out.push(noticeLine(plan.folded, []));',
+    expect: '点名',
+  },
+  {
+    // ★ 2026-12-15（t36 F1）：点名了但**没把名单算进预留** ⇒ 提示行把整段顶出预算
+    name: 'M15 点名名单不计入预留（t36 F1 补的）',
+    needle: '  const worstNoticeChars = N > 0 ? noticeLine(N, blocks.map((b) => b.label)).length + 1 : 0;',
+    comment: '  const worstNoticeChars = N > 0 ? noticeLine(N, []).length + 1 : 0;',
     expect: '硬上限',
   },
   {
@@ -880,14 +894,20 @@ check('五-f.11 预算低于地板 ⇒ 输出就是保底那三行（头部两�
     && tokenOf(floorText) === FLOOR
     && bigBuild(FLOOR + 30) !== floorText;
 });
-check('五-f.12 地板以下超出的最大 token 数有界（≤ 60）—— 不属于「硬上限」的部分要说得出来', () => {
+check('五-f.12 地板以下超出的最大 token 数有界（< 地板值）—— 不属于「硬上限」的部分要说得出来', () => {
   let worst = 0;
   for (let b = 1; b < FLOOR; b += 1) {
     const tok = tokenOf(bigBuild(b));
     worst = Math.max(worst, tok - b);
   }
-  return worst <= 60;
+  return worst > 0 && worst < FLOOR;
 });
+
+/** 扫预算找一个满足条件的预算（返回 -1 = 没找到）—— 不写死 106/74 这类会随实现漂的数字。 */
+function findBudget(pred, max = 1500) {
+  for (let b = 1; b <= max; b += 1) if (pred(b)) return b;
+  return -1;
+}
 
 /* ── F3（t34）：前缀组也受「整组」约束，且组大小真的被解析出来 ── */
 
@@ -906,20 +926,34 @@ check('五-f.14 前缀组同样「要么全展开、要么只给数量」：扫�
   if (offenders.length > 0) throw new Error(`半截/解析失败：${JSON.stringify(offenders.slice(0, 5))}`);
   return true;
 });
-check('五-f.15 前缀组三档都真实可达（展开 / 只给名字 / 只给数量）—— 不是只有展开一种', () => {
+check('五-f.15 前缀组三档都真实可达（展开 / 只给名字 / 只给数量）—— 不是只有展开一种（扫预算，不写死）', () => {
   const seen = new Set();
-  for (const b of [1000000, 700, 106]) seen.add(tierOf(groupInfo(bigBuild(b)).find((x) => x.header.includes('按前缀归并'))));
+  for (let b = 1; b <= 1500; b += 1) {
+    const g = groupInfo(bigBuild(b)).find((x) => x.header.includes('按前缀归并'));
+    if (g) seen.add(tierOf(g));
+  }
+  seen.add(tierOf(groupInfo(bigBuild(1000000)).find((x) => x.header.includes('按前缀归并'))));
   return seen.has('expanded') && seen.has('names') && seen.has('hint');
 });
 
 /* ── F4（t34）：指引按组类型给 —— 前缀组没有包名，不许叫它「按包名查」 ── */
 
 check('五-f.16 ★★ 前缀组折到「只给数量」时，指引说的是**前缀**、不是「包名」', () => {
-  const g = groupInfo(bigBuild(106)).find((x) => x.header.includes('按前缀归并'));
-  return !!g && g.hint !== '' && g.hint.includes('前缀') && !g.hint.includes('包名');
+  const b = findBudget((x) => {
+    const g = groupInfo(bigBuild(x)).find((y) => y.header.includes('按前缀归并'));
+    return !!g && g.hint !== '';
+  });
+  if (b < 0) return false;
+  const g = groupInfo(bigBuild(b)).find((x) => x.header.includes('按前缀归并'));
+  return !!g && g.hint.includes('前缀') && !g.hint.includes('包名');
 });
 check('五-f.17 包组折到「只给数量」时，指引仍说「按包名查」（该有的没丢）', () => {
-  const g = groupInfo(bigBuild(74)).find((x) => x.header.includes('zz-pkg'));
+  const b = findBudget((x) => {
+    const g = groupInfo(bigBuild(x)).find((y) => y.header.includes('zz-pkg'));
+    return !!g && g.hint !== '';
+  });
+  if (b < 0) return false;
+  const g = groupInfo(bigBuild(b)).find((x) => x.header.includes('zz-pkg'));
   return !!g && g.hint.includes('按包名');
 });
 check('五-f.18 末尾提示不写「<包名>」（被折叠的可能是前缀组 / 孤立名，它们没有包名）', () => {
@@ -943,6 +977,64 @@ check('五-f.19 三类组都真的会落进「省篇幅」的某一档（大包/
   }
   return sawFoldedOrOmittedPrefix && sawFoldedOrOmittedPackage;
 });
+
+
+/* ── F1/F2（t36，t35 复核的两条 low）：省略要点名 / reserve 按需扣 ── */
+
+/** 夹具里三个组的 label（被省略时提示里点名的就是这些）。 */
+const BIG_LABELS = ['zz-pkg-big', 'zz-pkg-small', '前缀组 zzpfx_'];
+/** 提示里「整个省略（…）」括号里列出来的名字。 */
+function omittedLabelsIn(text) {
+  const line = text.split('\n').find((l) => l.startsWith('（为省篇幅：')) || '';
+  const m = /整个省略（([^）]*)）/.exec(line);
+  return m ? m[1].split('、') : [];
+}
+/** 按实际输出算：哪些 label 对应的组**没出现在目录里**（= 被整个省略）。 */
+function expectedOmitted(text) {
+  return BIG_LABELS.filter((label) => {
+    if (label === 'zz-pkg-big') return !text.includes('- zz-pkg-big（');
+    if (label === 'zz-pkg-small') return !text.includes('- zz-pkg-small（');
+    return !text.includes('按前缀归并：zzpfx_（');
+  });
+}
+
+const BIG_FULL = bigBuild(1000000);
+const FULL_NEED = tokenOf(BIG_FULL);
+
+check('五-f.20 [t36 F2] 预算**刚好够全展开**时不扣 reserve：输出就是全展开那版、没有提示行', () => (
+  bigBuild(FULL_NEED) === BIG_FULL && !/为省篇幅/.test(bigBuild(FULL_NEED))
+));
+check('五-f.21 [t36 F2] 比「刚好够」少 1 个 token ⇒ 才开始折叠并出现提示（边界没被 reserve 前移）', () => (
+  bigBuild(FULL_NEED - 1) !== BIG_FULL && /为省篇幅/.test(bigBuild(FULL_NEED - 1))
+));
+check('五-f.22 [t36 F1] ★★ 被「整个省略」的组**点名**：扫预算 1..900，凡提示里有省略计数 ⇒ 括号里的名字 == 实际被省略的那几个组', () => {
+  const bad = [];
+  let sawOmitted = 0;
+  for (let b = 1; b <= 900; b += 1) {
+    const text = bigBuild(b);
+    const expected = expectedOmitted(text);
+    const named = omittedLabelsIn(text);
+    const n = noticeCounts(text);
+    if (expected.length !== n.omitted) bad.push([b, 'count', n.omitted, expected.length]);
+    if (named.slice().sort().join('|') !== expected.slice().sort().join('|')) bad.push([b, 'names', named, expected]);
+    if (expected.length > 0) sawOmitted += 1;
+  }
+  if (bad.length > 0) throw new Error(`省略点名对不上：${JSON.stringify(bad.slice(0, 5))}`);
+  return sawOmitted > 0;   // 不能是空转（这个夹具里真的有被省略的预算）
+});
+check('五-f.23 [t36 F1] 点名的是**真名字**：至少一个预算的提示里出现夹具的组名（不是「某组」）', () => {
+  for (let b = 1; b <= 200; b += 1) {
+    const named = omittedLabelsIn(bigBuild(b));
+    if (named.length > 0) return named.every((x) => BIG_LABELS.includes(x));
+  }
+  return false;
+});
+check('五-f.24 [t36 F1] 硬上限在**点名之后**仍然成立：预算 FLOOR..900 每个值最终估算 ≤ 预算，且地板跟着提示一起变长仍 ≤ 80', () => (
+  FLOOR <= 80 && (() => {
+    for (let b = FLOOR; b <= 900; b += 1) if (tokenOf(bigBuild(b)) > b) return false;
+    return true;
+  })()
+));
 
 
 /* ═══════════════ 五-c 能力说明截断不切断单词（2026-12-11 审查员发现） ═══════════════ */
