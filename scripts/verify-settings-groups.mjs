@@ -175,6 +175,14 @@ const MUTATIONS = [
     //     （group.unremovable），不再依赖 groupIsAllUnrestrictable。
     expect: '⑨.8 整组都是🟡时组头底下写清了原因 —— 期望 页面里有那句话，实际',
   },
+  // ★★★ 2026-12-14（t10，F3）：组头两段文字之间的分隔符。
+  //   注释掉它 ⇒ 「已勾 n」与「共 N 个」连成一句 ⇒ ⑨.12 当场变红。
+  {
+    name: 'M10 组头里「已勾 n」与「共 N 个」之间的分隔符',
+    needle: "            unremovable ? el('span', {}, '·') : null,\n",
+    comment: '            /* 变异：这一行已删 */\n',
+    expect: '⑨.12 组头里「已勾 n」与「共 N 个」之间**有分隔符**（不然连成「次调用共 3 个」一句） —— 期望 组头第二行里有「·共 N 个」，实际',
+  },
   {
     name: 'M9 搜索时又排一遍（把「套快照」换成「按筛过的组重算」）',
     // ★ 2026-12-09（t10 / F2，验收人指出）：这条变异就是「搜索时会重排」那个 bug 本身 ——
@@ -409,11 +417,17 @@ function inputTag(html, kind, id) {
  * ★ 为什么单独写一个：组头那一行是扁平的 HTML 串 ⇒ 光看全文分不清
  *   「已勾 2」是哪个组的（一个页面里有好几个组）⇒ 必须**从那个组的 input 往后找**。
  */
-function groupCheckedCount(html, groupId) {
+function groupMetaAfterInput(html, groupId) {
   const tag = inputTag(html, 'group', groupId);
-  if (!tag) return null;
-  const after = String(html).slice(String(html).indexOf(tag) + tag.length, String(html).indexOf(tag) + tag.length + 4000);
-  const m = after.match(/已勾 (\d+)/);
+  if (!tag) return '';
+  const at = String(html).indexOf(tag) + tag.length;
+  const after = String(html).slice(at, at + 4000);
+  const meta = after.match(/<div class="row-meta">([\s\S]*?)<\/div>/);
+  return meta ? meta[1].replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim() : '';
+}
+
+function groupCheckedCount(html, groupId) {
+  const m = groupMetaAfterInput(html, groupId).match(/已勾 (\d+)/);
   return m ? Number(m[1]) : null;
 }
 
@@ -1586,6 +1600,17 @@ check(
   lockedCheckedF2 === 2,
   2,
   String(lockedCheckedF2),
+);
+// ── ⑨.12（t10，F3）：组头里两段文字之间**必须有分隔符** ──
+//   ★ 症状：真机渲染成「已勾合计 2,052 次调用共 3 个：…」—— 「次调用」与「共 3 个」连成一句，
+//     读不出来那半句说的是什么。
+//   ★ 判据：「不可取消」那一组的组头第二行里，「共 N 个」前面**必须有** '·'。
+const lockedMetaF = groupMetaAfterInput(htmlF, LOCKED_GROUP_ID);
+check(
+  '⑨.12 组头里「已勾 n」与「共 N 个」之间**有分隔符**（不然连成「次调用共 3 个」一句）',
+  /·共 \d+ 个/.test(lockedMetaF) && !/已勾 \d+共/.test(lockedMetaF),
+  '组头第二行里有「·共 N 个」',
+  lockedMetaF || '（没读到组头第二行）',
 );
 check(
   '⑨.11 🔵 那一行没被误伤：没勾、没灰（用户仍能勾上）',

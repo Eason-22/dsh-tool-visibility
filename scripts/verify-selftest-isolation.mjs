@@ -146,6 +146,32 @@ console.log('  [变异] 已把假统计写进生产目录：' + prod);
 await new Promise((resolve) => setTimeout(resolve, 300));
 `;
 
+/**
+ * 变异模式第四种探针：**往生产统计文件里写一份「对不上隔离副本」的内容**（2026-12-14 t10 / F2）。
+ *
+ * ★ 为什么要有它：前三个探针都被「隔离副本比对」抓住（内容与自检在隔离目录里写出的**一模一样**）
+ *   ⇒ 它们证明的是**隔离基座**有效，证明不了「生产统计文件那条动态判红」是**承重**的。
+ *   这一份**故意对不上**（内容与隔离目录里写的任何字节都不一样）
+ *   ⇒ 隔离副本比对抓不住它 ⇒ **只有**「生产统计文件的内容变了 ⇒ 判红」那条能抓
+ *   ⇒ 它变红 = 那条判红真的在承重。
+ */
+const MUTATION_STATS_UNMATCHED_PROBE = `import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+// ★ 故意**不**往隔离目录写任何东西 ⇒ 隔离副本比对抓不到这一份。
+const prod = path.join(
+  os.homedir(),
+  '.dsh', 'storages', 'dsh-tool-visibility', 'stats-snapshot.json',
+);
+fs.writeFileSync(
+  prod,
+  JSON.stringify({ mock: 't10-mutation-stats-unmatched', at: new Date().toISOString(), n: Math.random() }),
+  'utf8',
+);
+console.log('  [变异] 已把一份对不上隔离副本的假统计写进生产目录：' + prod);
+await new Promise((resolve) => setTimeout(resolve, 300));
+`;
+
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 /**
@@ -211,6 +237,27 @@ function statsFileReadings(pass) {
           || before.mtimeMs !== after.mtimeMs
           || before.size !== after.size));
     return { file, before, after, changed };
+  });
+}
+
+/**
+ * **生产统计文件被污染了**（内容变了 / 出现 / 消失）—— 判红的第二条腿。
+ *
+ * ★ 2026-12-14（t10，F2）：这条以前只打印不判红 ⇒ 防线是「看着的」。
+ *   现在它**能判红**了 ⇒ 主路径与变异自测都走这一条（**同一个函数** ⇒ 同一份口径）。
+ *
+ * ★ 判「变了」看**内容**（sha256）+ 出现/消失，**不看 mtime**：
+ *   mtime 变了但字节一模一样 = 宿主把同样的内容又写了一遍 ⇒ 用户看到的数字没变
+ *   ⇒ 那不是污染（真机上就发生过：宿主把 stats-snapshot.json 重写了一遍，字节没变）。
+ *
+ * @param {object} pass runIsolationPass 的结果
+ * @returns {Array<{file: string, before: object|null, after: object|null}>}
+ */
+function statsPollutedFiles(pass) {
+  return statsFileReadings(pass).filter((item) => {
+    if (!item.before && !item.after) return false;
+    if (!item.before || !item.after) return true;          // 出现 / 消失
+    return item.before.sha256 !== item.after.sha256;        // 内容变了
   });
 }
 
@@ -374,7 +421,10 @@ async function runMutationCase(label, probeSource, probeName, restoreTargets) {
     try { fs.rmSync(probeDir, { recursive: true, force: true }); } catch { /* 忽略 */ }
   }
   const verdict = judgePollution(pass, events);
-  return { label, pass, events, verdict, restored: [...originals.keys()] };
+  // ★ 统计那条腿（t10 F2）：探针往生产统计文件里写的**对不上隔离副本**的内容，
+  //   隔离副本比对抓不住 ⇒ 只有这条能抓 ⇒ 它也得算「红」。
+  const statsRed = statsPollutedFiles(pass).map((item) => `生产统计文件 ${item.file} 的内容变了（与隔离副本对不上 ⇒ 只有统计这条腿能抓）`);
+  return { label, pass, events, verdict, statsRed, restored: [...originals.keys()] };
 }
 
 console.log('自检隔离 meta-check（机制 A）：跑完全部自检后，生产目录不能被自检塞进东西');
@@ -472,6 +522,9 @@ if (process.argv.includes('--fixtures')) {
     { label: '变异②：**覆盖**生产目录里已有的文件（老事故 F1 的形态）', source: MUTATION_OVERWRITE_PROBE, name: 'verify-mutation-overwrite.mjs', restore: ['stats-route-diag.json'] },
     // ★ 2026-12-14（t6 / 5.13）：专打**生产统计文件**（用户直接看得见的数字）。
     { label: '变异③：往**生产统计文件**里塞假读数（5.13 那条）', source: MUTATION_STATS_PROBE, name: 'verify-mutation-stats.mjs', restore: [STATS_SNAPSHOT_FILE] },
+    // ★ 2026-12-14（t10 / F2）：专打「生产统计文件内容变了 ⇒ 判红」那条
+    //   （探针**故意对不上**隔离副本 ⇒ 隔离基座抓不住它 ⇒ 只有那条能抓）。
+    { label: '变异④：往**生产统计文件**里写一份**对不上隔离副本**的内容（专打动态判红那条）', source: MUTATION_STATS_UNMATCHED_PROBE, name: 'verify-mutation-stats-unmatched.mjs', restore: [STATS_SNAPSHOT_FILE] },
   ];
   let allRed = true;
   for (const item of cases) {
@@ -479,13 +532,14 @@ if (process.argv.includes('--fixtures')) {
     console.log(`—— ${item.label} ——`);
     const result = await runMutationCase(item.label, item.source, item.name, item.restore);
     console.log(`  生产目录文件数：变异前 ${result.pass.before.size} 个 → 变异后 ${result.pass.after.size} 个`);
-    if (result.verdict.red.length === 0) {
+    if (result.verdict.red.length === 0 && result.statsRed.length === 0) {
       allRed = false;
       console.log('  【不过】没被判红 —— 隔离基座失效（这正是这条 meta-check 该抓住的）');
       continue;
     }
     console.log('  【预期变红】meta-check 抓住了：');
     for (const line of result.verdict.red) console.log(`    [不过] ${line}`);
+    for (const line of result.statsRed) console.log(`    [不过] ${line}`);
     console.log(`  （生产目录已还原：${result.restored.join('、')}）`);
   }
   console.log('');
@@ -566,13 +620,44 @@ if (verdict.red.length) {
   process.exit(1);
 }
 
+// ★★★ 2026-12-14（t10，F2）：**生产统计文件的内容变了 ⇒ 判红**。
+//   以前这一段只打印不判红 ⇒ 防线是「看着的」：真被污染了也照样 exit(0)（假绿）。
+//   ★ 为什么这 4 个文件可以一票否决：它们**只有插件运行时自己会写**
+//     （display-order / stats-snapshot / tool-usage-stats / legacy-stats；写入点只有
+//      「点统计」「点保存」两条路）⇒ 验证跑一轮之后它们的**内容**变了 ⇒ 就是验证写的。
+//   ★ 判「变了」看**内容**（sha256）+ 出现/消失，**不看 mtime**：
+//     mtime 变了但字节一模一样 = 宿主把同样的内容又写了一遍 ⇒ 用户看到的数字没变
+//     ⇒ 那不是污染（真机上就发生过：宿主 08:45 重写 stats-snapshot.json，字节没变）。
+//     ⇒ 只按 mtime 判红 = 会自己红、自己绿（比没有判据更糟）。
+const statsPolluted = statsPollutedFiles(pass);
+const statsTouchedOnly = statsReadings.filter((item) => item.changed && !statsPolluted.includes(item));
+if (statsTouchedOnly.length) {
+  console.log('');
+  console.log(`（信息）${statsTouchedOnly.length} 个生产统计文件只被重写了**同样的内容**`
+    + '（字节没变 ⇒ 用户看到的数字没变）⇒ 不判红：');
+  for (const item of statsTouchedOnly) console.log(`  （信息）${item.file}`);
+}
+if (statsPolluted.length) {
+  console.log('');
+  console.log('【不过】跑完一轮验证，**生产统计文件的内容变了** —— 验证/自动化不许写它们'
+    + '（用户直接看得见的那些数字；只有插件运行时自己会写）：');
+  for (const item of statsPolluted) {
+    const before = item.before
+      ? `sha256=${item.before.sha256.slice(0, 12)}… 体积=${item.before.size}`
+      : '（跑前没有这个文件）';
+    const after = item.after
+      ? `sha256=${item.after.sha256.slice(0, 12)}… 体积=${item.after.size}`
+      : '（跑后没有这个文件）';
+    console.log(`  [不过] ${item.file}：${before} → ${after}`);
+  }
+  console.log('');
+  console.log('结论：不通过');
+  process.exit(1);
+}
+
 console.log('');
 console.log(`结论：通过（跑完 ${pass.results.length} 条自检，生产目录没有新增/删除任何文件；`
   + `${verdict.hostChurn.length} 个文件的变化找不到本仓代码的痕迹（按宿主自己写的处理）；`
   + `隔离目录收到自检的写 ${pass.isolatedWriteTotal} 处；`
-  + `生产统计文件 ${STATS_FILES.length} 个里变了 ${statsChanged} 个）`);
-if (statsChanged > 0) {
-  console.log('（统计文件有变化的，看上面「生产统计文件」那一段的读数：'
-    + '能找到本仓代码的痕迹就说明自检污染了生产目录 —— 判红那一条会先报出来）');
-}
+  + `生产统计文件 ${STATS_FILES.length} 个里内容变了 ${statsPolluted.length} 个）`);
 process.exit(0);

@@ -18,6 +18,7 @@
  */
 
 import {
+
   SETTINGS_ROUTE_PATH,
   WRITABLE_KEYS,
   OWNERSHIP_FIELDS,
@@ -52,6 +53,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+// ★★ 2026-12-14（t10，F4）：实例标识的**真实形状**是 `<pid>@<启动时刻>#<序号>` ——
+//   快照的「那份属于谁 / 那个实例还在不在」判据要靠它（pid 与启动时刻）。
+//   ⇒ 自检里也用**这个形状**：同一个 pid + **另一个**启动时刻 ⇒ 「上一个模块实例」
+//     ⇒ 已经没了 ⇒ 本实例可以接手那份快照（否则上一条自检写的快照会挡住这一条）。
+const TEST_INSTANCE = (seq = 1) => `${process.pid}@2026-12-14T00:00:00.000Z#${seq}`;
+/** 另一个**进程**写的（pid 不同）—— 用来演「两个实例共用一个 dataDir」。 */
+const FOREIGN_PROCESS_INSTANCE = (seq = 1, at = new Date().toISOString()) => `999999@${at}#${seq}`;
+
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -1379,6 +1389,48 @@ async function runNameListMutations() {
         applied: ghostMutated !== routePristine2,
         run: () => { fs.writeFileSync(routeFile2, ghostMutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
       });
+      // ★★★ 2026-12-14（t10，复核 F1）：**卸载形态**的剪枝。
+      //   ① 去掉「归属包不在已安装清单里 ⇒ 剪」⇒ 卸载了的包它的工具又留在名单里 ⇒ ⑲.6c 必红。
+      const uninstallPrune = routePristine2.replace(
+        '    if (installed.size > 0 && !installed.has(pkg)) { out.add(tool); continue; }',
+        '    /* 变异：不按「不在已安装清单」剪 */',
+      );
+      results.push({
+        name: '⑯-M2 t10-F1：去掉「归属包**不在已安装清单** ⇒ 剪」（卸载了的包它的工具又当成存在）',
+        applied: uninstallPrune !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, uninstallPrune, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+      //   ② 把**宿主自带包**的工具也剪了 ⇒ 真机那 26 个会话层工具会被误杀 ⇒ ⑲.6d 必红。
+      const hostPrune = routePristine2.replace(
+        '    if (Object.prototype.hasOwnProperty.call(hostOwners, tool)) continue;',
+        '    /* 变异：宿主自带包的也剪 */',
+      );
+      results.push({
+        name: '⑯-M2 t10-F1b：把**宿主自带包**的工具也剪了（真机那 26 个会话层工具会被误杀）',
+        applied: hostPrune !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, hostPrune, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+      // ★★★ 2026-12-14（t10，F4）：两个实例共用一个 dataDir 时的「不互相覆盖」。
+      //   ③ 总覆盖（不管那个实例还在不在）⇒ 每次 GET 都写盘 ⇒ ⑯-S3 必红。
+      const alwaysOverwrite = routePristine2.replace(
+        '        if (isForeignInstanceAlive(foreignId, { probe: options.isForeignInstanceAlive, ageMs, maxAgeMs: SNAPSHOT_MAX_AGE_MS })) {',
+        '        if (false) { // 变异：总覆盖',
+      );
+      results.push({
+        name: '⑯-M2 t10-F4：总覆盖别的实例那份快照（两个实例共用 dataDir ⇒ 每次 GET 都写盘）',
+        applied: alwaysOverwrite !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, alwaysOverwrite, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+      //   ④ 永不接手（那个实例早就退了也不接）⇒ 那份文件永远轮不到本实例写 ⇒ ⑯-S5 必红。
+      const neverTakeOver = routePristine2.replace(
+        '        if (isForeignInstanceAlive(foreignId, { probe: options.isForeignInstanceAlive, ageMs, maxAgeMs: SNAPSHOT_MAX_AGE_MS })) {',
+        '        if (true) { // 变异：永不接手',
+      );
+      results.push({
+        name: '⑯-M2 t10-F4b：那份 foreign 快照过期了也不接手（永远轮不到本实例写）',
+        applied: neverTakeOver !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, neverTakeOver, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
       // ★★★ 同一单的另一头：把剪枝判据放宽成「**扫不动**（unknown）也剪」⇒
       //   真工具被误杀 ⇒ ⑲.6b 必红。
       const overPruneMutated = routePristine2.replace(
@@ -1743,7 +1795,7 @@ const firstPaintRoute = registerSettingsRoute({
   current: {},
   packageName: 'dsh-tool-visibility',
   dataDir: FIXTURE_DIR,
-  instanceId: 'dtv-first-paint',
+  instanceId: TEST_INSTANCE(1),
   getOwnership: () => FAKE_LIVE,
 });
 // 先现场重建一次（写快照）⇒ 紧接着的普通 GET 才是「快照秒回」这一路。
@@ -2005,8 +2057,9 @@ check('⑯.13b ★★ 保存后**写盘的不是旧值**（快照里不留配置
   '快照文件里出现了旧值');
 
 // ── ⑯.14：快照**按实例隔离**（F5 high） ─────────────────────────────────────
-const INSTANCE_A = 'dtv-instance-a';
-const INSTANCE_B = 'dtv-instance-b';
+// ★ 真实形状（pid@启动时刻#序号）—— 快照的「那个实例还在不在」判据要靠它（t10 F4）。
+const INSTANCE_A = TEST_INSTANCE(11);
+const INSTANCE_B = TEST_INSTANCE(12);
 const ownA = { ...FAKE_LIVE, hostToolNames: ['a_only_tool'] };
 const ownB = { ...FAKE_LIVE, hostToolNames: ['b_only_tool'] };
 const routeA = registerSettingsRoute({
@@ -2131,7 +2184,7 @@ check('⑯.17 ★★★ 快照里**没有配置值**（配置一律现问宿主 
     current: {},
     packageName: 'dsh-tool-visibility',
     dataDir: FIXTURE_DIR,
-    instanceId: 'dtv-steady-state',
+    instanceId: TEST_INSTANCE(2),
     getOwnership: () => FAKE_LIVE,
   });
   // ① 先现场重建一次（写一份快照）。
@@ -2197,7 +2250,7 @@ check('⑯.17 ★★★ 快照里**没有配置值**（配置一律现问宿主 
     current: {},
     packageName: 'dsh-tool-visibility',
     dataDir: FIXTURE_DIR,
-    instanceId: 'dtv-single-slot',
+    instanceId: TEST_INSTANCE(3),
     getOwnership: () => FAKE_LIVE,
   });
   // ★ 启动/加载时看到旧结构 ⇒ **直接删掉**（用户拍板：旧的删除，不留）。
@@ -2211,7 +2264,7 @@ check('⑯.17 ★★★ 快照里**没有配置值**（配置一律现问宿主 
   check('⑯-S2 ★★★ 旧的**多槽**快照文件 ⇒ 启动时删掉，并重建成**单份**（旧槽的数据不参与渲染）',
     deletedAtStartup
       && rebuiltBody.instances === undefined
-      && rebuiltBody.instanceId === 'dtv-single-slot'
+      && rebuiltBody.instanceId === TEST_INSTANCE(3)
       && singleResponse.fromSnapshot !== true
       && !(singleResponse.ownership?.hostToolNames || []).includes('legacy_slot_tool'),
     JSON.stringify({
@@ -2228,10 +2281,13 @@ check('⑯.17 ★★★ 快照里**没有配置值**（配置一律现问宿主 
     }),
   );
 
-  // ── ⑯-S3：混入**别的实例**的数据 ⇒ 丢弃 + 覆盖成本实例那份 ──
+  // ── ⑯-S3：混入**别的实例**的数据 ⇒ 丢弃（不参与渲染）**且不覆盖它**
+  //   ★★★ 2026-12-14（t10，F4）：两个实例共用同一个 dataDir 时（桌面 + 本机 dsh web），
+  //     互相判 foreign ⇒ 谁写谁把它盖掉 ⇒ **每次 GET 都写盘**（稳态零写入被打破）。
+  //   ⇒ 那份**还新鲜**（= 写它那个实例 presumed 还活着）⇒ **本实例不覆盖它**。
   const foreignSnapshot = {
     version: 3,
-    instanceId: 'dtv-foreign-instance',
+    instanceId: FOREIGN_PROCESS_INSTANCE(1),
     configKey: '{}',
     ownership: { hostToolNames: ['foreign_instance_tool'], tools: {} },
     provenance: null,
@@ -2246,7 +2302,7 @@ check('⑯.17 ★★★ 快照里**没有配置值**（配置一律现问宿主 
     current: {},
     packageName: 'dsh-tool-visibility',
     dataDir: FIXTURE_DIR,
-    instanceId: 'dtv-current-instance',
+    instanceId: TEST_INSTANCE(4),
     getOwnership: () => FAKE_LIVE,
   });
   const foreignReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings' });
@@ -2254,22 +2310,59 @@ check('⑯.17 ★★★ 快照里**没有配置值**（配置一律现问宿主 
   foreignRoute.handler(foreignReq, foreignRes);
   await tick();
   const foreignBody = foreignRes.json();
-  const overwrittenBody = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
-  check('⑯-S3 ★★★ 快照里混入**别的实例**的数据 ⇒ 丢弃（不参与渲染）且被**覆盖**成本实例那份',
+  const keptForeignBody = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
+  check('⑯-S3 ★★★ 快照里混入**别的实例**的数据 ⇒ 丢弃（不参与渲染）**且不覆盖它**'
+    + '（两个实例共用一个 dataDir 时不许互相盖：否则每次 GET 都写盘）',
     foreignBody.fromSnapshot !== true
       && !(foreignBody.ownership?.hostToolNames || []).includes('foreign_instance_tool')
-      && overwrittenBody.instanceId === 'dtv-current-instance'
-      && overwrittenBody.instances === undefined,
+      && keptForeignBody.instanceId === foreignSnapshot.instanceId
+      && keptForeignBody.instances === undefined,
     JSON.stringify({
       fromSnapshot: foreignBody.fromSnapshot,
       names: foreignBody.ownership?.hostToolNames,
-      instanceId: overwrittenBody.instanceId,
+      instanceId: keptForeignBody.instanceId,
     }),
     JSON.stringify({
       fromSnapshot: foreignBody.fromSnapshot,
       names: foreignBody.ownership?.hostToolNames,
-      instanceId: overwrittenBody.instanceId,
+      instanceId: keptForeignBody.instanceId,
     }),
+  );
+
+  // ── ⑯-S5：那份 foreign 快照**过期**了 ⇒ 接管（写它那个实例 presumed 已退出） ──
+  const staleForeignSnapshot = {
+    version: 3,
+    instanceId: FOREIGN_PROCESS_INSTANCE(2, new Date(Date.now() - 30 * 60 * 1000).toISOString()),
+    configKey: '{}',
+    ownership: { hostToolNames: ['dead_foreign_tool'], tools: {} },
+    provenance: null,
+    restrictableNames: [],
+    unrestrictableNames: [],
+    namesSource: 'live',
+    at: new Date(Date.now() - 30 * 60 * 1000).toISOString(),   // 30 分钟前 ⇒ 早过期了
+  };
+  fs.writeFileSync(snapshotPath, JSON.stringify(staleForeignSnapshot), 'utf8');
+  const staleRoute = registerSettingsRoute({
+    ctx: makeHost({ toolNames: LIVE_TOOLS }).ctx,
+    current: {},
+    packageName: 'dsh-tool-visibility',
+    dataDir: FIXTURE_DIR,
+    instanceId: TEST_INSTANCE(5),
+    getOwnership: () => FAKE_LIVE,
+  });
+  const staleReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings' });
+  const staleRes = makeRes();
+  staleRoute.handler(staleReq, staleRes);
+  await tick();
+  const staleBody = staleRes.json();
+  const takenOverBody = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
+  check('⑯-S5 ★★★ 那份 foreign 快照**过期**了（写它的实例 presumed 已退出）⇒ 本实例**接管**'
+    + '（不然这份文件永远轮不到本实例写）',
+    staleBody.fromSnapshot !== true
+      && takenOverBody.instanceId === TEST_INSTANCE(5)
+      && takenOverBody.instances === undefined,
+    JSON.stringify({ fromSnapshot: staleBody.fromSnapshot, instanceId: takenOverBody.instanceId }),
+    JSON.stringify({ fromSnapshot: staleBody.fromSnapshot, instanceId: takenOverBody.instanceId }),
   );
 
   // ── ⑯-S4：静态 —— 没有「多槽」那套，且快照**只有一处**直接读 ──
@@ -2342,7 +2435,7 @@ console.log('⑯.20 快照必须属于此刻这份配置（配置变了就不算
     current: {},
     packageName: 'dsh-tool-visibility',
     dataDir: FIXTURE_DIR,
-    instanceId: 'dtv-config-change',
+    instanceId: TEST_INSTANCE(6),
     getOwnership: () => FAKE_LIVE,
   });
   // ① 先现场重建一次（快照记下「v1 这份配置」）。
@@ -2608,6 +2701,12 @@ console.log('⑲ t5：工具全集 = 宿主完整注册表；可见集是另一�
   {
     const GHOST = 't6_ghost_uninstalled_plugin_tool';
     const UNKNOWN_PKG_TOOL = 't6_unknown_package_tool';
+    // ★★ 2026-12-14（t10，复核 F1）：**卸载形态** —— 那个包压根不在已安装清单里。
+    const UNINSTALLED_TOOL = 't10_uninstalled_plugin_tool';
+    // ★ 宿主自带包的工具（真机那 26 个会话层工具就长这样：不在当前表里，但真实存在）。
+    const HOST_BUNDLED_TOOL = 't10_host_bundled_tool';
+    // ★ 压根没有归属的工具（宿主/会话层那批：todo_write / web_search …）。
+    const OWNERLESS_TOOL = 't10_ownerless_tool';
     const t6Host = makeHost({ withWebServer: true, toolNames: CATALOG });
     const t6Ctx = t6Host.ctx;
     t6Ctx.tools = catalogTools;
@@ -2629,10 +2728,21 @@ console.log('⑲ t5：工具全集 = 宿主完整注册表；可见集是另一�
       getOwnership: () => ({
         degraded: false,
         namesSource: 'live',
+        // ★ 「工具 → 包」的**累积**映射：卸载过的包留下的归属**在里面**（t10 F1 的关键）。
         tools: { [GHOST]: 't6-ghost-pkg', [UNKNOWN_PKG_TOOL]: 't6-unknown-pkg' },
-        hostPackageTools: {},
-        hostToolNames: [...CATALOG, GHOST, UNKNOWN_PKG_TOOL],
+        toolOwnersEverSeen: {
+          [GHOST]: 't6-ghost-pkg',
+          [UNKNOWN_PKG_TOOL]: 't6-unknown-pkg',
+          [UNINSTALLED_TOOL]: 't10-uninstalled-pkg',
+          [HOST_BUNDLED_TOOL]: 't10-host-pkg',
+        },
+        // ★ 宿主自带包的归属（那 26 个会话层工具就归它们）⇒ **永不剪**。
+        hostPackageTools: { [HOST_BUNDLED_TOOL]: 't10-host-pkg' },
+        hostToolNames: [...CATALOG, GHOST, UNKNOWN_PKG_TOOL, UNINSTALLED_TOOL, HOST_BUNDLED_TOOL, OWNERLESS_TOOL],
         currentHostToolNames: [...CATALOG],
+        // ★ 已安装清单：'t6-ghost-pkg' 在清单里（但 verdict=absent ⇒ 停用）；
+        //   't10-uninstalled-pkg' **不在**清单里（⇒ 卸载）；'t10-host-pkg' 是宿主自带的（不在清单里）。
+        installedPackageNames: [GLOBAL_SEEN, GLOBAL_UNSEEN, 't6-ghost-pkg', 't6-unknown-pkg'],
         verdicts: { 't6-ghost-pkg': 'absent', 't6-unknown-pkg': 'unknown' },
       }),
     });
@@ -2646,6 +2756,21 @@ console.log('⑲ t5：工具全集 = 宿主完整注册表；可见集是另一�
       JSON.stringify(t6Names));
     check('⑲.6b ★★★ 归属包**扫不动**（unknown）的工具**不许剪**（宁可多列，也不误杀真工具）',
       t6Names.includes(UNKNOWN_PKG_TOOL),
+      JSON.stringify(t6Names));
+    // ── ⑲.6c（t10，复核 F1）：**卸载形态** —— 归属包**不在已安装清单**里 ⇒ 它的工具**必须被剪** ──
+    //   ★ 上一版只剪「verdict=absent」（= 包在清单里但没启用 = 停用），
+    //     **剪不掉「卸载」**：包从 node_modules 消失 ⇒ 归属映射与 verdicts 里都没有它 ⇒ 看不见它
+    //     ⇒ 它留在累积的 hostToolNames 里，页面上还列得出来（用户能勾一个根本不存在的工具）。
+    check('⑲.6c ★★★ 归属包**不在已安装清单**里的工具**必须被剪**（卸载形态，t10 复核 F1）',
+      !t6Names.includes(UNINSTALLED_TOOL) && t6Names.includes(GLOBAL_SEEN),
+      JSON.stringify(t6Names));
+    // ── ⑲.6d：宿主自带包的工具**不许剪**（哪怕它不在当前表里） ──
+    check('⑲.6d ★★★ 宿主自带包的工具**不许剪**（真机那 26 个会话层工具就长这样：不在当前表里但真实存在）',
+      t6Names.includes(HOST_BUNDLED_TOOL),
+      JSON.stringify(t6Names));
+    // ── ⑲.6e：压根没有归属的工具**不许剪**（宿主/会话层那批） ──
+    check('⑲.6e ★★★ **没有归属**的工具**不许剪**（宿主/会话层那批：todo_write / web_search …）',
+      t6Names.includes(OWNERLESS_TOOL),
       JSON.stringify(t6Names));
   }
 

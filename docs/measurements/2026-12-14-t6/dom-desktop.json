@@ -1,12 +1,12 @@
 {
   "panelFound": true,
-  "groupRows": 18,
-  "toolRows": 118,
+  "groupRows": 28,
+  "toolRows": 148,
   "hasSortBasis": true,
   "groups": [
     {
       "name": "不可取消",
-      "meta": "3 个工具·2,052 次调用·已勾 3·已勾合计 2,052 次调用共 3 个：2 个本插件必需 · 1 个其他功能依赖 · 0 个 DSH 不让藏"
+      "meta": "3 个工具·2,052 次调用·已勾 3·已勾合计 2,052 次调用·共 3 个：2 个本插件必需 · 1 个其他功能依赖 · 0 个 DSH 不让藏"
     },
     {
       "name": "@deepseek-ai/dsh-tool-fs",
@@ -18,7 +18,7 @@
     },
     {
       "name": "独立工具",
-      "meta": "18 个工具·4,550 次调用·已勾 2·已勾合计 4,549 次调用"
+      "meta": "26 个工具·4,648 次调用·已勾 2·已勾合计 4,549 次调用"
     },
     {
       "name": "@deepseek-ai/dsh-tool-pwsh-persistent",
@@ -41,8 +41,8 @@
       "meta": "17 个工具·20 次调用·已勾 2·已勾合计 0 次调用"
     },
     {
-      "name": "dsh-intake-gate",
-      "meta": "9 个工具·234 次调用·已勾 0·已勾合计 0 次调用"
+      "name": "@deepseek-ai/dsh-tool-jobs",
+      "meta": "3 个工具·229 次调用·已勾 0·已勾合计 0 次调用"
     }
   ]
 }

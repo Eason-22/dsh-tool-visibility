@@ -330,6 +330,26 @@ node scripts/verify-volatile-form.mjs             # validate this plugin's decla
 - **There is a settings page**, under "Tool Visibility" in the host's settings, with two tabs, "Call Stats" / "Resident Selection" (see "How to use the settings page" above). The reading file `runtime.json` on disk is still the only authority on runtime readings (see "Where to look when something goes wrong").
 - **The statistics measure "call count in the last N days"** — the per-day window counts back from **yesterday** and **does not include the current day** (a day is only counted after midnight), so a tool not being used this week does not mean it will never be used, which is exactly why a hidden tool can still be pulled back with a single call. Statistics are for display only and take no part in the decision.
 - **The narrowing state follows the session**: a new session applies the **current selection** once; after a restart it is re-decided from the **current selection**. This is deliberate — not writing the "narrowing result" to disk means there is never a state like "installing the plugin permanently changed the tool set" that is hard to roll back.
+### "Only one snapshot per data directory" — what that means when two instances share one (2026-12-14)
+
+The first-paint snapshot the settings page reads (`settings-snapshot.json`) exists **once per data
+directory** (decided by the user: no per-instance slots, no "keep the last N"). That implies one
+constraint worth knowing:
+
+- When **two instances share one data directory** (e.g. the desktop host and a local `dsh web` on the
+  same machine), both write the **same file**. By the rule, **an instance does not overwrite a snapshot
+  whose owner is still alive** ⇒ the two never overwrite each other ⇒ the snapshot is not rewritten on
+  every settings-page open.
+- The cost (stated plainly): the file belongs to whichever instance wrote it first ⇒ **the other
+  instance rebuilds on every open** (the slow path: compute it live, then answer) and never hits the
+  snapshot. It gets its own snapshot once the first instance is gone.
+- "Is that instance still alive?" is decided by two things in the instance id: the **pid** and the
+  **start time** (shape: `<pid>@<started-at>#<seq>`). Another route instance inside the same process
+  (the host swapped the plugin) ⇒ it may take over; another process ⇒ decided by the snapshot's
+  **age** (fresh ⇒ treat it as alive).
+- The snapshot stores **only the tool table**; configuration values are always asked live from the host
+  ⇒ reopening never shows stale values.
+
 ### One class of tools the plugin **cannot see** (the approach decided by the user)
 
 Some plugins (typically `dsh-ops`) build their tool names at **runtime** by concatenating a prefix and a name, so the source contains no whole-string literal such as
