@@ -1,0 +1,190 @@
+{
+  "at": "2026-12-14T13:03:40.253Z",
+  "baseline": {
+    "file": "docs/measurements/2026-12-14-t5/payload-desktop.json",
+    "names": 148
+  },
+  "now": {
+    "file": "docs/measurements/2026-12-14-t6/t13-payload.json",
+    "names": 130
+  },
+  "web": {
+    "file": "docs/measurements/2026-12-14-t6/t13-web-payload.json",
+    "names": 69
+  },
+  "droppedCount": 23,
+  "addedCount": 5,
+  "net": 18,
+  "droppedNames": [
+    "canvas_get_graph",
+    "canvas_graph_patch",
+    "canvas_graph_summary",
+    "canvas_lint_graph",
+    "canvas_run_status",
+    "canvas_run_workflow",
+    "dev_flow_close",
+    "dev_flow_mark",
+    "dev_flow_open",
+    "dev_flow_status",
+    "dev_flow_words",
+    "feishu_doc_read",
+    "feishu_doc_write",
+    "workflow_create",
+    "workflow_delete",
+    "workflow_get",
+    "workflow_list",
+    "workflow_open",
+    "workflow_patch",
+    "workflow_run",
+    "workflow_run_cancel",
+    "workflow_run_status",
+    "workflow_runs"
+  ],
+  "addedNames": [
+    "canvas_generate",
+    "canvas_inspect",
+    "canvas_patch",
+    "canvas_preset",
+    "canvas_workflow"
+  ],
+  "expected18": [
+    {
+      "name": "feishu_doc_read",
+      "inBaseline": true,
+      "inDesktopRegistry": false,
+      "inWebRegistry": false,
+      "unknownTool": true
+    },
+    {
+      "name": "feishu_doc_write",
+      "inBaseline": true,
+      "inDesktopRegistry": false,
+      "inWebRegistry": false,
+      "unknownTool": true
+    },
+    {
+      "name": "canvas_get_graph",
+      "inBaseline": true,
+      "inDesktopRegistry": false,
+      "inWebRegistry": false,
+      "unknownTool": true
+    },
+    {
+      "name": "canvas_graph_patch",
+      "inBaseline": true,
+      "inDesktopRegistry": false,
+      "inWebRegistry": false,
+      "unknownTool": true
+    },
+    {
+      "name": "canvas_graph_summary",
+      "inBaseline": true,
+      "inDesktopRegistry": false,
+      "inWebRegistry": false,
+      "unknownTool": true
+    },
+    {
+      "name": "canvas_lint_graph",
+      "inBaseline": true,
+      "inDesktopRegistry": false,
+      "inWebRegistry": false,
+      "unknownTool": true
+    },
+    {
+      "name": "canvas_run_status",
+      "inBaseline": true,
+      "inDesktopRegistry": false,
+      "inWebRegistry": false,
+      "unknownTool": true
+    },
+    {
+      "name": "canvas_run_workflow",
+      "inBaseline": true,
+      "inDesktopRegistry": false,
+      "inWebRegistry": false,
+      "unknownTool": true
+    },
+    {
+      "name": "workflow_create",
+      "inBaseline": true,
+      "inDesktopRegistry": false,
+      "inWebRegistry": false,
+      "unknownTool": true
+    },
+    {
+      "name": "workflow_delete",
+      "inBaseline": true,
+      "inDesktopRegistry": false,
+      "inWebRegistry": false,
+      "unknownTool": true
+    },
+    {
+      "name": "workflow_get",
+      "inBaseline": true,
+      "inDesktopRegistry": false,
+      "inWebRegistry": false,
+      "unknownTool": true
+    },
+    {
+      "name": "workflow_list",
+      "inBaseline": true,
+      "inDesktopRegistry": false,
+      "inWebRegistry": false,
+      "unknownTool": true
+    },
+    {
+      "name": "workflow_open",
+      "inBaseline": true,
+      "inDesktopRegistry": false,
+      "inWebRegistry": false,
+      "unknownTool": true
+    },
+    {
+      "name": "workflow_patch",
+      "inBaseline": true,
+      "inDesktopRegistry": false,
+      "inWebRegistry": false,
+      "unknownTool": true
+    },
+    {
+      "name": "workflow_run",
+      "inBaseline": true,
+      "inDesktopRegistry": false,
+      "inWebRegistry": false,
+      "unknownTool": true
+    },
+    {
+      "name": "workflow_run_cancel",
+      "inBaseline": true,
+      "inDesktopRegistry": false,
+      "inWebRegistry": false,
+      "unknownTool": true
+    },
+    {
+      "name": "workflow_run_status",
+      "inBaseline": true,
+      "inDesktopRegistry": false,
+      "inWebRegistry": false,
+      "unknownTool": true
+    },
+    {
+      "name": "workflow_runs",
+      "inBaseline": true,
+      "inDesktopRegistry": false,
+      "inWebRegistry": false,
+      "unknownTool": true
+    }
+  ],
+  "expected18AllUnknown": true,
+  "expected18AllInBaseline": true,
+  "directSamples": [
+    {
+      "tool": "canvas_lint_graph",
+      "error": "unknown tool \"canvas_lint_graph\" [UNKNOWN_TOOL] (ToolNotFoundError)"
+    },
+    {
+      "tool": "workflow_runs",
+      "error": "unknown tool \"workflow_runs\" [UNKNOWN_TOOL] (ToolNotFoundError)"
+    }
+  ]
+}

@@ -45,6 +45,10 @@ import {
   renderToHtml,
 } from '../lib/settings-page.js';
 import { setRuntimeOwnership } from '../lib/packages.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let total = 0;
 const failures = [];
@@ -153,10 +157,11 @@ function fakeDailySnapshot() {
  * 渲染整页（假数据 + 指定的排行榜状态）。
  * @param {string[]} names 当前工具表
  * @param {object} [state] 页面状态（statsResult / statsFilter …）
+ * @param {object} [usage] 调用记录（**历史**）—— 默认空
  */
-function renderPage(names, state = {}) {
+function renderPage(names, state = {}, usage = { merged: {} }) {
   installOwnership(names);
-  const rows = buildRows({ merged: {} }, INVENTORY, { ...VERDICTS });
+  const rows = buildRows(usage, INVENTORY, { ...VERDICTS });
   return renderToHtml(buildViewModel({
     rows,
     selection: { hiddenTools: [] },
@@ -169,6 +174,35 @@ function renderPage(names, state = {}) {
     statsDaily: fakeDailySnapshot(),
     ...state,
   }));
+}
+
+/**
+ * 渲染「常驻勾选」那一页（**历史里有那个已移除的工具**）。
+ *
+ * ★ 为什么历史里要放它：用户拍板的两页口径是
+ *   「常驻勾选页**只显示当前存在的工具**」⇒ 历史里有它、当前工具表里没有它
+ *   ⇒ 那一页**不许**出现它（而统计页要留着、并标「已移除」）。
+ *
+ * ★ 这一页（dt-pane-tools）在 DOM 里排在统计页**后面** ⇒ 取「从它到页尾」这一段
+ *   就是常驻页的内容（页尾那几行不含工具名）。
+ */
+function renderToolsPage(names) {
+  installOwnership(names);
+  const rows = buildRows({ merged: { alpha_one: 100, [REMOVED_TOOL]: 50 } }, INVENTORY, { ...VERDICTS });
+  return renderToHtml(buildViewModel({
+    rows,
+    selection: { hiddenTools: [] },
+    restrictableNames: [...names],
+    activeTab: 'tools',
+    statsResult: STATS_RESULT,
+    statsFilter: STATS_FILTER_ALL,
+  }));
+}
+
+/** 「常驻勾选」那一页的 HTML（从 dt-pane-tools 到页尾）。 */
+function toolsPaneChunk(html) {
+  const start = html.indexOf('id="dt-pane-tools"');
+  return start === -1 ? '' : html.slice(start);
 }
 
 /* ───────────────────────── 看 HTML 的小工具 ───────────────────────── */
@@ -539,7 +573,137 @@ check(
   topHead ? topHead.slice(0, 160) : '（没有 stats-top-head 这个表头）',
 );
 
+/* ───────────────────────── ⑬ 两页口径（用户拍板） ─────────────────────────
+ *
+ *   ① 「常驻勾选」页**只显示当前存在的工具**（已移除的历史名字一个都不许出现）；
+ *   ② 「统计」页**保留历史**，并把已移除的那些**标「已移除」**。
+ *
+ *   ★ 两页口径**不一样是故意的**：常驻页管「现在能勾什么」⇒ 列一个不存在的工具没意义
+ *     （用户勾了也调不到）；统计页管「过去用过什么」⇒ 历史必须留着，但标出来。
+ *   ★ 这两条以前**没有断言钉住** ⇒ 谁改回去都没人发现（t13 复核 F5）。
+ *   ★ 变异（--mutate）：① 常驻页混进已移除的历史名字 ⇒ ⑬.2 必红；
+ *     ② 统计页把历史抹掉 ⇒ ⑬.2 必红；③ 「已移除」不标了 ⇒ ⑬.2 必红。
+ */
+
+const toolsHtml = renderToolsPage(CURRENT_TOOLS);
+const toolsChunk = toolsPaneChunk(toolsHtml);
+
+check(
+  '⑬.1 ★★ 「常驻勾选」页**列得出当前存在的工具**（不许把整页清空了来「通过」）',
+  toolsChunk.includes('alpha_one') && toolsChunk.includes('beta_one'),
+  'alpha_one / beta_one 都在那一页里',
+  toolsChunk.length
+    ? `常驻页里有 alpha_one=${toolsChunk.includes('alpha_one')}、beta_one=${toolsChunk.includes('beta_one')}`
+    : '（没找到常驻勾选页）',
+);
+
+check(
+  '⑬.2 ★★★ 两页口径（用户拍板）：同一个**已移除**的名字 —— 常驻勾选页**不列**，'
+  + '统计页**列着并标「已移除」**',
+  toolsChunk.length > 0
+    && !toolsChunk.includes(REMOVED_TOOL)
+    && Boolean(removedRow)
+    && removedRow.cell.includes(PAGE_COPY.removedBadge),
+  `常驻页里没有 ${REMOVED_TOOL}；统计页里它那一行带「${PAGE_COPY.removedBadge}」`,
+  `常驻页：${toolsChunk.length ? (toolsChunk.includes(REMOVED_TOOL) ? `出现了 ${REMOVED_TOOL}` : '没有它') : '（没找到常驻页）'}`
+  + `｜统计页：${removedRow ? (removedRow.cell.includes(PAGE_COPY.removedBadge) ? '有那一行且带徽标' : '有那一行但没徽标') : '没有那一行'}`,
+);
+
 /* 还原：不给后面的人留残留。 */
 setRuntimeOwnership(null);
+
+/* ═══════════════ 变异自测（--mutate）：证明上面那些断言不是摆设 ═══════════════ */
+
+/**
+ * 变异自测：把实现**复制**一份到临时目录 → 在副本里改掉被测的那一行 → 跑副本里的自检 →
+ * 断言它当场变红（退出码非 0 且输出里有失败行）。
+ *
+ * ★ 注入只发生在**临时副本**里，真仓一个字不改。
+ *
+ * @returns {Promise<number>} 0 = 变异全被抓住；非 0 = 有变异漏了
+ */
+async function runMutationSelfTest() {
+  const cp = await import('node:child_process');
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-stats-filter-mut-'));
+  let bad = 0;
+  try {
+    fs.cpSync(path.join(repo, 'lib'), path.join(tmp, 'lib'), { recursive: true });
+    fs.cpSync(path.join(repo, 'locale'), path.join(tmp, 'locale'), { recursive: true });
+    fs.cpSync(path.join(repo, 'scripts'), path.join(tmp, 'scripts'), { recursive: true });
+    fs.cpSync(path.join(repo, 'package.json'), path.join(tmp, 'package.json'));
+    const target = path.join(tmp, 'lib/settings-page.js');
+    const orig = fs.readFileSync(target, 'utf8');
+    const runCopy = () => cp.spawnSync(
+      process.execPath,
+      [path.join(tmp, 'scripts/verify-stats-filter-ui.mjs')],
+      { encoding: 'utf8', cwd: tmp, maxBuffer: 32 * 1024 * 1024 },
+    );
+
+    // ★ 零变异对照：先证明副本自己**是绿的**（否则后面「变红」可能是副本本来就坏）。
+    const control = runCopy();
+    if (control.status !== 0) {
+      console.log('  [FAIL] 零变异对照就红了 ⇒ 变异自测整个失效（不是变异抓到的）');
+      console.log((`${control.stdout || ''}${control.stderr || ''}`).slice(-1500));
+      return 1;
+    }
+
+    const mutations = [
+      {
+        name: '⑬-M1 「常驻勾选」页混进**已移除的历史名字**（用户勾了也调不到）',
+        needle: '    ? [...new Set([...hostNames, ...SELF_META_TOOLS])]',
+        mutant: '    ? [...new Set([...hostNames, ...SELF_META_TOOLS, ...Object.keys(merged || {})])] // 变异：把历史也列进去',
+      },
+      {
+        name: '⑬-M2 「统计」页把**历史抹掉**（已移除的那一行不见了）',
+        needle: '    return {\n      top,\n      calls,\n      tools: Number(result.tools) || 0,',
+        mutant: '    return {\n      top: top.filter((row) => !isRemovedTool(String(row?.name ?? \'\'), table)), // 变异：历史被抹掉\n      calls,\n      tools: Number(result.tools) || 0,',
+      },
+      {
+        name: '⑬-M3 「已移除」**不标了**（历史行还在，但看不出它已经没了）',
+        needle: "  return !table.names.has(key);",
+        mutant: '  return false; // 变异：永远不标「已移除」',
+      },
+    ];
+
+    for (const m of mutations) {
+      if (!orig.includes(m.needle)) {
+        console.log(`  [FAIL] 变异基座失效：实现里找不到那一行（${m.name}）`);
+        bad += 1;
+        continue;
+      }
+      fs.writeFileSync(target, orig.replace(m.needle, m.mutant), 'utf8');
+      const mutated = runCopy();
+      const output = `${mutated.stdout || ''}${mutated.stderr || ''}`;
+      // ★ 不许只看「有红」就当抓住了 —— 必须是**钉这条口径的那条断言**（⑬.2）先红。
+      const red = mutated.status !== 0
+        && /\[FAIL\]|FAIL\b/.test(output)
+        && output.includes(m.expect || '⑬.2');
+      if (!red) {
+        console.log(`  [FAIL] 变异没被抓住（${m.name} ⇒ 自检仍然全绿）`);
+        console.log(output.slice(-1500));
+        bad += 1;
+      } else {
+        console.log(`  [过] 变异被抓住：${m.name} ⇒ ⑬.2 当场变红`);
+      }
+      fs.writeFileSync(target, orig, 'utf8');   // ★ 必须还原（否则后面几处变异互相污染）
+    }
+  } finally {
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+  return bad;
+}
+
+if (process.argv.includes('--mutate')) {
+  console.log('');
+  console.log('⑬ 变异自测：把两页口径改坏 ⇒ 必红');
+  const bad = await runMutationSelfTest();
+  console.log('');
+  console.log(bad === 0
+    ? '变异自测：全部被抓住（每一处都当场变红）。'
+    : `变异自测：${bad} 处改坏没被抓住 —— 守卫漏了。`);
+  // ★ 退出码 = 普通断言**且**变异全抓住（两样都要过；只跑 --mutate 时也一样）。
+  process.exit(failures.length === 0 && bad === 0 ? 0 : 1);
+}
 
 finish('verify-stats-filter-ui');

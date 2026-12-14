@@ -49,6 +49,8 @@ import {
   isRemovedTool,
 } from '../lib/settings-page.js';
 import { setLiveRuntimeOwnership, getRuntimeOwnership, resolveResidentSelection } from '../lib/packages.js';
+// ★★ 2026-12-14（t13，复核 F1）：「宿主自带包归属」那份**不许**被清空（纯函数，好单独钉住）。
+import { pickHostPackageTools } from '../lib/tool-ownership.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1397,8 +1399,9 @@ async function runNameListMutations() {
       });
       // ★★★ 2026-12-14（t10，复核 F1）：**卸载形态**的剪枝。
       //   ① 去掉「归属包不在已安装清单里 ⇒ 剪」⇒ 卸载了的包它的工具又留在名单里 ⇒ ⑲.6c 必红。
+      //   ★ 锚点跟着 t13 的改动走（规则②前面多了「宿主包清单知不知道」那个门）。
       const uninstallPrune = routePristine2.replace(
-        '    if (installed.size > 0 && !installed.has(pkg)) { out.add(tool); continue; }',
+        '    if (hostPackagesKnown && installed.size > 0 && !installed.has(pkg)) { out.add(tool); continue; }',
         '    /* 变异：不按「不在已安装清单」剪 */',
       );
       results.push({
@@ -1429,14 +1432,48 @@ async function runNameListMutations() {
       });
       //   ② 本轮清单为空时**也照剪**（不再 fail-open）⇒ 真工具被误杀 ⇒ ⑲-T2 必红。
       const noFailOpen = routePristine2.replace(
-        '    if (installed.size > 0 && !installed.has(pkg)) { out.add(tool); continue; }',
-        '    if (!installed.has(pkg)) { out.add(tool); continue; } // 变异：清单为空也照剪',
+        '    if (hostPackagesKnown && installed.size > 0 && !installed.has(pkg)) { out.add(tool); continue; }',
+        '    if (hostPackagesKnown && !installed.has(pkg)) { out.add(tool); continue; } // 变异：清单为空也照剪',
       );
       results.push({
         name: '⑯-M2 t12b：本轮清单为空时**也照剪**（不再 fail-open ⇒ 真工具被误杀）',
         applied: noFailOpen !== routePristine2,
         run: () => { fs.writeFileSync(routeFile2, noFailOpen, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
       });
+      // ★★★ 2026-12-14（t13，复核 F1）：**宿主包扫描失败**时规则②**整条不适用**。
+      //   把那个门去掉 ⇒ 扫描失败也照剪 ⇒ 那 30 个宿主自带工具会被误杀 ⇒ ⑲-U1 必红。
+      const noScanGate = routePristine2.replace(
+        '    if (hostPackagesKnown && installed.size > 0 && !installed.has(pkg)) { out.add(tool); continue; }',
+        '    if (installed.size > 0 && !installed.has(pkg)) { out.add(tool); continue; } // 变异：宿主包清单不知道时也照剪',
+      );
+      results.push({
+        name: '⑯-M2 t13-F1：宿主包扫描**失败**时规则②**也照剪**（那 30 个宿主自带工具会被误杀）',
+        applied: noScanGate !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, noScanGate, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+      // ★★★ 2026-12-14（t13，复核 F1）：落盘那份「宿主自带包归属」**被清成空** ⇒
+      //   排除名单消失 ⇒ 那 30 个宿主自带工具会被误杀 ⇒ ⑲-U2 必红。
+      //   ★ 这一处改的是 **lib/tool-ownership.js**（纯函数 pickHostPackageTools）。
+      {
+        const ownershipFile = path.join(tmp, 'lib', 'tool-ownership.js');
+        const ownershipPristine = fs.readFileSync(ownershipFile, 'utf8');
+        const needle = '  return (previous && typeof previous === \'object\') ? previous : {};';
+        const hitCount = ownershipPristine.split(needle).length - 1;
+        const mutatedOwnership = ownershipPristine.replace(
+          needle,
+          '  return (scanned && typeof scanned === \'object\') ? scanned : {}; // 变异：不用上一轮那份',
+        );
+        results.push({
+          name: '⑯-M2 t13-F1b：宿主包扫描失败时把那份归属**清成空**（排除名单消失 ⇒ 宿主自带工具被误杀）',
+          applied: hitCount === 1 && mutatedOwnership !== ownershipPristine,
+          run: () => {
+            fs.writeFileSync(ownershipFile, mutatedOwnership, 'utf8');
+            const r = runCopy();
+            fs.writeFileSync(ownershipFile, ownershipPristine, 'utf8');
+            return r;
+          },
+        });
+      }
       // ★★★ 2026-12-14（t10，F4）：两个实例共用一个 dataDir 时的「不互相覆盖」。
       //   ③ 总覆盖（不管那个实例还在不在）⇒ 每次 GET 都写盘 ⇒ ⑯-S3 必红。
       const alwaysOverwrite = routePristine2.replace(
@@ -2875,6 +2912,95 @@ console.log('⑲ t5：工具全集 = 宿主完整注册表；可见集是另一�
         names.includes(HOST_TOOL) && names.includes(OWNERLESS12),
         JSON.stringify(names));
     }
+  }
+
+  // ── ⑲-U1（t13，复核 F1）：宿主包扫描**失败** ⇒ 规则②整条不适用（fail-safe） ──
+  //   ★ 场景：宿主升级 / 换安装位置 / 权限变化 ⇒ 读不到 app.asar ⇒
+  //     「宿主自带包 ⇒ 永不剪」那份排除名单**不可信**（读不到 = 不知道哪些是宿主自带的）。
+  //   ★ 这时若还按规则②（归属包不在已安装清单里就剪）⇒ 宿主自带的那些工具
+  //     （read / write / pwsh / present / job_* / goal_* / session_* … 那 30 个）
+  //     会被当成幽灵剪掉 ⇒ 它们从页面消失、统计页还标「已移除」（比缺 29 个工具更严重）。
+  //   ⇒ 扫描失败 ⇒ 规则②**整条不适用**（拿不准就别剪）。
+  //   ★ ⑲-U1b 是**对照**：同一条工具，只把「扫描成功」打开 ⇒ 它**必须**被剪
+  //     （证明 ⑲-U1 不是「因为别的理由才没剪」）。
+  {
+    const UNINSTALLED_U = 't13_u1_uninstalled_tool';
+    const UNINSTALLED_U_PKG = 't13-u1-uninstalled-pkg';
+    const u1Run = async (hostPackagesKnown) => {
+      const host = makeHost({ withWebServer: true, toolNames: CATALOG });
+      const ctx = host.ctx;
+      ctx.tools = catalogTools;
+      const baseGet = ctx.get;
+      ctx.get = (key, strict) => {
+        if (key === 'agents') {
+          if (strict === false) return { list: () => [sessionA] };
+          return undefined;
+        }
+        return baseGet(key, strict);
+      };
+      const route = registerSettingsRoute({
+        ctx,
+        current: { hiddenTools: [] },
+        packageName: 'dsh-tool-visibility',
+        dataDir: FIXTURE_DIR,
+        getOwnership: () => ({
+          degraded: false,
+          namesSource: 'live',
+          tools: { [UNINSTALLED_U]: UNINSTALLED_U_PKG },
+          toolOwnersEverSeen: { [UNINSTALLED_U]: UNINSTALLED_U_PKG },
+          hostPackageTools: {},
+          hostToolNames: [...CATALOG, UNINSTALLED_U],
+          currentHostToolNames: [...CATALOG],
+          verdicts: {},
+          // ★ 这一条就是被测的开关：**宿主包清单知不知道**（扫描失败 ⇒ false）。
+          hostPackagesKnown,
+        }),
+        // ★ 本轮清单里**没有**那个包 ⇒ 正常情况下（扫描成功）它会被规则②剪掉。
+        getInstalledPackageNames: () => [GLOBAL_SEEN, GLOBAL_UNSEEN],
+      });
+      const req = makeReq({ method: 'GET' });
+      const res = makeRes();
+      route.handler(req, res);
+      await tick();
+      return res.json()?.ownership?.hostToolNames || [];
+    };
+    const failedScan = await u1Run(false);
+    check('⑲-U1 ★★★ 宿主包扫描**失败**（hostPackagesKnown=false）⇒ 规则②整条不适用 ⇒ '
+      + '「归属包不在本轮清单里」的那条工具**不许剪**（否则那 30 个宿主自带工具会被误杀）',
+      failedScan.includes(UNINSTALLED_U),
+      JSON.stringify(failedScan));
+    const okScan = await u1Run(true);
+    check('⑲-U1b ★★ 对照：宿主包扫描**成功** ⇒ 同一条工具**必须被剪**（证明上一条不是白过的）',
+      !okScan.includes(UNINSTALLED_U) && okScan.includes(GLOBAL_SEEN),
+      JSON.stringify(okScan));
+  }
+
+  // ── ⑲-U2（t13，复核 F1）：落盘那份「宿主自带包归属」**不许**被清空 ──
+  //   ★ 这份映射 = 设置路由那份「宿主自带包 ⇒ 永不剪」的**排除名单**。
+  //   ★ 宿主包扫描失败（读不到 app.asar / 定位不到 / 权限变化）⇒ 这份**不知道**是哪些
+  //     ⇒ 沿用**上一轮落盘的那份**（上一轮真的扫到过的证据）⇒ 排除名单不丢。
+  //   ★ 以前兜的是「本轮扫描结果」—— 扫描失败时它同样是空的 ⇒ 兜了等于没兜。
+  {
+    const PREV = 'host_bundled_probe_tool';
+    const PREV_PKG = '@deepseek-ai/dsh-tool-probe';
+    const failed = pickHostPackageTools({
+      scanKnown: false,
+      scanned: {},
+      previous: { [PREV]: PREV_PKG },
+    });
+    check('⑲-U2 ★★★ 宿主包扫描**失败** ⇒ 落盘那份沿用**上一轮**那份（不许清成空：那是剪枝的排除名单）',
+      failed[PREV] === PREV_PKG,
+      `${PREV} → ${PREV_PKG}`,
+      JSON.stringify(failed));
+    const known = pickHostPackageTools({
+      scanKnown: true,
+      scanned: { [PREV]: PREV_PKG },
+      previous: { old_tool: '@deepseek-ai/dsh-tool-old' },
+    });
+    check('⑲-U2b ★★ 对照：宿主包扫描**成功** ⇒ 用**这一轮**的结果（上一轮那份不掺进来）',
+      known[PREV] === PREV_PKG && !known.old_tool,
+      JSON.stringify(known),
+      JSON.stringify(known));
   }
 
   // ── 页面侧：「已移除」徽标只认**完整注册表**（t5 的第二个概念不许顶替它）。
