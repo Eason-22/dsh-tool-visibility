@@ -1474,6 +1474,19 @@ async function runNameListMutations() {
           },
         });
       }
+      // ★★★ 2026-12-14（t18，t15-F1）：把「归属包名前缀 @deepseek-ai/ ⇒ 豁免」去掉 ⇒
+      //   宿主工具表退化（排除名单为空、门仍为 true）时，规则②把 30 个真宿主工具当幽灵剪掉
+      //   ⇒ ⑲-U3 必红（证明这条结构性守卫真咬得住，不是摆设）。
+      const noHostPrefixExemption = routePristine2.replace(
+        '    if (/^@deepseek-ai\\//.test(pkg)) continue;',
+        '    /* 变异：去掉宿主自带包的结构性豁免（只剩那份可能为空的名单） */',
+      );
+      results.push({
+        name: '⑯-M2 t18-F1：去掉「归属 @deepseek-ai/* ⇒ 豁免」的结构性判断'
+          + '（排除名单为空时 30 个真宿主工具被误剪）',
+        applied: noHostPrefixExemption !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, noHostPrefixExemption, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
       // ★★★ 2026-12-14（t10，F4）：两个实例共用一个 dataDir 时的「不互相覆盖」。
       //   ③ 总覆盖（不管那个实例还在不在）⇒ 每次 GET 都写盘 ⇒ ⑯-S3 必红。
       const alwaysOverwrite = routePristine2.replace(
@@ -3001,6 +3014,114 @@ console.log('⑲ t5：工具全集 = 宿主完整注册表；可见集是另一�
       known[PREV] === PREV_PKG && !known.old_tool,
       JSON.stringify(known),
       JSON.stringify(known));
+  }
+
+  // ── ⑲-U3（t18，t15-F1）：宿主包扫描**成功**但排除名单**为空** ⇒ 30 个真宿主工具一个都不许剪 ──
+  //   ★ 洞的机制（t15 复核实测）：门的判据是「扫到几个宿主包」（packages.length > 0，
+  //     与工具名无关），而要保护的排除名单 hostPackageTools 的内容是
+  //     「那 38 个包的工具名 ∩ 宿主工具表」⇒ **两份读数不同源**。
+  //     宿主工具表退化（实时表被收窄 / 换机 / 读不到）**且**上一轮落盘累积表也读不到时：
+  //     排除名单 = 0 条、门仍为 true ⇒ 规则②把归属 `@deepseek-ai/*`（这些包在 app.asar 里、
+  //     不在 profile 已安装清单里）的 30 个真实宿主工具当成「包被卸载」剪掉 ⇒
+  //     它们从页面消失、统计页还标「已移除」。
+  //   ★ 修法 = 按「归属包名前缀 @deepseek-ai/」结构性豁免：不依赖任何一份可能为空的列表。
+  //   ★ 这 30 个名字来自真机 tool-ownership.json 的 toolOwnersEverSeen 里归属 @deepseek-ai/*
+  //     的那一批（2026-12-14 读数：恰好 30 条，与 t15-F1 点名的名单一致）。
+  {
+    const HOST_BUNDLED_30 = {
+      read: '@deepseek-ai/dsh-tool-fs',
+      write: '@deepseek-ai/dsh-tool-fs',
+      edit: '@deepseek-ai/dsh-tool-fs',
+      apply_patch: '@deepseek-ai/dsh-tool-fs',
+      read_image: '@deepseek-ai/dsh-tool-fs',
+      pwsh: '@deepseek-ai/dsh-tool-pwsh-persistent',
+      present: '@deepseek-ai/dsh-tool-present',
+      ask_user_question: '@deepseek-ai/dsh-tool-ask-user',
+      cordis_inspect: '@deepseek-ai/dsh-tool-cordis',
+      plugin_manager: '@deepseek-ai/dsh-plugin-manager',
+      job_kill: '@deepseek-ai/dsh-tool-jobs',
+      job_list: '@deepseek-ai/dsh-tool-jobs',
+      job_output: '@deepseek-ai/dsh-tool-jobs',
+      create_goal: '@deepseek-ai/dsh-tool-goal',
+      get_goal: '@deepseek-ai/dsh-tool-goal',
+      update_goal: '@deepseek-ai/dsh-tool-goal',
+      session_search: '@deepseek-ai/dsh-tool-session-query',
+      session_trace: '@deepseek-ai/dsh-tool-session-query',
+      session_event_search: '@deepseek-ai/dsh-tool-session-query',
+      session_event_trace: '@deepseek-ai/dsh-tool-session-query',
+      session_event_read: '@deepseek-ai/dsh-tool-session-query',
+      schedule_create: '@deepseek-ai/dsh-tool-schedule',
+      schedule_list: '@deepseek-ai/dsh-tool-schedule',
+      schedule_view: '@deepseek-ai/dsh-tool-schedule',
+      schedule_edit: '@deepseek-ai/dsh-tool-schedule',
+      list_subagent_models: '@deepseek-ai/dsh-tool-subagent',
+      wait_agent: '@deepseek-ai/dsh-tool-subagent-control',
+      load_workspace_dependencies: '@deepseek-ai/dsh-tool-workspace-dependencies',
+      enter_worktree: '@deepseek-ai/dsh-experimental-tool-worktree',
+      exit_worktree: '@deepseek-ai/dsh-experimental-tool-worktree',
+    };
+    // ★ 反面对照：一个**真的已卸载**的 profile 包（owner 不是 @deepseek-ai/*）。
+    //   豁免只给宿主自带包 ⇒ 这条必须照样被剪（否则就是「把 feishu_doc_read 放回来了」）。
+    const UNINSTALLED_PROFILE_TOOL = 't18_feishu_doc_read';
+    const UNINSTALLED_PROFILE_PKG = 'dsh-harness-one';
+    const u3Run = async ({ hostPackageTools, ownerExtra = {} }) => {
+      const host = makeHost({ withWebServer: true, toolNames: CATALOG });
+      const ctx = host.ctx;
+      ctx.tools = catalogTools;
+      const baseGet = ctx.get;
+      ctx.get = (key, strict) => {
+        if (key === 'agents') {
+          if (strict === false) return { list: () => [sessionA] };
+          return undefined;
+        }
+        return baseGet(key, strict);
+      };
+      const route = registerSettingsRoute({
+        ctx,
+        current: { hiddenTools: [] },
+        packageName: 'dsh-tool-visibility',
+        dataDir: FIXTURE_DIR,
+        getOwnership: () => ({
+          degraded: false,
+          namesSource: 'live',
+          // ★ 累积归属里**有**这 30 条（宿主自带包的工具名一直都在）。
+          tools: { ...HOST_BUNDLED_30, ...ownerExtra },
+          toolOwnersEverSeen: { ...HOST_BUNDLED_30, ...ownerExtra },
+          // ★★ 被保护的那份排除名单：这一夹具里**故意为空**（宿主工具表退化的实情）。
+          hostPackageTools,
+          hostToolNames: [...CATALOG, ...Object.keys(HOST_BUNDLED_30), ...Object.keys(ownerExtra)],
+          currentHostToolNames: [...CATALOG],
+          verdicts: {},
+          // ★★ 门仍然开着：扫描到 38 个宿主包（真机读数）—— 与「工具名」无关。
+          hostPackagesKnown: true,
+        }),
+        // ★ profile 的已安装清单里**没有** @deepseek-ai/*（它们在 app.asar 里）
+        //   ⇒ 没有结构性豁免的话，规则②会把上面 30 条全剪掉。
+        getInstalledPackageNames: () => [GLOBAL_SEEN, GLOBAL_UNSEEN],
+      });
+      const req = makeReq({ method: 'GET' });
+      const res = makeRes();
+      route.handler(req, res);
+      await tick();
+      return res.json()?.ownership?.hostToolNames || [];
+    };
+
+    const empty = await u3Run({ hostPackageTools: {} });
+    const emptySet = new Set(empty);
+    const missing = Object.keys(HOST_BUNDLED_30).filter((name) => !emptySet.has(name));
+    check('⑲-U3 ★★★ 宿主包扫描**成功**但排除名单**为空** ⇒ 那 30 个真宿主工具**一个都不许剪**'
+      + '（规则②按「归属包名前缀 @deepseek-ai/」豁免，不依赖那份可能为空的名单）',
+      missing.length === 0,
+      `保留 ${Object.keys(HOST_BUNDLED_30).length - missing.length}/${Object.keys(HOST_BUNDLED_30).length}；被剪的：${JSON.stringify(missing)}`);
+
+    const withUninstalled = await u3Run({
+      hostPackageTools: {},
+      ownerExtra: { [UNINSTALLED_PROFILE_TOOL]: UNINSTALLED_PROFILE_PKG },
+    });
+    check('⑲-U3b ★★ 反面对照：**已卸载的 profile 包**（owner=dsh-harness-one，不是 @deepseek-ai/*）'
+      + '照样被剪（豁免只给宿主自带包，不把 feishu_doc_read 放回来）',
+      !withUninstalled.includes(UNINSTALLED_PROFILE_TOOL) && withUninstalled.includes('read'),
+      JSON.stringify(withUninstalled).slice(0, 300));
   }
 
   // ── 页面侧：「已移除」徽标只认**完整注册表**（t5 的第二个概念不许顶替它）。
