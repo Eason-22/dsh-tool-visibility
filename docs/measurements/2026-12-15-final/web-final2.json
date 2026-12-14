@@ -1,0 +1,16 @@
+{
+  "stats": {
+    "removedLines": [
+      "7\tgoal_item已移除\t29\t2.7%",
+      "13\tgoal_todo已移除\t5\t0.5%",
+      "15\tgoal已移除\t4\t0.4%",
+      "18\tgoal_query已移除\t3\t0.3%",
+      "23\tnote已移除\t2\t0.2%",
+      "27\tgoal_claim已移除\t1\t0.1%",
+      "28\tgoal_contract已移除\t1\t0.1%",
+      "30\tmilestone已移除\t1\t0.1%"
+    ],
+    "removedCount": 8,
+    "hasStatsTitle": true
+  }
+}
