@@ -1,0 +1,63 @@
+{
+  "which": "web",
+  "url": "http://127.0.0.1:5601/?token=P7C88gP1AVprzG1BaJKUXGnxqNteBEeHkwpGp5My11M",
+  "snapFile": "\\\\wsl.localhost\\Ubuntu-22.04\\home\\fg\\.dsh\\storages\\dsh-tool-visibility\\display-order.json",
+  "before": {
+    "exists": false,
+    "mtime": null,
+    "size": 0,
+    "content": "",
+    "err": "ENOENT"
+  },
+  "orderOpen": [
+    "不可取消",
+    "dsh-autorestart",
+    "dsh-goal-contract",
+    "dsh-release-board",
+    "独立工具"
+  ],
+  "afterOpen": {
+    "exists": false,
+    "mtime": null,
+    "size": 0,
+    "content": "",
+    "err": "ENOENT"
+  },
+  "orderStats": [
+    "不可取消",
+    "dsh-goal-contract",
+    "独立工具",
+    "dsh-autorestart",
+    "dsh-release-board"
+  ],
+  "afterStats": {
+    "exists": true,
+    "mtime": "2026-12-14T01:50:43.031Z",
+    "size": 1401,
+    "content": "{\n  \"packages\": [\n    \"__locked__\",\n    \"dsh-goal-contract\",\n    \"__solo__\",\n    \"dsh-autorestart\",\n    \"dsh-release-board\"\n  ],\n  \"tools\": {\n    \"__locked__\": [\n      \"tool_visibility_list\",\n      \"tool_visibility_invoke\"\n    ],\n    \"dsh-autorestart\": [\n      \"continuum_apply\",\n      \"continuum_status\",\n      \"continuum_cancel_restart\",\n      \"continuum_park_goal\",\n      \"continuum_abort_agent\",\n      \"continuum_handoff\",\n      \"continuum_recover_now\",\n      \"continuum_supervisor\"\n    ],\n    \"dsh-goal-contract\": [\n      \"goal_lifecycle\",\n      \"goal_milestone\",\n      \"goal_ask\",\n      \"goal_n"
+  },
+  "routeAfterStats": {
+    "status": 200,
+    "ok": true,
+    "packages": [
+      "__locked__",
+      "dsh-goal-contract",
+      "__solo__",
+      "dsh-autorestart",
+      "dsh-release-board"
+    ]
+  },
+  "orderReload": [
+    "不可取消",
+    "dsh-goal-contract",
+    "独立工具",
+    "dsh-autorestart",
+    "dsh-release-board"
+  ],
+  "afterReload": {
+    "exists": true,
+    "mtime": "2026-12-14T01:50:43.031Z",
+    "size": 1401,
+    "content": "{\n  \"packages\": [\n    \"__locked__\",\n    \"dsh-goal-contract\",\n    \"__solo__\",\n    \"dsh-autorestart\",\n    \"dsh-release-board\"\n  ],\n  \"tools\": {\n    \"__locked__\": [\n      \"tool_visibility_list\",\n      \"tool_visibility_invoke\"\n    ],\n    \"dsh-autorestart\": [\n      \"continuum_apply\",\n      \"continuum_status\",\n      \"continuum_cancel_restart\",\n      \"continuum_park_goal\",\n      \"continuum_abort_agent\",\n      \"continuum_handoff\",\n      \"continuum_recover_now\",\n      \"continuum_supervisor\"\n    ],\n    \"dsh-goal-contract\": [\n      \"goal_lifecycle\",\n      \"goal_milestone\",\n      \"goal_ask\",\n      \"goal_n"
+  }
+}
