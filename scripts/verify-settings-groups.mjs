@@ -358,9 +358,15 @@ function allToolNames(rows) {
   return names;
 }
 
-/** 非 solo 的组（**包组** —— 组 id / 组名 = 包名）。 */
+/** 非 solo 的组（**包组** —— 组 id / 组名 = 包名）。
+ *  ★ 2026-12-14（t16）：按前缀归并出来的那一组**不算包组**（它的组名是前缀，不是包名）。 */
 function prefixGroups(groups) {
-  return (groups || []).filter((g) => !g.solo);
+  return (groups || []).filter((g) => !g.solo && !g.byPrefix);
+}
+
+/** 「按前缀归并」出来的组（组名 = **前缀原文**，绝不冒充包名）。 */
+function byPrefixGroups(groups) {
+  return (groups || []).filter((g) => g.byPrefix);
 }
 
 /** solo 组（「独立工具」组 —— 认不出归属的那些工具全归到这一组）。 */
@@ -567,9 +573,14 @@ check(
 // ★ 第二参数是**归属来源**（按包分组必需）：不给就全都落「独立工具」组。
 for (const [tag, rows, groups] of [['A', ROWS_A, groupsA], ['B', ROWS_B, groupsB]]) {
   const expected = groupToolNames(allToolNames(rows), rowsOwnerOf(rows));
+  // ★ 2026-12-14（t16）：groupToolNames 现在多给两样（prefixGroups / lone）——
+  //   前缀归并是**展示层**的细分，必须与包组、独立工具组一起逐项对账，
+  //   否则「前缀归并接走了谁」这件事没有任何断言盯着（改坏了不会红）。
   const actual = {
     groups: prefixGroups(groups).map((g) => ({ prefix: g.prefix, names: g.names })),
     solo: soloGroup(groups)?.names || [],
+    prefixGroups: byPrefixGroups(groups).map((g) => ({ prefix: g.prefix, names: g.names })),
+    lone: [...(soloGroup(groups)?.names || [])].sort(),
   };
   check(
     `数据集 ${tag}：分组结果与 groupToolNames 现算的结果逐项一致`,
@@ -2021,6 +2032,84 @@ check(
     && JSON.stringify(pageOrder.tools['pkg-a']) === JSON.stringify(['a1', 'a2', 'a3']),
   '与 computeDisplayOrder 同一份口径',
   `${JSON.stringify(pageOrder.packages)} / pkg-a=${JSON.stringify(pageOrder.tools['pkg-a'])}`,
+);
+
+/* ── ⑳ 前缀归并兜底（2026-12-14，t16；用户报的「分组错乱」第 3 条）────────────
+ * 症状：`web_search` / `web_fetch` 这种**明显是一族**的工具，认不出包时
+ *   和真正孤立的工具（`skill`）一起堆在「独立工具」组里 —— 看不出是一族。
+ * 口径（三条，彼此独立，改坏任何一条这里就红）：
+ *   ① 同前缀 **≥2 个**才成组（1 个不成组：组名没有信息量，只会把列表打散）；
+ *   ② 组名 = **前缀原文**（`canvas_`），`package` 留空 ⇒ **绝不冒充包名**；
+ *   ③ 锁死的工具**不参与**前缀归并（它们走「不可取消」那一组），
+ *      被滤下来的名字一个都不能丢（回到「独立工具」）。
+ * ★ 变红自测：把 splitSoloByPrefix 的 PREFIX_GROUP_MIN 改回 1，或者
+ *   把 buildGroups 里那段 byPrefix 的 push 删掉 ⇒ 本段必红。
+ */
+setRuntimeOwnership({ tools: {}, hostPackageTools: {} });
+const T16_ROWS_PREFIX = {
+  packages: [],
+  // ★ 全部**没有归属**（这就是「兜底」的场景），交给前缀归并去细分。
+  tools: ['canvas_alpha', 'canvas_beta', 'lonely_tool', 'skill', 'web_fetch', 'web_search']
+    .map((id) => ({ kind: 'tool', id, title: id, sub: '', tools: [id], calls: 0, locked: false })),
+  anomalies: [],
+  toolCalls: {},
+};
+const t16GroupsPrefix = buildGroups(T16_ROWS_PREFIX);
+const t16Pg = byPrefixGroups(t16GroupsPrefix);
+check(
+  '⑳.1 同前缀 ≥2 个 ⇒ 单独成组（canvas_ / web_ 各一组）',
+  JSON.stringify(t16Pg.map((g) => g.prefix)) === JSON.stringify(['canvas_', 'web_'])
+    && JSON.stringify(t16Pg.map((g) => g.names))
+      === JSON.stringify([['canvas_alpha', 'canvas_beta'], ['web_fetch', 'web_search']]),
+  '[canvas_(2), web_(2)]',
+  JSON.stringify(t16Pg.map((g) => [g.prefix, g.names])),
+);
+check(
+  '⑳.2 前缀组的**组名就是前缀原文**，且 package 留空 —— 绝不冒充包名',
+  t16Pg.every((g) => g.label === g.prefix && g.package === '' && g.solo !== true)
+    && t16Pg.every((g) => g.id.startsWith('__prefix__:')),
+  'label===prefix 且 package===""',
+  JSON.stringify(t16Pg.map((g) => ({ id: g.id, label: g.label, package: g.package }))),
+);
+check(
+  '⑳.3 前缀组里的工具**不再**落在「独立工具」组（一个工具只能在一处）',
+  t16Pg.every((g) => g.names.every((n) => !(soloGroup(t16GroupsPrefix)?.names || []).includes(n))),
+  '前缀组的成员不在独立工具组里',
+  JSON.stringify(soloGroup(t16GroupsPrefix)?.names || []),
+);
+check(
+  '⑳.4 无前缀的单名（skill）与「不足 2 个」的族（lonely_）仍落「独立工具」',
+  JSON.stringify(soloGroup(t16GroupsPrefix)?.names) === JSON.stringify(['lonely_tool', 'skill']),
+  '["lonely_tool","skill"]',
+  JSON.stringify(soloGroup(t16GroupsPrefix)?.names),
+);
+check(
+  '⑳.5 工具一个都不许丢（组内合计 === 输入个数）',
+  t16GroupsPrefix.reduce((n, g) => n + (g.names || []).length, 0) === T16_ROWS_PREFIX.tools.length,
+  String(T16_ROWS_PREFIX.tools.length),
+  String(t16GroupsPrefix.reduce((n, g) => n + (g.names || []).length, 0)),
+);
+// ★ 锁死的工具不参与前缀归并：本插件自己的 tool_visibility_* 不能造出 `tool_` 组。
+const T16_LOCKED_PAIR = (SELF_META_TOOLS || []).slice(0, 2);
+check(
+  '⑳.6 夹具立住：本插件自己的元工具 ≥2 个（不然下一条是空转）',
+  T16_LOCKED_PAIR.length === 2,
+  '2',
+  String(T16_LOCKED_PAIR.length),
+);
+const t16GroupsLocked = buildGroups({
+  packages: [],
+  tools: T16_LOCKED_PAIR.map((id) => ({ kind: 'tool', id, title: id, sub: '', tools: [id], calls: 0, locked: false })),
+  anomalies: [],
+  toolCalls: {},
+});
+check(
+  '⑳.7 锁死的工具**不**按前缀自成一组（不许造出 `tool_` 这种组名），也一个都不丢',
+  byPrefixGroups(t16GroupsLocked).length === 0
+    && JSON.stringify((soloGroup(t16GroupsLocked)?.names || []).slice().sort())
+      === JSON.stringify([...T16_LOCKED_PAIR].sort()),
+  '没有前缀组 + 两个都在独立工具组里',
+  JSON.stringify({ byPrefix: byPrefixGroups(t16GroupsLocked).map((g) => g.prefix), solo: soloGroup(t16GroupsLocked)?.names }),
 );
 
 finish('verify-settings-groups');

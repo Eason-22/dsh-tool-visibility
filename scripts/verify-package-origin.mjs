@@ -663,4 +663,135 @@ try {
   fs.rmSync(fakeRoot, { recursive: true, force: true });
 }
 
+/* ── ⑳ 归属识别：前缀证据 + 唯一映射推断（2026-12-14，t16）──────────────────
+ * 用户报的「分组错乱」第 3 条：`timeline_tasks` 这种**字面量名字、注册点隔一层**的工具
+ * 认不出归属 ⇒ 设置页落进「独立工具」，和真正孤立的工具混在一起。
+ * 两条机制，各自独立变红：
+ *   ① 前缀证据从 1 条放宽成 2 条（`tools.register(` + `defineTool(`）——
+ *      定义与注册分居两个文件的宿主包，前缀不再丢；
+ *   ② 唯一映射推断 —— 拿「已认领的同族工具」反推前缀归属，**只认唯一映射**。
+ */
+{
+  const { extractNamePrefixes } = await import('../lib/tool-scan.js');
+  const { computeOwnership, toolNamePrefix } = await import('../lib/tool-ownership.js');
+
+  // ① 前缀证据：只在 `defineTool(` 里声明的模板串，以前**一个前缀都读不到**。
+  const DEFINE_ONLY_SRC = [
+    'const tool = defineTool({',
+    '  name: `zzfam_${kind}`,',
+    '  description: "x",',
+    '})',
+  ].join('\n');
+  const REGISTER_ONLY_SRC = [
+    'ctx.tools.register(defineTool({',
+    '  name: `zzreg_${kind}`,',
+    '}))',
+  ].join('\n');
+  const NO_EVIDENCE_SRC = 'const label = `zznone_${kind}`\n';
+  check(
+    '⑳.1 前缀证据认 `defineTool(`：只在 defineTool 里声明的模板串算前缀（放宽前读不到）',
+    JSON.stringify(extractNamePrefixes(DEFINE_ONLY_SRC)) === JSON.stringify(['zzfam_']),
+    '["zzfam_"]',
+    JSON.stringify(extractNamePrefixes(DEFINE_ONLY_SRC)),
+  );
+  check(
+    '⑳.2 原来的 `tools.register(` 证据照旧算数（放宽不是替换）',
+    JSON.stringify(extractNamePrefixes(REGISTER_ONLY_SRC)) === JSON.stringify(['zzreg_']),
+    '["zzreg_"]',
+    JSON.stringify(extractNamePrefixes(REGISTER_ONLY_SRC)),
+  );
+  check(
+    '⑳.3 两种证据都没有的文件 ⇒ 一个前缀都不认（放宽没有变成「随便认」）',
+    JSON.stringify(extractNamePrefixes(NO_EVIDENCE_SRC)) === JSON.stringify([]),
+    '[]',
+    JSON.stringify(extractNamePrefixes(NO_EVIDENCE_SRC)),
+  );
+
+  // ② 唯一映射推断：夹具里全是**合成名字**（不碰任何真工具名 / 真包名）。
+  //    · zzuni_* 同族三个，只有两个认得出 ⇒ 第三个按唯一映射补上；
+  //    · zzamb_* 被两个包用过 ⇒ 歧义 ⇒ 一个都不补；
+  //    · zzalone 没有前缀 ⇒ 不动。
+  const hostTools = new Set(['zzuni_a', 'zzuni_b', 'zzuni_c', 'zzamb_a', 'zzamb_b', 'zzamb_c', 'zzalone']);
+  const hostPackageTools = {
+    zzuni_a: 'zz-pkg-one',
+    zzuni_b: 'zz-pkg-one',
+    zzamb_a: 'zz-pkg-one',
+    zzamb_b: 'zz-pkg-two',
+  };
+  const inferred = computeOwnership({
+    packages: [],
+    hostTools,
+    hostPackageTools,
+    hostPackagePrefixes: new Map([['zz-pkg-one', []], ['zz-pkg-two', []]]),
+  });
+  check(
+    '⑳.4 唯一映射 ⇒ 同族落单的那个补上归属（zzuni_c → zz-pkg-one）',
+    inferred.hostPackageTools.zzuni_c === 'zz-pkg-one',
+    'zz-pkg-one',
+    String(inferred.hostPackageTools.zzuni_c),
+  );
+  check(
+    '⑳.5 ★★★ 歧义（同一前缀被两个包用过）⇒ **一个都不补**（唯一映射是硬规矩，不许放宽成多数映射）',
+    inferred.hostPackageTools.zzamb_c === undefined,
+    '不推测（undefined）',
+    String(inferred.hostPackageTools.zzamb_c),
+  );
+  check(
+    '⑳.6 已经有归属的工具**一个都不动**（推断不覆盖字面量 / 已有映射）',
+    inferred.hostPackageTools.zzuni_a === 'zz-pkg-one'
+      && inferred.hostPackageTools.zzamb_a === 'zz-pkg-one'
+      && inferred.hostPackageTools.zzamb_b === 'zz-pkg-two',
+    '三条原样不变',
+    JSON.stringify({
+      zzuni_a: inferred.hostPackageTools.zzuni_a,
+      zzamb_a: inferred.hostPackageTools.zzamb_a,
+      zzamb_b: inferred.hostPackageTools.zzamb_b,
+    }),
+  );
+  check(
+    '⑳.7 没有前缀的孤立名字**不推断**（zzalone 仍然没有归属）',
+    inferred.hostPackageTools.zzalone === undefined,
+    '不推测（undefined）',
+    String(inferred.hostPackageTools.zzalone),
+  );
+  check(
+    '⑳.8 前缀取「最后一个 `_` 之前」（同族要够近才算一家，不然 list_ 会认掉 list_agents）',
+    toolNamePrefix('zzuni_c') === 'zzuni_'
+      && toolNamePrefix('list_subagent_models') === 'list_subagent_'
+      && toolNamePrefix('zzalone') === null,
+    'zzuni_ / list_subagent_ / null',
+    JSON.stringify([toolNamePrefix('zzuni_c'), toolNamePrefix('list_subagent_models'), toolNamePrefix('zzalone')]),
+  );
+  // ⑳.9 / ⑳.10：直接喂夹具验「保留名不盖」与「歧义不补」这两条硬规矩
+  //   （生产路径上很难造出这两种状态 ⇒ 直接调那个函数，不用整条 computeOwnership）。
+  const { applyUniquePrefixInference } = await import('../lib/tool-ownership.js');
+  const mkState = () => ({
+    tools: Object.create(null),
+    toolOwner: new Map(),
+    packageTools: Object.create(null),
+    verdicts: Object.create(null),
+    diagnostics: [],
+    hostTools: new Set(['zzres_one', 'zzres_two', 'zzres_three']),
+    hostPackageTools: { zzres_one: 'zz-pkg-one', zzres_two: 'zz-pkg-one' },
+    hostPrefixes: new Map([['zz-pkg-one', []]]),
+  });
+  const stReserved = mkState();
+  // zzres_three 是「运行时发布者自己声明的」硬证据 ⇒ 推断**不许**盖掉它。
+  const resOut = applyUniquePrefixInference({ ...stReserved, reservedTools: new Set(['zzres_three']) });
+  check(
+    '⑳.9 ★★ 已知运行时发布者的工具名 ⇒ 唯一映射**也不许**推断盖掉（硬证据优先于推断）',
+    stReserved.hostPackageTools.zzres_three === undefined && resOut.claimed === 0,
+    '不补（claimed=0）',
+    `claimed=${resOut.claimed} / zzres_three=${String(stReserved.hostPackageTools.zzres_three)}`,
+  );
+  const stFree = mkState();
+  const freeOut = applyUniquePrefixInference({ ...stFree, reservedTools: new Set() });
+  check(
+    '⑳.10 反向对照：同一个夹具、去掉保留名 ⇒ 它**就会**被补上（证明⑳.9 不是空转）',
+    stFree.hostPackageTools.zzres_three === 'zz-pkg-one' && freeOut.claimed === 1,
+    'zz-pkg-one（claimed=1）',
+    `${String(stFree.hostPackageTools.zzres_three)}（claimed=${freeOut.claimed}）`,
+  );
+}
+
 finish('verify-package-origin');

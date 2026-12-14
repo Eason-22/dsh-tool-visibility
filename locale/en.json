@@ -136,6 +136,7 @@
   "newToolDefaultHint": "Only affects tools that show up later; switching a plugin off and on is not a new tool and restores its previous state.",
   "newToolUnsaved": "Changed — press \"Save\" to apply.",
   "soloGroupNote": "These tools cannot be matched to a plugin yet. A plugin may have just renamed its tools — restart DSH for a more accurate grouping.",
+  "prefixGroupNote": "Grouped by prefix: these tools only share the name prefix \"{prefix}\". That is **not** a plugin package — they most likely come from the same package, but which one cannot be identified yet.",
   "ambiguousBadge": "May have been renamed",
   "ambiguousNote": "The plugin owning these tools may have renamed them — check whether you want to hide them.",
   "ownershipSnapshotNote": "This ownership mapping comes from the last scan snapshot ({at}), not from the host's current mapping.",
