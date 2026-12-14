@@ -171,7 +171,10 @@ const MUTATIONS = [
     expect: '查不到时退回概览而不是空结果',
   },
   {
-    name: 'M3 用宿主定义补描述（清单条目那一句，2026-12-11 补的）',
+    // ★★ 2026-12-14（t32，复核 t30-F1）：这条变异以前**空转** —— 夹具里 schema 侧与定义侧
+    //   两源等价 ⇒ 删掉这行照样全绿。修法：断言改读 POOL_DEF_ONLY 夹具（schema 侧 0 条，
+    //   描述只有 definitions 一条路）⇒ 现在删掉这一行必须当场红。
+    name: 'M3 用宿主定义补描述（清单条目那一句，2026-12-11 补的；t32 修夹具后不再空转）',
     needle: '      ?? catalogEntryFromDefinition(name, definitions)',
     comment: '      /* 变异：这一行已删 */',
     expect: '被收起的工具有真实描述（不是「（无描述）」）',
@@ -975,12 +978,38 @@ const NO_DEF_AGENT = { id: 'zz-fake-agent', ctx: NO_DEF_CTX };
 const CATALOG_NO_DEF = await fallbackCatalog(NO_DEF_CTX, NO_DEF_AGENT, new Set([HIDDEN_WORKTREE]));
 const POOL_NO_DEF = catalogToRows(CATALOG_NO_DEF, new Set([HIDDEN_WORKTREE]));
 
+/* ★★★ 2026-12-14（t32，复核 t30-F1 / t31 顺带记录）：**M3 的专属夹具 —— schema 侧什么都不给**。
+ *
+ * 洞（t30-F1）：`--mutate` 的 M3 删掉「用宿主视图定义补描述」那一行后自检照样全绿 ⇒ 守卫空转。
+ * 原因：上面的 HOST_CTX 夹具里**插件级 ctx 与 agent.ctx 是同一个 tools** ⇒
+ *   `readToolSchemas(ctx, agent)` 已经能从宿主定义里取到描述（`byName` 命中）
+ *   ⇒ 删掉兜底那一行结果不变（两源等价）。
+ * 真机形状：`fallbackCatalog(ctx, exec?.agent, hiddenNames)`（lib/index.js:5192）里两处 tools 可以不同 ——
+ *   插件级 `ctx.tools` 若给不出条目，描述就**只能**靠 `definitions`
+ *   （fallbackCatalog 里 `?? catalogEntryFromDefinition(name, definitions)`）那一条路。
+ * ⇒ 本夹具就按这个形状：外层 `ctx.tools` 给空视图（schema 侧 0 条），`agent.ctx.tools` 给完整定义
+ *   （被收起工具的完整描述只在全局视图里）。删掉那一行 ⇒ 描述退回「（无描述）」⇒ 下面那条断言当场红。
+ */
+const SCHEMAS_EMPTY_CTX = {
+  tools: {
+    schemas: () => [],
+    view: () => ({ visible: new Map(), registrations: new Map(), knownNames: [], restrictableNames: [] }),
+  },
+};
+const SCHEMAS_EMPTY_AGENT = { id: 'zz-fake-agent', ctx: { tools: HOST_CTX.tools } };
+const CATALOG_DEF_ONLY = await fallbackCatalog(SCHEMAS_EMPTY_CTX, SCHEMAS_EMPTY_AGENT, new Set([HIDDEN_WORKTREE]));
+const POOL_DEF_ONLY = catalogToRows(CATALOG_DEF_ONLY, new Set([HIDDEN_WORKTREE]));
+
 check('被收起的工具确实进了清单（名字列得出来）', () => {
   return CATALOG_HOST.some((entry) => entry.name === HIDDEN_WORKTREE);
 });
 
+// ★★★ 2026-12-14（t32，复核 t30-F1）：这条断言**改读 M3 专属夹具**（POOL_DEF_ONLY）：
+//   schema 侧（readToolSchemas）0 条 ⇒ 描述只能来自「宿主视图定义补描述」那一行
+//   ⇒ 变异 M3 删掉 `?? catalogEntryFromDefinition(name, definitions)` 之后这里当场变红。
+//   （以前读 POOL_HOST：那里两源等价，M3 删了也绿 ⇒ 守卫空转。）
 check('被收起的工具有真实描述（不是「（无描述）」）', () => {
-  const detail = buildListDetail(POOL_HOST, 'create_worktree', 20);
+  const detail = buildListDetail(POOL_DEF_ONLY, 'create_worktree', 20);
   const hit = detail.tools.find((tool) => tool.name === HIDDEN_WORKTREE);
   return Boolean(hit) && typeof hit.purpose === 'string' && hit.purpose.length > 0 && hit.purpose !== '（无描述）';
 });
