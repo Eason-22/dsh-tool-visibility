@@ -115,6 +115,7 @@
   "statsFilterHidden": "{n} removed tools hidden",
   "groupCheckedLabel": "{n} checked",
   "groupCallsUnit": "calls",
+  "groupCheckedCallsLabel": "{n} calls checked",
   "toolUsageStatsNote": "A day's data is only counted after 00:00 the next day, and the current day is not included. Pick how many days and you get that many days counting back from yesterday.",
   "toolUsageStatsPartialNote": "Only {n} days of data exist, so it shows {n} days for now.",
   "statsScanRunning": "Scan in progress — regenerating data up to yesterday",

@@ -440,6 +440,9 @@ const FAKE_LIVE = {
   tools: { live_alpha: 'fa-pkg-live', live_beta: 'fa-pkg-live' },
   hostPackageTools: { live_gamma: '@deepseek-ai/dsh-tool-web' },
   hostToolNames: ['live_alpha', 'live_beta', 'live_gamma'],
+  // ★ 2026-12-14（t6，t5 复核 F1）：**当前**的那份宿主工具表（不累积）——
+  //   存在性判据认它；累积那份（hostToolNames）不再当判据。
+  currentHostToolNames: ['live_alpha', 'live_beta', 'live_gamma'],
   verdicts: { 'fa-pkg-live': 'owner' },
 };
 
@@ -760,6 +763,12 @@ fs.writeFileSync(path.join(PHANTOM_DIR, 'tool-ownership.json'), JSON.stringify({
   verdicts: { 'ghost-pkg': 'owner' },
   degraded: false,
 }), 'utf8');
+// ★ 2026-12-14（t6，t5 复核 F1）：「自己采到的那份宿主工具清单」（**覆写式** ⇒ 当前）
+//   —— 存在性判据认它 ⇒ PHANTOM_NAMES（宿主注册过、但这一轮被收窄收起来了）列得出来。
+fs.writeFileSync(path.join(PHANTOM_DIR, 'tool-watch.json'), JSON.stringify({
+  at: Date.now(),
+  tools: [...PHANTOM_NAMES],
+}), 'utf8');
 
 const phantomHost = makeHost({ withWebServer: true, toolNames: FAKE_LIVE.hostToolNames });
 registerSettingsRoute({
@@ -772,6 +781,7 @@ registerSettingsRoute({
     ...FAKE_LIVE,
     tools: { ...FAKE_LIVE.tools, ...Object.fromEntries(PHANTOM_NAMES.map((name) => [name, 'ghost-pkg'])) },
     hostToolNames: [...FAKE_LIVE.hostToolNames, ...PHANTOM_NAMES],
+    currentHostToolNames: [...FAKE_LIVE.hostToolNames, ...PHANTOM_NAMES],
   }),
   // 另外两份名单也故意带上幽灵名字（它们必须被逐名过滤掉）。
   getRestrictableNames: () => [...RESTRICTABLE_NAMES, ...PHANTOM_NAMES],
@@ -1060,15 +1070,31 @@ async function runNameListMutations() {
 
     // ⑲-M2 ★★ t5：把页面「已移除」的判据改用**可见集** ⇒
     //   「存在但当前看不见的工具被误标成已移除」必红。
+    //   ★ 2026-12-14（t6，F2）：页面侧已经**不再留** visibleToolNames ⇒
+    //   变异要**两处**一起改（把可见集塞回页面槽位 + 判据里用它）——
+    //   语义与原来那个变异**一模一样**（拿可见集当存在性 ⇒ 被收起的工具被误标）。
     {
       const pageFile2 = path.join(tmp, 'lib', 'settings-page.js');
       const pagePristine2 = fs.readFileSync(pageFile2, 'utf8');
       const needle = '  return !table.names.has(key);';
+      const slotNeedle = '    hostToolNames: Array.isArray(raw.hostToolNames)';
       const hitCount = pagePristine2.split(needle).length - 1;
-      const mutated = pagePristine2.replace(needle, '  return !table.visible.has(key);');
+      const slotHit = pagePristine2.split(slotNeedle).length - 1;
+      const mutated = pagePristine2
+        .replace(
+          needle,
+          '  // 变异：判据改用**可见集**\n'
+            + '  return !((typeof getRuntimeOwnership === \'function\' ? (getRuntimeOwnership()?.visibleToolNames || []) : []).includes(key));',
+        )
+        .replace(
+          slotNeedle,
+          '    visibleToolNames: Array.isArray(raw.visibleToolNames)\n'
+            + '      ? raw.visibleToolNames.filter((n) => typeof n === \'string\' && n.trim())\n'
+            + '      : [],\n' + slotNeedle,
+        );
       results.push({
-        name: '⑲-M2 把「已移除」的判据改用可见集（被收窄的工具被误标成已移除）',
-        applied: hitCount === 1 && mutated !== pagePristine2,
+        name: '⑲-M2 把「已移除」的判据偷偷加上可见集（被收窄的工具被误标成已移除）',
+        applied: hitCount === 1 && slotHit === 1 && mutated !== pagePristine2,
         run: () => {
           fs.writeFileSync(pageFile2, mutated, 'utf8');
           const r = runCopy();
@@ -1220,10 +1246,12 @@ async function runNameListMutations() {
         '    const raw = ctx?.fiber?.config ?? ctx?.config;',
         '    const raw = null; // 变异：不读宿主权威配置',
       );
-      // F5-M：快照不分实例槽（实例 B 拿到实例 A 的工具表）。
+      // F5-M：快照**不校验实例**（实例 B 拿到实例 A 的工具表）。
+      //   ★ 2026-12-14（t6）：快照改成**单份**之后，实例 id 在快照**自己身上**
+      //     ⇒ 变异点跟着改（不再有「按实例取槽」那一行）。
       const f5Mutated = routePristine2.replace(
-        '    const entry = map[instanceId];',
-        '    const entry = Object.values(map)[0]; // 变异：不按实例隔离',
+        '    if (body.instanceId !== instanceId) return null;',
+        '    // 变异：不校验实例（别的实例写的那份也认）',
       );
       // F6-M：新鲜度冻结在写入时刻（一小时前的快照仍报新鲜）。
       const f6Mutated = routePristine2.replace(
@@ -1256,9 +1284,10 @@ async function runNameListMutations() {
         run: () => { fs.writeFileSync(routeFile2, f7Mutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
       });
       // R54-4-M：快照里**又存回配置值**（那道 valueKey 守卫的老路）⇒ 必红。
+      //   ★ 2026-12-14（t6）：单份快照的写入点改了 ⇒ 锚点跟着改。
       const f8Mutated = routePristine2.replace(
-        '      map[instanceId] = { ...nextEntry, at: new Date().toISOString() };',
-        '      map[instanceId] = { ...nextEntry, at: new Date().toISOString(), value: nextEntry.value ?? {} };',
+        '        version: SNAPSHOT_VERSION,',
+        '        value: nextEntry.value ?? {},\n        version: SNAPSHOT_VERSION,',
       );
       // F4b-M：拿不到宿主配置时**不归一化**（回到「直接回原始 cached」）⇒ 必红。
       const f11Mutated = routePristine2.replace(
@@ -1316,6 +1345,50 @@ async function runNameListMutations() {
         name: '⑯-M2 R54-5b：内容指纹不剔掉 ageMs（每次读都变 ⇒ 每次都重写）',
         applied: f10Mutated !== routePristine2,
         run: () => { fs.writeFileSync(routeFile2, f10Mutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+      // ★★★ 2026-12-14（t6，用户拍板「快照只允许一份」）：两处新变异。
+      //   ① 让**旧的多槽**数据参与渲染（不删、直接取旧槽）⇒ ⑯-S2 必红；
+      //   ② 去掉**实例校验**（别的实例写的那份也认）⇒ ⑯-S3 必红。
+      const slotLegacyMutated = routePristine2.replace(
+        '    if (body.instances && typeof body.instances === \'object\') {\n      deleteSnapshotFile();\n      return null;\n    }',
+        '    if (body.instances && typeof body.instances === \'object\') {\n'
+          + '      return body.instances[Object.keys(body.instances)[0]]; // 变异：旧槽参与渲染\n    }',
+      );
+      results.push({
+        name: '⑯-M2 t6-S1：让**旧的多槽**数据参与渲染（旧的没删、还拿它渲染）',
+        applied: slotLegacyMutated !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, slotLegacyMutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+      const slotInstanceMutated = routePristine2.replace(
+        '    if (body.instanceId !== instanceId) return null;',
+        '    // 变异：不校验实例',
+      );
+      results.push({
+        name: '⑯-M2 t6-S2：不校验实例（别的实例写的那份也拿来做快路径）',
+        applied: slotInstanceMutated !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, slotInstanceMutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+      // ★★★ 2026-12-14（t6，t5 复核 F1）：把**幽灵剪枝**去掉 ⇒
+      //   「归属包确证不在」的工具名又进了注册表 ⇒ ⑲.6 必红。
+      const ghostMutated = routePristine2.replace(
+        '  const recordedNames = recordedNamesAll.filter((name) => !ghostNames.has(name));',
+        '  const recordedNames = recordedNamesAll; // 变异：不剪幽灵',
+      );
+      results.push({
+        name: '⑯-M2 t6-F1：去掉**幽灵剪枝**（已卸载插件的工具名又被当成「存在」）',
+        applied: ghostMutated !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, ghostMutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+      // ★★★ 同一单的另一头：把剪枝判据放宽成「**扫不动**（unknown）也剪」⇒
+      //   真工具被误杀 ⇒ ⑲.6b 必红。
+      const overPruneMutated = routePristine2.replace(
+        "    if (verdicts[pkg] === 'absent') out.add(tool);",
+        "    if (verdicts[pkg] === 'absent' || verdicts[pkg] === 'unknown') out.add(tool); // 变异：剪太狠",
+      );
+      results.push({
+        name: '⑯-M2 t6-F1b：幽灵剪枝剪太狠（连「扫不动」的真工具也剪了）',
+        applied: overPruneMutated !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, overPruneMutated, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
       });
     }
 
@@ -1972,9 +2045,11 @@ check('⑯.14 ★★ 快照**按实例隔离**：实例 B 不许拿到实例 A �
 const snapshotPath = path.join(FIXTURE_DIR, 'settings-snapshot.json');
 {
   const snapBody = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
-  const key = Object.keys(snapBody.instances || {})[0];
+  // ★ 2026-12-14（t6）：快照**只有一份**（不再按实例分槽）⇒
+  //   实例 id 在快照**自己身上**（body.instanceId），不再有一层「槽位」。
+  const key = typeof snapBody.instanceId === 'string' ? snapBody.instanceId : null;
   if (key) {
-    snapBody.instances[key].at = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    snapBody.at = new Date(Date.now() - 60 * 60 * 1000).toISOString();
     fs.writeFileSync(snapshotPath, JSON.stringify(snapBody), 'utf8');
     const freshReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings' });
     const freshRes = makeRes();
@@ -2037,8 +2112,10 @@ check('⑯.17 ★★★ 快照里**没有配置值**（配置一律现问宿主 
     try {
       const raw = fs.readFileSync(path.join(FIXTURE_DIR, 'settings-snapshot.json'), 'utf8');
       const body = JSON.parse(raw);
-      const entries = Object.values(body.instances || {});
-      return entries.length > 0 && entries.every((entry) => entry.value === undefined);
+      // ★ 2026-12-14（t6）：快照**只有一份** ⇒ 值就在快照**自己身上**。
+      return !!body && typeof body === 'object'
+        && body.value === undefined
+        && body.ownership !== undefined;
     } catch {
       return false;
     }
@@ -2072,6 +2149,155 @@ check('⑯.17 ★★★ 快照里**没有配置值**（配置一律现问宿主 
   check('⑯.18 ★★ 稳态**零写入**（内容没变 ⇒ 快照文件一个字节都不许动）',
     rawAfterSeed !== rawBefore && rawAfterSteady === rawAfterSeed,
     `写入前=${rawBefore.length} 字节，写入后=${rawAfterSeed.length} 字节，再来一次=${rawAfterSteady.length} 字节`);
+}
+
+// ── ⑯-S1~⑯-S4（2026-12-14，t6，用户拍板）：**快照只允许一份** ──────────────────
+//   ① 文件里只有当前那一份（没有多槽、没有「保留最近 N 份」）；
+//   ② **旧的多槽文件直接删掉**并重建成单份；
+//   ③ 混入**别的实例**的数据 ⇒ 丢弃（不参与渲染）且被覆盖成本实例那份；
+//   ④ 静态：代码里没有多槽那套，且快照文件**只有一处**直接读（唯一入口）。
+{
+  // ── ⑯-S1：写出来的快照就是**单份** ──
+  const singleBody = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
+  check('⑯-S1 ★★★ 快照文件里**只有一份**（没有多槽 instances；带写它那个实例的 id）',
+    !!singleBody && typeof singleBody === 'object'
+      && singleBody.instances === undefined
+      && typeof singleBody.instanceId === 'string' && singleBody.instanceId !== ''
+      && typeof singleBody.version === 'number',
+    JSON.stringify({
+      hasInstances: singleBody?.instances !== undefined,
+      instanceId: singleBody?.instanceId,
+      version: singleBody?.version,
+    }),
+    JSON.stringify({
+      hasInstances: singleBody?.instances !== undefined,
+      instanceId: singleBody?.instanceId,
+      version: singleBody?.version,
+    }),
+  );
+
+  // ── ⑯-S2：旧的**多槽**文件 ⇒ 删掉 + 重建成单份 ──
+  const legacySnapshot = {
+    version: 2,
+    instances: {
+      'legacy@2026-01-01T00:00:00.000Z#1': {
+        configKey: '{}',
+        ownership: { hostToolNames: ['legacy_slot_tool'], tools: {} },
+        provenance: null,
+        restrictableNames: [],
+        unrestrictableNames: [],
+        namesSource: 'live',
+        at: new Date().toISOString(),
+      },
+    },
+  };
+  fs.writeFileSync(snapshotPath, JSON.stringify(legacySnapshot), 'utf8');
+  const singleRoute = registerSettingsRoute({
+    ctx: makeHost({ toolNames: LIVE_TOOLS }).ctx,
+    current: {},
+    packageName: 'dsh-tool-visibility',
+    dataDir: FIXTURE_DIR,
+    instanceId: 'dtv-single-slot',
+    getOwnership: () => FAKE_LIVE,
+  });
+  // ★ 启动/加载时看到旧结构 ⇒ **直接删掉**（用户拍板：旧的删除，不留）。
+  const deletedAtStartup = !fs.existsSync(snapshotPath);
+  const singleReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings' });
+  const singleRes = makeRes();
+  singleRoute.handler(singleReq, singleRes);
+  await tick();
+  const rebuiltBody = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
+  const singleResponse = singleRes.json();
+  check('⑯-S2 ★★★ 旧的**多槽**快照文件 ⇒ 启动时删掉，并重建成**单份**（旧槽的数据不参与渲染）',
+    deletedAtStartup
+      && rebuiltBody.instances === undefined
+      && rebuiltBody.instanceId === 'dtv-single-slot'
+      && singleResponse.fromSnapshot !== true
+      && !(singleResponse.ownership?.hostToolNames || []).includes('legacy_slot_tool'),
+    JSON.stringify({
+      deletedAtStartup,
+      hasInstances: rebuiltBody.instances !== undefined,
+      instanceId: rebuiltBody.instanceId,
+      fromSnapshot: singleResponse.fromSnapshot,
+    }),
+    JSON.stringify({
+      deletedAtStartup,
+      hasInstances: rebuiltBody.instances !== undefined,
+      instanceId: rebuiltBody.instanceId,
+      fromSnapshot: singleResponse.fromSnapshot,
+    }),
+  );
+
+  // ── ⑯-S3：混入**别的实例**的数据 ⇒ 丢弃 + 覆盖成本实例那份 ──
+  const foreignSnapshot = {
+    version: 3,
+    instanceId: 'dtv-foreign-instance',
+    configKey: '{}',
+    ownership: { hostToolNames: ['foreign_instance_tool'], tools: {} },
+    provenance: null,
+    restrictableNames: [],
+    unrestrictableNames: [],
+    namesSource: 'live',
+    at: new Date().toISOString(),
+  };
+  fs.writeFileSync(snapshotPath, JSON.stringify(foreignSnapshot), 'utf8');
+  const foreignRoute = registerSettingsRoute({
+    ctx: makeHost({ toolNames: LIVE_TOOLS }).ctx,
+    current: {},
+    packageName: 'dsh-tool-visibility',
+    dataDir: FIXTURE_DIR,
+    instanceId: 'dtv-current-instance',
+    getOwnership: () => FAKE_LIVE,
+  });
+  const foreignReq = makeReq({ method: 'GET', url: '/dsh-tool-visibility/settings' });
+  const foreignRes = makeRes();
+  foreignRoute.handler(foreignReq, foreignRes);
+  await tick();
+  const foreignBody = foreignRes.json();
+  const overwrittenBody = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
+  check('⑯-S3 ★★★ 快照里混入**别的实例**的数据 ⇒ 丢弃（不参与渲染）且被**覆盖**成本实例那份',
+    foreignBody.fromSnapshot !== true
+      && !(foreignBody.ownership?.hostToolNames || []).includes('foreign_instance_tool')
+      && overwrittenBody.instanceId === 'dtv-current-instance'
+      && overwrittenBody.instances === undefined,
+    JSON.stringify({
+      fromSnapshot: foreignBody.fromSnapshot,
+      names: foreignBody.ownership?.hostToolNames,
+      instanceId: overwrittenBody.instanceId,
+    }),
+    JSON.stringify({
+      fromSnapshot: foreignBody.fromSnapshot,
+      names: foreignBody.ownership?.hostToolNames,
+      instanceId: overwrittenBody.instanceId,
+    }),
+  );
+
+  // ── ⑯-S4：静态 —— 没有「多槽」那套，且快照**只有一处**直接读 ──
+  const routeSource = fs.readFileSync(path.join(REPO, 'lib', 'settings-route.js'), 'utf8');
+  // ★ 按**行**数（同一行里出现两次也算一处 —— 那是同一个判断）。
+  const legacyMentions = routeSource.split(/\r?\n/).filter((line) => line.includes('body.instances')).length;
+  const readSites = (routeSource.match(/readFileSync\(snapshotFile/g) || []).length;
+  check('⑯-S4 ★★ 静态：代码里没有「多槽」那套（没有保留份数的常量、没有按实例取槽），'
+    + '旧结构只在「删掉它」那一处被认出来；快照文件**只有一处**直接读（唯一入口）',
+    !routeSource.includes('SNAPSHOT_MAX_INSTANCES')
+      && !routeSource.includes('readSnapshotMap')
+      && !/\.instances\s*\[/.test(routeSource)
+      && !/instances\s*:\s*Object\.fromEntries/.test(routeSource)
+      && legacyMentions === 1
+      && readSites === 1,
+    JSON.stringify({
+      hasMaxInstances: routeSource.includes('SNAPSHOT_MAX_INSTANCES'),
+      hasReadMap: routeSource.includes('readSnapshotMap'),
+      legacyMentions,
+      readSites,
+    }),
+    JSON.stringify({
+      hasMaxInstances: routeSource.includes('SNAPSHOT_MAX_INSTANCES'),
+      hasReadMap: routeSource.includes('readSnapshotMap'),
+      legacyMentions,
+      readSites,
+    }),
+  );
 }
 
 // ── ⑯.19（F4b）：**拿不到宿主配置时也要归一化** ────────────────────────────
@@ -2341,12 +2567,15 @@ console.log('⑲ t5：工具全集 = 宿主完整注册表；可见集是另一�
     packageName: 'dsh-tool-visibility',
     dataDir: FIXTURE_DIR,
     // ★ 运行时归属槽位里记着那个「被收窄收起来了」的名字（= 宿主自己那份表）。
+    //   ★ 2026-12-14（t6，t5 复核 F1）：存在性判据只认**当前**的那份
+    //     （currentHostToolNames —— 不累积）；累积那份（hostToolNames）不再当判据。
     getOwnership: () => ({
       degraded: false,
       namesSource: 'live',
       tools: { [NARROWED_ONLY]: 't5-narrowed-pkg' },
       hostPackageTools: {},
       hostToolNames: [...CATALOG, NARROWED_ONLY],
+      currentHostToolNames: [...CATALOG, NARROWED_ONLY],
       verdicts: { 't5-narrowed-pkg': 'owner' },
     }),
   });
@@ -2369,6 +2598,56 @@ console.log('⑲ t5：工具全集 = 宿主完整注册表；可见集是另一�
       return isRemovedTool(NARROWED_ONLY, table) === false;
     })(),
     '见上面两条');
+
+  // ── ⑲.6（t6，t5 复核 F1）：**幽灵工具不进注册表** ──
+  //   ★ 机制级风险：存在性判据用的那份表**只增不减** ⇒ 插件停用/卸载后，
+  //     它的工具名永远被当成「存在」（用户能勾一个根本不存在的工具，
+  //     统计页也不再标「已移除」）。
+  //   ⇒ 剪枝判据 = 归属包**确证不在**（verdict='absent'）。
+  //   ★ 'unknown'（那个包扫不动）**不剪** —— 宁可多列一条，也不把真工具误杀掉。
+  {
+    const GHOST = 't6_ghost_uninstalled_plugin_tool';
+    const UNKNOWN_PKG_TOOL = 't6_unknown_package_tool';
+    const t6Host = makeHost({ withWebServer: true, toolNames: CATALOG });
+    const t6Ctx = t6Host.ctx;
+    t6Ctx.tools = catalogTools;
+    const t6BaseGet = t6Ctx.get;
+    t6Ctx.get = (key, strict) => {
+      if (key === 'agents') {
+        if (strict === false) return { list: () => [sessionA] };
+        return undefined;
+      }
+      return t6BaseGet(key, strict);
+    };
+    const t6Route = registerSettingsRoute({
+      ctx: t6Ctx,
+      current: { hiddenTools: [] },
+      packageName: 'dsh-tool-visibility',
+      dataDir: FIXTURE_DIR,
+      // ★ 累积表里有那两个名字（= 已卸载插件留下的）；但**当前**表里没有它们。
+      //   幽灵那个的归属包**确证不在**；另一个的归属包**扫不动**（unknown）⇒ 不该剪。
+      getOwnership: () => ({
+        degraded: false,
+        namesSource: 'live',
+        tools: { [GHOST]: 't6-ghost-pkg', [UNKNOWN_PKG_TOOL]: 't6-unknown-pkg' },
+        hostPackageTools: {},
+        hostToolNames: [...CATALOG, GHOST, UNKNOWN_PKG_TOOL],
+        currentHostToolNames: [...CATALOG],
+        verdicts: { 't6-ghost-pkg': 'absent', 't6-unknown-pkg': 'unknown' },
+      }),
+    });
+    const t6Req = makeReq({ method: 'GET' });
+    const t6Res = makeRes();
+    t6Route.handler(t6Req, t6Res);
+    const t6Body = t6Res.json();
+    const t6Names = t6Body?.ownership?.hostToolNames || [];
+    check('⑲.6 ★★★ 归属包**确证不在**（absent）的工具**不进注册表**（幽灵剪枝，t5 复核 F1）',
+      !t6Names.includes(GHOST) && t6Names.includes(GLOBAL_SEEN),
+      JSON.stringify(t6Names));
+    check('⑲.6b ★★★ 归属包**扫不动**（unknown）的工具**不许剪**（宁可多列，也不误杀真工具）',
+      t6Names.includes(UNKNOWN_PKG_TOOL),
+      JSON.stringify(t6Names));
+  }
 
   // ── 页面侧：「已移除」徽标只认**完整注册表**（t5 的第二个概念不许顶替它）。
   applyLiveOwnership(t5Body.ownership);

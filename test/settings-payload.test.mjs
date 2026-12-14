@@ -240,13 +240,17 @@ const FIXTURE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-settings-payload-
 const FIXTURE_OWNERSHIP_TOOL = 'fixture_persisted_tool';
 const FIXTURE_CACHE_TOOL = 'fixture_cached_tool';
 const FIXTURE_WATCH_TOOL = 'fixture_watch_tool';
+// ★ 2026-12-14（t6，t5 复核 F1）：**幽灵** = 归属包**确证不在**（absent）的那个工具
+//   （插件被卸载后留下的）⇒ 存在性判据必须把它**剪掉**。
+const FIXTURE_GHOST_TOOL = 'fixture_ghost_uninstalled_tool';
+const FIXTURE_GHOST_PACKAGE = 'fixture-ghost-pkg';
 const FIXTURE_PACKAGE = 'fixture-pkg';
 fs.writeFileSync(path.join(FIXTURE_DIR, 'tool-ownership.json'), JSON.stringify({
   version: 3,
-  tools: { [FIXTURE_OWNERSHIP_TOOL]: FIXTURE_PACKAGE },
+  tools: { [FIXTURE_OWNERSHIP_TOOL]: FIXTURE_PACKAGE, [FIXTURE_GHOST_TOOL]: FIXTURE_GHOST_PACKAGE },
   hostPackageTools: {},
-  hostToolNames: [FIXTURE_OWNERSHIP_TOOL],
-  verdicts: { [FIXTURE_PACKAGE]: 'owner' },
+  hostToolNames: [FIXTURE_OWNERSHIP_TOOL, FIXTURE_GHOST_TOOL],
+  verdicts: { [FIXTURE_PACKAGE]: 'owner', [FIXTURE_GHOST_PACKAGE]: 'absent' },
   degraded: false,
 }), 'utf8');
 fs.writeFileSync(path.join(FIXTURE_DIR, 'tool-owner-cache.json'), JSON.stringify({
@@ -594,16 +598,21 @@ const sessionBody = sessionRes.json();
 check('有会话时 GET 的工具表里有那个会话的工具',
   (sessionBody.ownership?.hostToolNames || []).includes('fixture_session_tool'),
   JSON.stringify(sessionBody.ownership?.hostToolNames));
-// ★★ 2026-12-14（t5）：名单 = 宿主**完整注册表** = 会话视图 ∪「宿主自己那份表」。
-//   ⇒ 落盘那份（宿主自己表里记着的名字）**要**并进来 ——
+// ★★ 2026-12-14（t5 / t6）：名单 = 宿主**完整注册表** = 会话视图 ∪「宿主自己那份表」。
+//   ⇒ 宿主自己那份表里记着的名字**要**并进来 ——
 //     「宿主注册过、但这一轮被收窄收起来了」的那批工具（pwsh / read / present …）
 //     在**任何**会话视图里都看不见 ⇒ 少了这一半 ⇒ 页面上列不出来（报障：缺 29 个工具）。
 //   ★ 但**收窄后可见集**里不许有它（两个概念不许混用）。
+// ★★ 2026-12-14（t6，t5 复核 F1）：**幽灵**（归属包**确证不在** = absent）**不进**名单 ——
+//   插件停用/卸载之后，它的工具名永远被当成「存在」⇒ 用户能勾一个根本不存在的工具。
 check('有会话时「宿主自己那份表」里的名字**进得来**（存在但当前被收起的工具必须列得出来）',
-  (sessionBody.ownership?.hostToolNames || []).includes(FIXTURE_OWNERSHIP_TOOL),
+  (sessionBody.ownership?.hostToolNames || []).includes(FIXTURE_WATCH_TOOL),
+  JSON.stringify(sessionBody.ownership?.hostToolNames));
+check('★ 归属包**确证不在**（absent）的**幽灵**工具**不进**名单（t5 复核 F1）',
+  !(sessionBody.ownership?.hostToolNames || []).includes(FIXTURE_GHOST_TOOL),
   JSON.stringify(sessionBody.ownership?.hostToolNames));
 check('但它**不在**收窄后可见集里（存在 ≠ 此刻看得见：两个概念不许混用）',
-  !(sessionBody.ownership?.visibleToolNames || []).includes(FIXTURE_OWNERSHIP_TOOL),
+  !(sessionBody.ownership?.visibleToolNames || []).includes(FIXTURE_WATCH_TOOL),
   JSON.stringify(sessionBody.ownership?.visibleToolNames));
 check('有会话时 namesSource=live（这一轮拿到的是在线会话的工具表）',
   sessionBody.namesSource === 'live' || sessionBody.ownership?.namesSource === 'live',

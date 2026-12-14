@@ -64,6 +64,10 @@ import {
   startWatcher,
   tmpRoot,
 } from './lib/isolation.mjs';
+// ★ 2026-12-14（t6，用户拍板 5.13）：**生产统计文件**的名字从插件自己的常量取
+//   （不写死第二份 —— 写死就会与真身对不上）。
+import { DISPLAY_ORDER_FILE, STATS_SNAPSHOT_FILE } from '../lib/index.js';
+import { LEGACY_STATS_FILE, TOOL_USAGE_STATS_FILE } from '../lib/tool-usage-stats.js';
 
 const SELF_FILE = path.basename(fileURLToPath(import.meta.url));
 const SCRIPTS_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -113,7 +117,102 @@ console.log('  [变异] 已把隔离目录里的同一份 mock 覆盖进生产�
 await new Promise((resolve) => setTimeout(resolve, 300));
 `;
 
+/**
+ * 变异模式第三种探针：**往生产统计文件里塞假读数**（2026-12-14 t6 / 5.13）。
+ *
+ * ★ 为什么单独造这一个：前两个探针证明的是「机制能抓住新增/覆盖」，
+ *   这一条专打**统计文件**（用户直接看得见的数字）——
+ *   自检往 stats-snapshot.json / display-order.json 里塞一份假统计，
+ *   用户下一次打开设置页看到的就是假数字 ⇒ 必须当场判红。
+ * ★ 探针把**同样的字节**先写进隔离目录（自检自己写的留痕），再写进生产目录
+ *   ⇒ judgePollution 能对上 sha256 ⇒ 判红。
+ */
+const MUTATION_STATS_PROBE = `import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+// ① 先写进**隔离目录**：这是「自检自己写的字节」的留痕
+//   （★ 文件名要**另起一个** —— 隔离基座是按「同名且内容相同」判「不是自检写的」，
+//     同名同内容会让它认成「生产目录带来的」⇒ 判不出我们写了生产目录）。
+const iso = process.env.DSH_TOOL_VISIBILITY_DIR;
+const marker = JSON.stringify({ mock: 't6-mutation-stats', at: 'fixed' });
+if (iso) fs.writeFileSync(path.join(iso, 'isolation-mock.json'), marker, 'utf8');
+// ② 再把**同样的字节**写进生产目录的**统计文件**（用户直接看得见的数字）。
+const prod = path.join(
+  os.homedir(),
+  '.dsh', 'storages', 'dsh-tool-visibility', 'stats-snapshot.json',
+);
+fs.writeFileSync(prod, marker, 'utf8');
+console.log('  [变异] 已把假统计写进生产目录：' + prod);
+await new Promise((resolve) => setTimeout(resolve, 300));
+`;
+
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/**
+ * ★★★ 2026-12-14（t6，用户拍板 5.13）：**生产统计文件**（验证/自动化不许写它们）。
+ *
+ *   这几份文件的值会**直接显示给用户**（统计面板的数字、显示顺序）⇒
+ *   自检往里面塞假读数 = 用户看到假数据（比没诊断更坏）。
+ *
+ *   · 名字从插件自己的常量取（STATS_SNAPSHOT_FILE / DISPLAY_ORDER_FILE /
+ *     TOOL_USAGE_STATS_FILE / LEGACY_STATS_FILE）—— 不写死第二份。
+ *   · 两条防线：
+ *     ① **静态**：任何会写统计文件的自检，源码里必须同时出现「临时目录」——
+ *        否则它可能写到生产目录（判红）。
+ *     ② **动态**：跑完全部自检后逐个比对读数（跑前/跑后的 sha256 + mtime + 体积）。
+ */
+const STATS_FILES = Object.freeze([
+  STATS_SNAPSHOT_FILE,
+  DISPLAY_ORDER_FILE,
+  TOOL_USAGE_STATS_FILE,
+  LEGACY_STATS_FILE,
+]);
+
+/** 会往统计文件里写的那些调用（源码里出现即视为「写统计的自检」）。 */
+const STATS_WRITER_PATTERN = /writeStatsResult|writeDisplayOrder|saveStore|writeSnapshot|saveToolUsageStats/;
+/** 「写到临时目录」的证据（源码里出现即视为「隔离过」）。 */
+const TEMP_DIR_PATTERN = /mkdtemp|tmpdir|TMPDIR|DSH_SELFTEST|SELF_CHECK_DATA_DIR|DSH_TOOL_VISIBILITY_DIR/;
+
+/**
+ * 静态防线：会写统计文件的每条自检，源码里都得有「临时目录」。
+ *
+ * @param {string[]} scripts 自检脚本名（运行时枚举）
+ * @returns {{checked: number, writers: string[], offenders: string[]}}
+ */
+function checkStatsWritersUseTempDir(scripts) {
+  const writers = [];
+  const offenders = [];
+  for (const name of scripts) {
+    const full = path.isAbsolute(name) ? name : path.join(SCRIPTS_DIR, name);
+    let source = '';
+    try { source = fs.readFileSync(full, 'utf8'); } catch { continue; }
+    if (!STATS_WRITER_PATTERN.test(source)) continue;
+    writers.push(path.basename(full));
+    if (!TEMP_DIR_PATTERN.test(source)) offenders.push(path.basename(full));
+  }
+  return { checked: writers.length, writers, offenders };
+}
+
+/**
+ * 动态防线：跑完一轮后逐个统计文件的读数（跑前 → 跑后）。
+ *
+ * @param {object} pass runIsolationPass 的结果
+ * @returns {{file: string, before: object|null, after: object|null, changed: boolean}[]}
+ */
+function statsFileReadings(pass) {
+  return STATS_FILES.map((file) => {
+    const before = pass.before.get(file) || null;
+    const after = pass.after.get(file) || null;
+    const changed = !before && !after
+      ? false
+      : (!before || !after
+        ? true
+        : (before.sha256 !== after.sha256
+          || before.mtimeMs !== after.mtimeMs
+          || before.size !== after.size));
+    return { file, before, after, changed };
+  });
+}
 
 /**
  * 跑一遍「拍快照 → 跑自检 → 再拍快照 → 比对」。
@@ -371,6 +470,8 @@ if (process.argv.includes('--fixtures')) {
   const cases = [
     { label: '变异①：往生产目录**新增**一个文件', source: MUTATION_PROBE, name: 'verify-mutation-add.mjs', restore: ['isolation-probe.json'] },
     { label: '变异②：**覆盖**生产目录里已有的文件（老事故 F1 的形态）', source: MUTATION_OVERWRITE_PROBE, name: 'verify-mutation-overwrite.mjs', restore: ['stats-route-diag.json'] },
+    // ★ 2026-12-14（t6 / 5.13）：专打**生产统计文件**（用户直接看得见的数字）。
+    { label: '变异③：往**生产统计文件**里塞假读数（5.13 那条）', source: MUTATION_STATS_PROBE, name: 'verify-mutation-stats.mjs', restore: [STATS_SNAPSHOT_FILE] },
   ];
   let allRed = true;
   for (const item of cases) {
@@ -401,6 +502,17 @@ if (process.argv.includes('--fixtures')) {
 const scripts = listSelfCheckScripts(SCRIPTS_DIR, SELF_FILE);
 console.log('');
 console.log(`自检脚本：${scripts.length} 条（运行时枚举，不写死）`);
+
+// ★★★ 2026-12-14（t6 / 5.13）静态防线：会写统计文件的每条自检，源码里都得有临时目录。
+const writerCheck = checkStatsWritersUseTempDir(scripts);
+console.log(`会写统计文件的自检：${writerCheck.checked} 条（${writerCheck.writers.join('、') || '无'}）`);
+if (writerCheck.offenders.length) {
+  console.log('');
+  console.log('【不过】有自检会写统计文件、但源码里看不到临时目录 ⇒ 它可能写到生产目录：');
+  for (const name of writerCheck.offenders) console.log(`  [不过] ${name}`);
+  process.exit(1);
+}
+console.log('  静态防线：每一条都指向临时目录（不写生产目录）');
 console.log('');
 const watcherFile = path.join(tmpRoot(), `dsh-selftest-watcher-${process.pid}.jsonl`);
 const watcher = startWatcher({ dir: PROD, outFile: watcherFile });
@@ -424,6 +536,22 @@ console.log(`隔离目录收到自检的写：${pass.isolatedWriteTotal} 处`
 console.log(`生产目录文件数：跑之前 ${pass.before.size} 个 → 跑之后 ${pass.after.size} 个（本轮共扫描 ${pass.before.size + pass.after.size} 次文件读数）`);
 
 const verdict = judgePollution(pass, events);
+// ★★★ 2026-12-14（t6 / 5.13）动态防线：跑完一轮验证，**生产统计文件的读数**。
+console.log('');
+console.log(`生产统计文件（跑完一轮验证的读数，共 ${STATS_FILES.length} 个，名字取自插件自己的常量）：`);
+const statsReadings = statsFileReadings(pass);
+let statsChanged = 0;
+for (const item of statsReadings) {
+  const before = item.before
+    ? `sha256=${item.before.sha256.slice(0, 12)}… mtime=${new Date(item.before.mtimeMs).toISOString()} 体积=${item.before.size}`
+    : '（跑前没有这个文件）';
+  const after = item.after
+    ? `sha256=${item.after.sha256.slice(0, 12)}… mtime=${new Date(item.after.mtimeMs).toISOString()} 体积=${item.after.size}`
+    : '（跑后没有这个文件）';
+  const mark = item.changed ? '⚠ 变了' : '零变化';
+  if (item.changed) statsChanged += 1;
+  console.log(`  · ${item.file}：${before} → ${after}  ${mark}`);
+}
 if (verdict.hostChurn.length) {
   console.log('');
   console.log(`生产目录另有 ${verdict.hostChurn.length} 个文件变了，但**找不到本仓代码的痕迹**（生产目录是活目录，宿主自己会重写）⇒ 不判红：`);
@@ -441,5 +569,10 @@ if (verdict.red.length) {
 console.log('');
 console.log(`结论：通过（跑完 ${pass.results.length} 条自检，生产目录没有新增/删除任何文件；`
   + `${verdict.hostChurn.length} 个文件的变化找不到本仓代码的痕迹（按宿主自己写的处理）；`
-  + `隔离目录收到自检的写 ${pass.isolatedWriteTotal} 处）`);
+  + `隔离目录收到自检的写 ${pass.isolatedWriteTotal} 处；`
+  + `生产统计文件 ${STATS_FILES.length} 个里变了 ${statsChanged} 个）`);
+if (statsChanged > 0) {
+  console.log('（统计文件有变化的，看上面「生产统计文件」那一段的读数：'
+    + '能找到本仓代码的痕迹就说明自检污染了生产目录 —— 判红那一条会先报出来）');
+}
 process.exit(0);

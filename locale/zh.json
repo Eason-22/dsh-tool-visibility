@@ -115,6 +115,7 @@
   "statsFilterHidden": "已隐藏 {n} 个已移除的工具",
   "groupCheckedLabel": "已勾 {n}",
   "groupCallsUnit": "次调用",
+  "groupCheckedCallsLabel": "已勾合计 {n} 次调用",
   "toolUsageStatsNote": "每天 0 点后才会统计前一天的数据，不含当天数据。你选几天，就显示从昨天往前数几天的数据。",
   "toolUsageStatsPartialNote": "实际只有 {n} 天的数据，先按 {n} 天显示。",
   "statsScanRunning": "正在重新生成截至昨天的数据",

@@ -107,8 +107,8 @@ const MUTATIONS = [
     //   （它上面那行注释是「这个工具从点名单里摘掉…」），
     //   不是「没有前缀的独立工具」那一支（8 空格缩进、上面是「没有前缀（独立工具）：直接点名。」）。
     //   indexOf 取的是**第一处** ⇒ needle 指错地方 = 变异与断言不对应（白测）。
-    needle: '      // 这个工具从点名单里摘掉 ⇒ 它不再常驻（同组其余不受影响）。\n      next.tools.delete(name);',
-    comment: '      /* 变异：这一行已删 */',
+    needle: '    else cancelled.add(name);',
+    comment: '    else { /* 变异：这一行已删 */ }',
     expect: '取消 alpha_two：alpha_two 不在常驻工具名单里了 —— 期望 不含 alpha_two，实际',
   },
   {
@@ -126,8 +126,8 @@ const MUTATIONS = [
     //   不是「独立工具组」那一支（8 空格缩进、else 分支）—— alpha_ 有前缀，走的是前者。
     //   （2026-12-05：task-46 把这一支从「一行式 for」改成了「带花括号的多行 for」，
     //     needle 跟着实现一起更新 —— 找不到这一行时脚本会当场报 [FAIL]、不会假装绿。）
-    needle: '        for (const name of groupNames) {\n          next.tools.delete(name);',
-    comment: '        for (const name of groupNames) {\n          /* 变异：这一行已删 */',
+    needle: '        cancelled.add(name);',
+    comment: '        /* 变异：这一行已删 */',
     expect: '取消整组 fa-pkg-alpha：两个工具都被摘掉 —— 期望 两个都不在，实际',
   },
   {
@@ -146,19 +146,24 @@ const MUTATIONS = [
   //   ★ 每一处都必须**当场变红** —— 否则这三件事就只是「代码里写了」，没有守卫。
   {
     name: 'M6 🟡「收不掉」那一行强制勾上（buildViewModel 的 groupToolRow）',
-    needle: '        checked: unrestrictable || toolIsResident(name, selection, rows),',
+    needle: '        checked: locked || unrestrictable ? true : (configPending ? false : toolIsResident(name, selection, rows)),',
     comment: '        /* 变异：这一行已删 */',
     // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
     //   needle 改的是「那一行勾上不上」⇒ 这条钉的是 ⑨.4（🟡 那一行必须是勾上态）。
     expect: '⑨.4 🟡 那一行的勾选框是勾上态（收不掉 = 常驻，用户 2026-12-06 拍板） —— 期望 标签里带 checked，实际',
   },
   {
-    name: 'M7 统计把 🟡「收不掉」算进常驻（buildViewModel 的 residentNames）',
-    needle: '      if (unrestrictableSet.has(name) || toolIsResident(name, selection, rows)) residentNames.add(name);',
-    comment: '      /* 变异：这一行已删 */',
+    name: 'M7 组头「已勾 n」把 🟡「收不掉」算进去（buildViewModel 的 groupRow residentCount）',
+    needle: '    const residentCount = names.filter((name) => unrestrictableSet.has(name) || toolIsResident(name, selection, rows)).length;',
+    comment: '    const residentCount = names.filter((name) => toolIsResident(name, selection, rows)).length; // 变异：🟡 不算进「已勾 n」',
     // ★ expect 用**失败行独有的整句**。
-    //   needle 改的是「哪些算常驻」⇒ 这条钉的是 ⑨.6（常驻工具数必须是 5）。
-    expect: '⑨.6 常驻工具数必须把🟡「收不掉」的那两个也算进去（3 个常驻 + 2 个🟡 = 5） —— 期望 5，实际',
+    //   ★★★ 2026-12-14（t6）：靶子换成了**组头「已勾 n」**那一行 ——
+    //     以前瞄的是 buildViewModel 里那份 residentNames（它**喂不到**统计条：
+    //     统计条走 summarizeGroups → toolIsResident，而那一路认的是收起名单）
+    //     ⇒ 老变异是**空转**的（删了它自检照样全绿 = 假绿）。
+    //   ★ 现在钉的是真在实现「🟡 算进常驻」的那半句（组头「已勾 n」的口径），
+    //     配 ⑨.11 那个夹具（🟡 在收起名单里）⇒ 删掉它 ⑨.11 当场变红。
+    expect: '⑨.11 组头「已勾 n」把**藏在收起名单里**的🟡也算进去（不可取消组是 2，不是 1） —— 期望 2，实际',
   },
   {
     name: 'M8 整组都是🟡时组头也灰掉（buildViewModel 的 groupIsAllUnrestrictable）',
@@ -396,6 +401,20 @@ function inputTag(html, kind, id) {
     if (tag.includes(`data-kind="${kind}"`) && tag.includes(`data-id="${id}"`)) return tag;
   }
   return null;
+}
+
+/**
+ * 某个**组**的组头「已勾 n」里那个数（取不到 ⇒ null）。
+ *
+ * ★ 为什么单独写一个：组头那一行是扁平的 HTML 串 ⇒ 光看全文分不清
+ *   「已勾 2」是哪个组的（一个页面里有好几个组）⇒ 必须**从那个组的 input 往后找**。
+ */
+function groupCheckedCount(html, groupId) {
+  const tag = inputTag(html, 'group', groupId);
+  if (!tag) return null;
+  const after = String(html).slice(String(html).indexOf(tag) + tag.length, String(html).indexOf(tag) + tag.length + 4000);
+  const m = after.match(/已勾 (\d+)/);
+  return m ? Number(m[1]) : null;
 }
 
 /* ═══════════════ 假数据集（答案写死在断言里） ═══════════════ */
@@ -1547,6 +1566,27 @@ check(
   '勾上 + 没灰',
   String(greenRowF),
 );
+
+// ── ⑨.11（t6 补闸）：🟡「收不掉」的工具**即使被写进收起名单**，组头「已勾 n」也要算上它 ──
+//   ★ 为什么要有这一条（老守卫是软的）：老夹具里 beta_one / beta_two **压根不在收起名单里**
+//     ⇒「把🟡算进常驻」那半句实现（unrestrictableSet.has(name) || …）在老夹具下是**空转**的
+//     ⇒ 变异把它删掉，自检照样全绿（**假绿**：守卫存在但不咬人）。
+//   ★ 这一条让它**可观察**：把 beta_one 写进收起名单 ⇒ 组头仍必须说「已勾 2」。
+//   ★ 这场景**本来不该发生**（判定层不会把🟡写进收起名单）—— 正是「不该发生」才要有守卫。
+const SELECTION_F2 = { hiddenTools: ['alpha_four', 'beta_one'] };
+const vmF2 = buildViewModel({
+  rows: { ...ROWS_F, groups: groupsF, balance: null, hasStats: true },
+  selection: SELECTION_F2,
+});
+const htmlF2 = renderToHtml(vmF2);
+setRuntimeOwnership(null);   // 还原：不留残留给后面的断言
+const lockedCheckedF2 = groupCheckedCount(htmlF2, LOCKED_GROUP_ID);
+check(
+  '⑨.11 组头「已勾 n」把**藏在收起名单里**的🟡也算进去（不可取消组是 2，不是 1）',
+  lockedCheckedF2 === 2,
+  2,
+  String(lockedCheckedF2),
+);
 check(
   '⑨.11 🔵 那一行没被误伤：没勾、没灰（用户仍能勾上）',
   !!blueRowF && !isFullyChecked(blueRowF) && !blueRowF.includes('disabled='),
@@ -1729,7 +1769,7 @@ check(
 setHostRestrictableNames(null);
 setHostUnrestrictableNames(null);
 
-/* ═══════════ ⑪ 显示顺序：按调用次数排、且**只在打开时算一次**（2026-12-09 t8） ═══════════ */
+/* ═══════════ ⑪ 显示顺序：按**「统计」那份**的调用次数排（2026-12-14 t6，用户拍板 F1） ═══════════ */
 
 console.log('');
 console.log('⑪ 显示顺序：包三段按调用次数、包内两段按调用次数；快照是**输入**（勾选/数据刷新都不重算）');
@@ -1759,7 +1799,7 @@ const SEL_ORDER = { hiddenTools: ['a2', 'a3', 'c1', 'e0', 'e1', 'e2', 'z0', 'z9'
 const SEL_ALL_OFF = { hiddenTools: ['a1', 'a2', 'a3', 'b1', 'b2', 'c1', 'e0', 'e1', 'e2', 'z0', 'z9'] };
 
 const groupsOrder = buildGroups(ROWS_ORDER);
-const order1 = computeDisplayOrder(groupsOrder, ROWS_ORDER, SEL_ORDER);
+const order1 = computeDisplayOrder(groupsOrder, ROWS_ORDER.toolCalls, SEL_ORDER, { rows: ROWS_ORDER });
 
 check(
   '⑪.1 包三段：有勾选的包在前（按已勾选之和降序），一个都没勾的在后（按全部之和降序）',
@@ -1859,7 +1899,7 @@ const isSubsequence = (subset, full) => {
 
 const groupsSearch = buildGroups(ROWS_SEARCH);
 // ★ 快照 = **输入**（2026-12-14 t1）：这一段先算一份快照，两次渲染都用**同一份**。
-const orderSearch = computeDisplayOrder(groupsSearch, ROWS_SEARCH, SEL_SEARCH);
+const orderSearch = computeDisplayOrder(groupsSearch, ROWS_SEARCH.toolCalls, SEL_SEARCH, { rows: ROWS_SEARCH });
 const orderNoSearch = groupHeaderOrder(renderToHtml(
   buildViewModel({ rows: ROWS_SEARCH, selection: SEL_SEARCH, query: '', displayOrder: orderSearch }),
 ));
@@ -1881,7 +1921,7 @@ check(
 //   ★ 「搜索时又排一遍」在实现里的写法 = 拿**筛过的组**重算；而筛过的组只剩「看得见的」
 //     那几个工具（allNames 也只剩它们）⇒ 部分勾选的包会被算成「一个都没勾」，段位就变了。
 const narrowedVisible = filterGroups(groupsSearch, 'n').map((g) => ({ ...g, allNames: g.names }));
-const wrongSearchedOrder = computeDisplayOrder(narrowedVisible, ROWS_SEARCH, SEL_SEARCH);
+const wrongSearchedOrder = computeDisplayOrder(narrowedVisible, ROWS_SEARCH.toolCalls, SEL_SEARCH, { rows: ROWS_SEARCH });
 check(
   '⑪.7b 反向验证：搜索时若又排一遍（按筛过的组重算），顺序就不再是子序列 —— 这条判据咬得住',
   wrongSearchedOrder.packages.length >= 2
@@ -1906,7 +1946,7 @@ const groupsLocked = [
     calls: 11, toolCount: 3, locked: false,
   },
 ];
-const orderLocked = computeDisplayOrder(groupsLocked, rowsLockedCalls, SEL_ORDER);
+const orderLocked = computeDisplayOrder(groupsLocked, rowsLockedCalls.toolCalls, SEL_ORDER, { rows: rowsLockedCalls });
 check(
   '⑪.8 「不可取消」固定第一，组内也按调用数降序（lk2 9 次 > lk1 2 次 > lk3 0 次）',
   orderLocked.packages[0] === LOCKED_GROUP_ID
@@ -1935,7 +1975,7 @@ check(
 
 // ★ 反向验证（证明这条判据不是空转）：如果**按新数据重算**，顺序就会变
 //   （pkg-a 的 a1 从 100 涨到 99999 ⇒ 已勾选之和 100 → 99999 ⇒ 排到第一）。
-const orderIfRecomputed = computeDisplayOrder(buildGroups(refreshedRows), refreshedRows, SEL_ORDER);
+const orderIfRecomputed = computeDisplayOrder(buildGroups(refreshedRows), refreshedRows.toolCalls, SEL_ORDER, { rows: refreshedRows });
 check(
   '⑪.9b 反向验证：若在数据刷新时重算，顺序**就会变**（pkg-a 变成第一）—— 这条判据咬得住',
   orderIfRecomputed.packages[0] === 'pkg-a' && JSON.stringify(orderIfRecomputed.packages) !== JSON.stringify(order1.packages),
@@ -1947,7 +1987,9 @@ check(
 //   ★ 它**只**在三个时机被调：打开时的兜底（不落盘）、点「统计」成功后、点「保存」成功后。
 //   ★ 这一条钉住「它算出来的就是按次数倒序」—— 「统计/保存」那两条在
 //   scripts/verify-display-order.mjs 里（那边还有变异自测 + 落盘读回）。
-const pageOrder = computePageDisplayOrder({ rows: ROWS_ORDER, selection: SEL_ORDER });
+// ★ 2026-12-14（t6，用户拍板 F1）：排序的次数**只认「统计」那份** ⇒ 这里给一份统计结果。
+const ORDER_STATS = { top: Object.entries(ROWS_ORDER.toolCalls).map(([name, calls]) => ({ name, calls })) };
+const pageOrder = computePageDisplayOrder({ rows: ROWS_ORDER, selection: SEL_ORDER, statsResult: ORDER_STATS });
 check(
   '⑪.10 computePageDisplayOrder 算出来的就是「按次数倒序」那份（pkg-b 505 在 pkg-a 100 前）',
   JSON.stringify(pageOrder.packages) === JSON.stringify(order1.packages)

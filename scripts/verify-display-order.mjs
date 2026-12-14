@@ -50,6 +50,8 @@ import { fileURLToPath } from 'node:url';
 import {
   DISPLAY_ORDER_ROUTE_PATH,
   STATS_ROUTE_PATH,
+  buildGroups,
+  computeDisplayOrder,
   fetchDisplayOrder,
   normalizeDisplayOrder,
   registerSettingsSection,
@@ -531,9 +533,48 @@ function relativeOrder(order) {
 }
 
 /**
+ * 假 React 树里一个节点的文字（children 可能是字符串、数组、节点）。
+ * @param {unknown} node
+ * @param {WeakSet<object>} [seen]
+ * @returns {string}
+ */
+function textOf(node, seen = new WeakSet()) {
+  if (node == null || node === false) return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map((item) => textOf(item, seen)).join('');
+  if (typeof node !== 'object') return '';
+  if (seen.has(node)) return '';
+  seen.add(node);
+  const kids = node.props?.children;
+  if (kids === undefined) return '';
+  return textOf(Array.isArray(kids) ? kids : [kids], seen);
+}
+
+/**
+ * 组头第二行的文字（每组一行，顺序 = 显示顺序）。
+ *
+ * ★ 只取**组行自己**那一行（row-main 里的 row-meta）——
+ *   展开后每个工具行也有 row-meta，但那些在 group-details 里，不算。
+ */
+function groupHeaderMetaFromTree(tree) {
+  const out = [];
+  for (const row of findNodes(tree, (n) => String(n.props?.className || '').split(/\s+/).includes('group-row'))) {
+    const main = findNodes(row, (n) => String(n.props?.className || '') === 'row-main')[0];
+    if (!main) continue;
+    const meta = findNodes(main, (n) => String(n.props?.className || '') === 'row-meta')[0];
+    if (!meta) continue;
+    out.push(textOf(meta));
+  }
+  return out;
+}
+
+/**
  * 挂一个设置页（假宿主 + 假 fetch）。
  *
- * @param {{savedOrder?: object|null}} options savedOrder = 宿主那边已经落盘的那份（null = 没有）
+ * @param {{savedOrder?: object|null, daily?: object|null, statsFetch?: Function}} options
+ *        savedOrder = 宿主那边已经落盘的那份（null = 没有）
+ *        daily = 假按天表（点「统计」时读它）
+ *        statsFetch = (第几次 GET /stats) => {stats, daily, scan}（用来演「宿主正在扫描」那条分支）
  */
 async function mountPage(options = {}) {
   const host = createFakeReact();
@@ -541,6 +582,7 @@ async function mountPage(options = {}) {
   const orderPosts = [];
   const originalFetch = globalThis.fetch;
   let savedOrder = options.savedOrder ?? null;
+  let statsGetCount = 0;
 
   globalThis.fetch = async (url, init = {}) => {
     const method = String(init?.method || 'GET').toUpperCase();
@@ -560,7 +602,12 @@ async function mountPage(options = {}) {
       return { ok: true, json: async () => ({ ok: true }) };
     }
     if (method === 'GET' && target.startsWith(STATS_ROUTE_PATH)) {
-      return { ok: true, json: async () => ({ ok: true, stats: null, daily: fakeDaily(), scan: null }) };
+      const call = statsGetCount;
+      statsGetCount += 1;
+      const payload = typeof options.statsFetch === 'function'
+        ? (options.statsFetch(call) || {})
+        : { stats: null, daily: options.daily ?? fakeDaily(), scan: null };
+      return { ok: true, json: async () => ({ ok: true, ...payload }) };
     }
     if (method === 'GET' && target.startsWith('/dsh-tool-visibility/settings')) {
       return {
@@ -648,6 +695,14 @@ async function mountPage(options = {}) {
         await host.flushAsync();
         return host.tree();
       },
+      /** 等一会儿（用来等扫描轮询那一拍）再重渲染。 */
+      async waitFor(ms) {
+        await new Promise((resolve) => { setTimeout(resolve, ms); });
+        await host.flushAsync();
+        return host.tree();
+      },
+      /** 组头那一行的文字（每组一行，顺序 = 显示顺序）。 */
+      groupHeaderMeta: () => groupHeaderMetaFromTree(host.tree()),
       dispose() {
         globalThis.fetch = originalFetch;
         setRuntimeOwnership(null);
@@ -740,9 +795,9 @@ try {
   await pageSave.clickSave();
   const order = pageSave.groupOrder();
   check(
-    '④.8 点「保存」⇒ 顺序改成**按次数倒序**',
-    JSON.stringify(order) === JSON.stringify(['fa-pkg-beta', 'fa-pkg-alpha']),
-    '["fa-pkg-beta","fa-pkg-alpha"]（按次数倒序）',
+    '④.8 点「保存」⇒ 顺序重算并落盘；**没有统计结果 ⇒ 按名字排**（不按采集数据的次数）',
+    JSON.stringify(order) === JSON.stringify(['fa-pkg-alpha', 'fa-pkg-beta']),
+    '["fa-pkg-alpha","fa-pkg-beta"]（按名字；采集数据那份是反的）',
     JSON.stringify(order),
   );
   check(
@@ -757,8 +812,7 @@ try {
 
 /* ── ④.10 数据刷新（宿主换了 rows）⇒ 顺序一个字都不许动 ── */
 const pageRefresh = await mountPage({ savedOrder: null });
-try {
-  const before = pageRefresh.groupOrder();
+try {  const before = pageRefresh.groupOrder();
   await pageRefresh.refreshData();
   const after = pageRefresh.groupOrder();
   check(
@@ -775,6 +829,205 @@ try {
   );
 } finally {
   pageRefresh.dispose();
+}
+
+/* ── ④.12 打开时宿主带着上次的统计结果 ⇒ 顺序**仍然**按名字（不许现算） ── */
+{
+  // ★ 统计那份**故意偏向 beta**（与按名字的默认顺序相反）⇒
+  //   「打开时现算」与「打开只读」两种做法的结果**不一样** ⇒ 这条判据才咬得住。
+  const dailyBeta = (() => {
+    const base = fakeDaily();
+    const day = base.days[0].date;
+    return {
+      ...base,
+      days: [{ date: day, calls: 906, sessions: 3, tools: { alpha_one: 5, alpha_two: 1, beta_one: 900 } }],
+    };
+  })();
+  const pageOpenWithStats = await mountPage({
+    savedOrder: null,
+    statsFetch: () => ({
+      stats: {
+        // ★ 形状要认得（normalizeLiveStats 要求 generatedAt 在场）。
+        generatedAt: new Date().toISOString(),
+        statsGeneratedAt: new Date().toISOString(),
+        windowDays: 5,
+        calls: 906,
+        tools: 3,
+        sessions: 3,
+        top: [{ name: 'beta_one', calls: 900 }, { name: 'alpha_one', calls: 5 }, { name: 'alpha_two', calls: 1 }],
+      },
+      daily: dailyBeta,
+      scan: null,
+    }),
+  });
+  try {
+    const order = pageOpenWithStats.groupOrder();
+    check(
+      '④.12 打开时宿主带着上次的统计结果 ⇒ 顺序**仍然是默认顺序（按名字）**，不许现算',
+      JSON.stringify(order) === JSON.stringify(['fa-pkg-alpha', 'fa-pkg-beta']),
+      '["fa-pkg-alpha","fa-pkg-beta"]（按名字；统计那份偏向 beta，现算会反过来）',
+      JSON.stringify(order),
+    );
+    check(
+      '④.13 打开时**没有**因此落盘（打开只读，不重算）',
+      pageOpenWithStats.orderPosts.length === 0,
+      '0 份',
+      `${pageOpenWithStats.orderPosts.length} 份`,
+    );
+  } finally {
+    pageOpenWithStats.dispose();
+  }
+}
+
+/* ═══════════════ ⑥ 排序的数据源：只用「统计」那份（F1）+ 「统计成功」收口（F2） ═══════════════ */
+
+console.log('');
+console.log('⑥ 排序的数据源（只用「统计」那份；没有统计结果 ⇒ 按名字）+ 「统计成功」只收口一处');
+
+// ★ 夹具：**采集数据**与**统计那份**故意相反 ——
+//   采集数据（页面挂载时那份 rows.toolCalls）：beta_one 50 > alpha_one 5 ⇒ 按它是 [beta, alpha]；
+//   统计那份（按天表，用户选的那几天）：alpha_one 500、beta_one 3 ⇒ 按它是 [alpha, beta]。
+//   ⇒ 顺序跟哪一份走，一眼就能看出来。
+const STATS_ONLY_DAILY = (() => {
+  const base = fakeDaily();
+  const day = base.days[0].date;
+  return {
+    ...base,
+    days: [{ date: day, calls: 504, sessions: 3, tools: { alpha_one: 500, alpha_two: 1, beta_one: 3 } }],
+  };
+})();
+
+/* ── ⑥.1 给了统计结果 ⇒ 顺序跟**统计那份**走 ── */
+const pageSameSource = await mountPage({ savedOrder: null, daily: STATS_ONLY_DAILY });
+try {
+  await pageSameSource.clickStatsRun();
+  const order = pageSameSource.groupOrder();
+  check(
+    '⑥.1 给了统计结果 ⇒ 顺序跟**统计那份**走（alpha 500 次 ⇒ fa-pkg-alpha 在前；采集数据那份是反的）',
+    JSON.stringify(order) === JSON.stringify(['fa-pkg-alpha', 'fa-pkg-beta']),
+    '["fa-pkg-alpha","fa-pkg-beta"]（跟统计那份走）',
+    JSON.stringify(order),
+  );
+  check(
+    '⑥.2 落盘的那份顺序 = **统计那份**的次序（不是采集数据那份）',
+    pageSameSource.orderPosts.length === 1
+      && JSON.stringify(relativeOrder(pageSameSource.orderPosts[0]?.packages || []))
+        === JSON.stringify(['fa-pkg-alpha', 'fa-pkg-beta']),
+    '1 份，packages 里 fa-pkg-alpha 在 fa-pkg-beta 前面',
+    `${pageSameSource.orderPosts.length} 份，packages=${JSON.stringify(pageSameSource.orderPosts[0]?.packages)}`,
+  );
+  // ★ 同源：组头显示的「M 次调用」与排序用的数必须是**同一份**。
+  //   （组头：fa-pkg-alpha = 501 次、fa-pkg-beta = 3 次 ⇒ 按次数倒序也必须是 alpha 在前。）
+  const metas = pageSameSource.groupHeaderMeta();
+  const alphaMeta = metas.find((text) => text.includes('501'));
+  const betaMeta = metas.find((text) => text.includes('3 次调用'));
+  check(
+    '⑥.3 组头显示的「M 次调用」与排序**同源**（组头 501 / 3 次 ⇒ 顺序也是 alpha 在前）',
+    !!alphaMeta && !!betaMeta
+      && JSON.stringify(pageSameSource.groupOrder()) === JSON.stringify(['fa-pkg-alpha', 'fa-pkg-beta']),
+    `组头：${JSON.stringify(metas)}；顺序 alpha 在前`,
+    `组头：${JSON.stringify(metas)}；顺序 ${JSON.stringify(pageSameSource.groupOrder())}`,
+  );
+  check(
+    '⑥.4 组头**同时显示**「全组调用数」和「排序用的已勾之和」（两个数都在）',
+    !!alphaMeta && /已勾合计/.test(alphaMeta),
+    '组头那一行里有「已勾合计」',
+    alphaMeta || JSON.stringify(metas),
+  );
+} finally {
+  pageSameSource.dispose();
+}
+
+/* ── ⑥.5 没有统计结果 ⇒ 按名字排（**绝不用采集数据**） ── */
+{
+  const rowsOnly = {
+    packages: [
+      { id: 'fa-pkg-alpha', tools: ['alpha_one', 'alpha_two'] },
+      { id: 'fa-pkg-beta', tools: ['beta_one'] },
+    ],
+    tools: [],
+    anomalies: [],
+    groups: [],
+    toolCalls: { alpha_one: 5, alpha_two: 1, beta_one: 50 },
+  };
+  const groupsOnly = buildGroups(rowsOnly);
+  const orderNoStats = computeDisplayOrder(groupsOnly, null, { hiddenTools: [] });
+  check(
+    '⑥.5 没有统计结果 ⇒ 顺序**按名字**（采集数据说 beta_one 50 次更多 ⇒ 不许按它排）',
+    JSON.stringify(orderNoStats.packages) === JSON.stringify(['fa-pkg-alpha', 'fa-pkg-beta']),
+    '["fa-pkg-alpha","fa-pkg-beta"]（按名字）',
+    JSON.stringify(orderNoStats.packages),
+  );
+  const orderWithStats = computeDisplayOrder(groupsOnly, { beta_one: 50, alpha_one: 5 }, { hiddenTools: [] });
+  check(
+    '⑥.6 给了统计结果 ⇒ 同一批组**按次数倒序**（证明上一条不是「压根不排」）',
+    JSON.stringify(orderWithStats.packages) === JSON.stringify(['fa-pkg-beta', 'fa-pkg-alpha']),
+    '["fa-pkg-beta","fa-pkg-alpha"]（按次数倒序）',
+    JSON.stringify(orderWithStats.packages),
+  );
+}
+
+/* ── ⑥.7 独立工具组按「已勾选工具的调用数之和」参与排序 ── */
+{
+  const rowsSolo = {
+    packages: [{ id: 'fa-pkg-alpha', tools: ['alpha_one'] }],
+    tools: [{ id: 'solo_tool' }],
+    anomalies: [],
+    groups: [],
+    toolCalls: { alpha_one: 5, solo_tool: 900 },
+  };
+  const groupsSolo = buildGroups(rowsSolo);
+  const soloGroup = groupsSolo.find((group) => group.solo === true);
+  const orderSolo = computeDisplayOrder(groupsSolo, { alpha_one: 5, solo_tool: 900 }, { hiddenTools: [] });
+  check(
+    '⑥.7 「独立工具」组**按已勾选工具的调用数之和**参与排序（900 次 ⇒ 排在 5 次的包组前面）',
+    !!soloGroup && JSON.stringify(orderSolo.packages) === JSON.stringify(['__solo__', 'fa-pkg-alpha']),
+    '["__solo__","fa-pkg-alpha"]',
+    JSON.stringify(orderSolo.packages),
+  );
+}
+
+/* ── ⑥.8 「统计成功」收口到一处：宿主正在扫描 ⇒ 扫完后自动刷新 ⇒ **落盘一次** ── */
+{
+  let calls = 0;
+  const pageScan = await mountPage({
+    savedOrder: null,
+    statsFetch: (index) => {
+      calls = index;
+      // ① 挂载那一次、② 点「统计」那一次：宿主**正在扫描** ⇒ 页面弹浮窗，不重算。
+      if (index <= 1) {
+        return {
+          stats: null,
+          daily: fakeDaily(),
+          scan: { inProgress: true, processed: 1, total: 10, startedAt: Date.now() },
+        };
+      }
+      // ③ 轮询那一次：扫完了，按天表也**换了**（落盘时间戳变了）⇒ 该重算并落盘。
+      const daily = fakeDaily();
+      daily.updatedAt = new Date(Date.now() + 1000).toISOString();
+      daily.lastRunAt = daily.updatedAt;
+      return { stats: null, daily, scan: null };
+    },
+  });
+  try {
+    await pageScan.clickStatsRun();
+    check(
+      '⑥.8 宿主**正在扫描**时点「统计」⇒ 先不落盘（浮窗那条路还没走完）',
+      pageScan.orderPosts.length === 0,
+      '0 份',
+      `${pageScan.orderPosts.length} 份`,
+    );
+    // ★ 等一拍轮询（STATS_SCAN_POLL_MS = 1000ms）⇒ 扫完 ⇒ 自动刷新数字 ⇒ **收口**落盘一次。
+    await pageScan.waitFor(1400);
+    check(
+      '⑥.9 扫描完成、自动刷新数字 ⇒ 顺序**落盘一次**（收口只有一处 ⇒ 数字与顺序不脱节）',
+      pageScan.orderPosts.length === 1,
+      '1 份',
+      `${pageScan.orderPosts.length} 份`,
+    );
+  } finally {
+    pageScan.dispose();
+  }
 }
 
 /* ═══════════════ ⑤ 变异自测：把重算绑回「打开」⇒ 必红 ═══════════════ */
@@ -831,6 +1084,56 @@ async function runMutationSelfTest() {
       bad += 1;
     } else {
       console.log('  [过] 变异被抓住：把重算绑回「打开」⇒ ④.1 当场变红');
+    }
+
+    // ★ 变异 2（2026-12-14 t6 / F1）：把排序的数据源换回**采集数据**（rows.toolCalls）
+    //   ⇒ 屏幕上的数字与顺序脱节 ⇒ ⑥.1/⑥.2 必红。
+    fs.writeFileSync(target, orig, 'utf8');
+    const sourceNeedle = '  const effectiveCalls = effectiveToolCalls(state?.statsResult);';
+    const sourceMutant = '  const effectiveCalls = effectiveToolCalls(state?.statsResult) || (rows.toolCalls || null);';
+    if (!orig.includes(sourceNeedle)) {
+      console.log(`  [FAIL] 变异基座失效：实现里找不到取数那一行（${sourceNeedle.trim()}）`);
+      return 1;
+    }
+    fs.writeFileSync(target, orig.replace(sourceNeedle, sourceMutant), 'utf8');
+    const mutated2 = runCopy();
+    const output2 = `${mutated2.stdout || ''}${mutated2.stderr || ''}`;
+    const hit2 = output2.includes('⑥.1 给了统计结果');
+    if (mutated2.status === 0 || !hit2) {
+      console.log('  [FAIL] 变异没被抓住（把排序换回采集数据后自检仍然全绿）');
+      console.log(output2.slice(-1500));
+      bad += 1;
+    } else {
+      console.log('  [过] 变异被抓住：把排序换回**采集数据** ⇒ ⑥.1 当场变红');
+    }
+
+    // ★ 变异 3（2026-12-14 t6 / F2）：把「统计成功」的收口**拆掉一半**
+    //   （扫描完成后自动刷新那条路不再重算、不再落盘）⇒ ⑥.9 必红。
+    fs.writeFileSync(target, orig, 'utf8');
+    const commitNeedle = '            commitStatsResult(result);';
+    const commitHits = orig.split(commitNeedle).length - 1;
+    const commitMutant = commitNeedle
+      + '\n            // 变异：扫描那条路不重算、不落盘';
+    if (commitHits !== 2) {
+      console.log(`  [FAIL] 变异基座失效：「统计成功」的收口调用点命中 ${commitHits} 次（应为 2 次：直接成功 + 扫描完成）`);
+      return 1;
+    }
+    // ★ 只改**扫描完成那条**（第二个调用点）⇒ 直接成功那条照旧。
+    const firstIdx = orig.indexOf(commitNeedle);
+    const secondIdx = orig.indexOf(commitNeedle, firstIdx + commitNeedle.length);
+    const commitMutated = orig.slice(0, secondIdx)
+      + '            setStatsResult(result); // 变异：这条不重算、不落盘'
+      + orig.slice(secondIdx + commitNeedle.length);
+    fs.writeFileSync(target, commitMutated, 'utf8');
+    const mutated3 = runCopy();
+    const output3 = `${mutated3.stdout || ''}${mutated3.stderr || ''}`;
+    const hit3 = output3.includes('⑥.9 扫描完成、自动刷新数字');
+    if (mutated3.status === 0 || !hit3) {
+      console.log('  [FAIL] 变异没被抓住（扫描那条路不落盘后自检仍然全绿）');
+      console.log(output3.slice(-1500));
+      bad += 1;
+    } else {
+      console.log('  [过] 变异被抓住：扫描完成那条路不落盘 ⇒ ⑥.9 当场变红');
     }
   } finally {
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
