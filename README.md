@@ -337,16 +337,22 @@ directory** (decided by the user: no per-instance slots, no "keep the last N"). 
 constraint worth knowing:
 
 - When **two instances share one data directory** (e.g. the desktop host and a local `dsh web` on the
-  same machine), both write the **same file**. By the rule, **an instance does not overwrite a snapshot
-  whose owner is still alive** ⇒ the two never overwrite each other ⇒ the snapshot is not rewritten on
-  every settings-page open.
-- The cost (stated plainly): the file belongs to whichever instance wrote it first ⇒ **the other
-  instance rebuilds on every open** (the slow path: compute it live, then answer) and never hits the
-  snapshot. It gets its own snapshot once the first instance is gone.
-- "Is that instance still alive?" is decided by two things in the instance id: the **pid** and the
-  **start time** (shape: `<pid>@<started-at>#<seq>`). Another route instance inside the same process
-  (the host swapped the plugin) ⇒ it may take over; another process ⇒ decided by the snapshot's
-  **age** (fresh ⇒ treat it as alive).
+  same machine), both write the **same file**. The rule is "do not overwrite a snapshot written by
+  **another process** while it is still fresh" ⇒ two **different processes** never overwrite each
+  other ⇒ the snapshot is not rewritten on every settings-page open.
+- The cost (stated plainly; it only applies to another process): the file belongs to whichever
+  **other process** wrote it first ⇒ while that process is still running, this instance rebuilds on
+  every open (the slow path: compute it live, then answer) and never hits that snapshot; it takes the
+  file over once that process is gone (the snapshot has gone stale).
+- The rule reads the instance id (shape: `<pid>@<started-at>#<seq>`):
+  · **Same pid** ⇒ same process (another route instance in this process, or the previous module
+    instance left behind when the host swapped the plugin) ⇒ it **may take over immediately**,
+    regardless of the start time or the snapshot's age (within one process both sides read the same
+    tool table, so taking it over keeps the same data);
+  · **Different pid** ⇒ decided by the snapshot's **age**: still fresh (≤ 5 minutes) ⇒ treat that
+    process as alive ⇒ do not overwrite; stale ⇒ treat it as gone ⇒ take over.
+  In one sentence: **"do not overwrite" only ever applies to another process; within the same
+  process it is always a takeover.**
 - The snapshot stores **only the tool table**; configuration values are always asked live from the host
   ⇒ reopening never shows stale values.
 
