@@ -98,6 +98,12 @@ fs.writeFileSync(path.join(FIXTURE_DIR, 'tool-ownership.json'), JSON.stringify({
   hostPackageTools: {},
   hostToolNames: [FIXTURE_TOOL],
   verdicts: { [FIXTURE_PACKAGE]: 'owner' },
+  // ★★ 2026-12-14（t12）：**历史**那份已安装清单（= 真机那份陈旧的）——
+  //   它里面**有**一个本轮已经不在了的包（模拟 dsh-harness-one 被卸载）。
+  //   ★ 剪枝**不许**用它（只认当前这一轮）⇒ 那个包的工具必须被剪掉。
+  //   ★ 这条字段在真实缓存里也有（lib/tool-ownership.js 每次扫描整体覆盖它），
+  //   但它**不参与**剪枝判据（只作记录）。
+  installedPackages: ['fixture-pkg', 't12-uninstalled-pkg', 't10-uninstalled-pkg', 't6-ghost-pkg'],
   degraded: false,
 }), 'utf8');
 fs.writeFileSync(path.join(FIXTURE_DIR, 'tool-owner-cache.json'), JSON.stringify({
@@ -1409,6 +1415,27 @@ async function runNameListMutations() {
         name: '⑯-M2 t10-F1b：把**宿主自带包**的工具也剪了（真机那 26 个会话层工具会被误杀）',
         applied: hostPrune !== routePristine2,
         run: () => { fs.writeFileSync(routeFile2, hostPrune, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+      // ★★★ 2026-12-14（t12，真机实测）：已安装清单**只认当前这一轮**。
+      //   ① 把并集加回来（本轮 ∪ 落盘那份）⇒ 卸载了的包永远算「已安装」⇒ ⑲-T1 必红。
+      const unionInstalled = routePristine2.replace(
+        '    installedPackages: currentInstalledPackages,',
+        '    installedPackages: [...currentInstalledPackages, ...(persisted.installedPackages || [])], // 变异：并集（幽灵剪不掉）',
+      );
+      results.push({
+        name: '⑯-M2 t12：已安装清单**并集**（本轮 ∪ 落盘那份 ⇒ 卸载了的包永远算「已安装」）',
+        applied: unionInstalled !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, unionInstalled, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
+      });
+      //   ② 本轮清单为空时**也照剪**（不再 fail-open）⇒ 真工具被误杀 ⇒ ⑲-T2 必红。
+      const noFailOpen = routePristine2.replace(
+        '    if (installed.size > 0 && !installed.has(pkg)) { out.add(tool); continue; }',
+        '    if (!installed.has(pkg)) { out.add(tool); continue; } // 变异：清单为空也照剪',
+      );
+      results.push({
+        name: '⑯-M2 t12b：本轮清单为空时**也照剪**（不再 fail-open ⇒ 真工具被误杀）',
+        applied: noFailOpen !== routePristine2,
+        run: () => { fs.writeFileSync(routeFile2, noFailOpen, 'utf8'); const r = runCopy(); fs.writeFileSync(routeFile2, routePristine2, 'utf8'); return r; },
       });
       // ★★★ 2026-12-14（t10，F4）：两个实例共用一个 dataDir 时的「不互相覆盖」。
       //   ③ 总覆盖（不管那个实例还在不在）⇒ 每次 GET 都写盘 ⇒ ⑯-S3 必红。
@@ -2740,11 +2767,14 @@ console.log('⑲ t5：工具全集 = 宿主完整注册表；可见集是另一�
         hostPackageTools: { [HOST_BUNDLED_TOOL]: 't10-host-pkg' },
         hostToolNames: [...CATALOG, GHOST, UNKNOWN_PKG_TOOL, UNINSTALLED_TOOL, HOST_BUNDLED_TOOL, OWNERLESS_TOOL],
         currentHostToolNames: [...CATALOG],
-        // ★ 已安装清单：'t6-ghost-pkg' 在清单里（但 verdict=absent ⇒ 停用）；
-        //   't10-uninstalled-pkg' **不在**清单里（⇒ 卸载）；'t10-host-pkg' 是宿主自带的（不在清单里）。
-        installedPackageNames: [GLOBAL_SEEN, GLOBAL_UNSEEN, 't6-ghost-pkg', 't6-unknown-pkg'],
         verdicts: { 't6-ghost-pkg': 'absent', 't6-unknown-pkg': 'unknown' },
       }),
+      // ★★ 2026-12-14（t12）：已安装清单**只认当前这一轮** —— 唯一的注入口。
+      //   · 't6-ghost-pkg' 在清单里（但 verdict=absent ⇒ 停用 ⇒ 剪）；
+      //   · 't6-unknown-pkg' 在清单里（verdict=unknown ⇒ 扫不动 ⇒ 不剪）；
+      //   · 't10-uninstalled-pkg' **不在**清单里（⇒ 卸载 ⇒ 剪）；
+      //   · 't10-host-pkg' 是宿主自带的（不在清单里，但它在 hostOwners 里 ⇒ 不剪）。
+      getInstalledPackageNames: () => [GLOBAL_SEEN, GLOBAL_UNSEEN, 't6-ghost-pkg', 't6-unknown-pkg'],
     });
     const t6Req = makeReq({ method: 'GET' });
     const t6Res = makeRes();
@@ -2772,6 +2802,79 @@ console.log('⑲ t5：工具全集 = 宿主完整注册表；可见集是另一�
     check('⑲.6e ★★★ **没有归属**的工具**不许剪**（宿主/会话层那批：todo_write / web_search …）',
       t6Names.includes(OWNERLESS_TOOL),
       JSON.stringify(t6Names));
+  }
+
+  // ── ⑲-T1~⑲-T3（t12，真机实测）：已安装清单**只认当前这一轮** ──────────────────
+  //   ★ 真机事故（dsh-harness-one 被卸载）：清单做了「本轮 ∪ 落盘那份」⇒
+  //     **曾经装过的包永远算「已安装」** ⇒ 剪枝那条判据永远不成立 ⇒ 幽灵剪不掉。
+  //   ⇒ 现在只认当前这一轮（现场扫）；本轮读不到 ⇒ 一条都不剪（fail-open）。
+  {
+    const UNLOADED = 't12_uninstalled_pkg_tool';
+    const UNLOADED_PKG = 't12-uninstalled-pkg';
+    const HOST_TOOL = 't12_host_bundled_tool';
+    const OWNERLESS12 = 't12_ownerless_tool';
+    const t12Ownership = () => ({
+      degraded: false,
+      namesSource: 'live',
+      tools: { [UNLOADED]: UNLOADED_PKG },
+      toolOwnersEverSeen: { [UNLOADED]: UNLOADED_PKG, [HOST_TOOL]: 't12-host-pkg' },
+      hostPackageTools: { [HOST_TOOL]: 't12-host-pkg' },
+      hostToolNames: [...CATALOG, UNLOADED, HOST_TOOL, OWNERLESS12],
+      currentHostToolNames: [...CATALOG],
+      verdicts: {},
+    });
+    const t12Run = async (installed) => {
+      const host = makeHost({ withWebServer: true, toolNames: CATALOG });
+      const ctx = host.ctx;
+      ctx.tools = catalogTools;
+      const baseGet = ctx.get;
+      ctx.get = (key, strict) => {
+        if (key === 'agents') {
+          if (strict === false) return { list: () => [sessionA] };
+          return undefined;
+        }
+        return baseGet(key, strict);
+      };
+      const route = registerSettingsRoute({
+        ctx,
+        current: { hiddenTools: [] },
+        packageName: 'dsh-tool-visibility',
+        dataDir: FIXTURE_DIR,
+        getOwnership: t12Ownership,
+        // ★ 已安装清单的**唯一注入口**（本轮那份）。
+        getInstalledPackageNames: () => installed,
+      });
+      const req = makeReq({ method: 'GET' });
+      const res = makeRes();
+      route.handler(req, res);
+      await tick();
+      return res.json()?.ownership?.hostToolNames || [];
+    };
+
+    // ── 夹具 A：历史清单里有包 X、本轮清单里没有 X ⇒ 它的工具**必须**被剪 ──
+    //   ★ 这条正是真机事故那条（并集 ⇒ 剪不掉）。落盘那份（历史）里**有**那个包。
+    {
+      const names = await t12Run([GLOBAL_SEEN, GLOBAL_UNSEEN]);   // 本轮没有 UNLOADED_PKG
+      check('⑲-T1 ★★★ 夹具 A：**本轮**清单里没有那个包 ⇒ 它的工具**必须被剪**'
+        + '（历史清单里有它也不行 —— 那正是真机「卸载了还列着」的病根）',
+        !names.includes(UNLOADED) && names.includes(GLOBAL_SEEN),
+        JSON.stringify(names));
+    }
+    // ── 夹具 B：本轮清单**为空** ⇒ **一条都不剪**（fail-open 仍然成立） ──
+    {
+      const names = await t12Run([]);
+      check('⑲-T2 ★★★ 夹具 B：**本轮**清单读不到（空）⇒ 一条都不剪（fail-open：宁可少剪也不误杀）',
+        names.includes(UNLOADED) && names.includes(HOST_TOOL) && names.includes(OWNERLESS12),
+        JSON.stringify(names));
+    }
+    // ── 夹具 C：宿主自带包的工具即便不在本轮清单里 ⇒ **不许**剪 ──
+    {
+      const names = await t12Run([GLOBAL_SEEN, GLOBAL_UNSEEN]);
+      check('⑲-T3 ★★★ 夹具 C：宿主自带包的工具即便**不在本轮清单**里 ⇒ **不许剪**'
+        + '（真机那 26 个会话层工具：job_* / present / glob / grep / goal_* …）',
+        names.includes(HOST_TOOL) && names.includes(OWNERLESS12),
+        JSON.stringify(names));
+    }
   }
 
   // ── 页面侧：「已移除」徽标只认**完整注册表**（t5 的第二个概念不许顶替它）。
