@@ -191,6 +191,14 @@ const MUTATIONS = [
     comment: '    /* 变异：这一行已删 */',
     expect: '同 rank 组内按 BM25 分排序：词频高的那条在前',
   },
+  {
+    // ★ 2026-12-14（t19）：目录说明**改成手写一句** ⇒ 逐字比对必须当场红。
+    //   这一处是这张单的核心：说明只能来自工具自己的定义，不许有人在这里写死一句话。
+    name: 'M7 目录说明改成手写常量（2026-12-14 t19 补的）',
+    needle: '  return excerpt ? `${name}：${excerpt}` : name;',
+    comment: '  return `${name}：一句手写的说明`;',
+    expect: '每条工具那一行 = 名字 + 它自己定义里的说明',
+  },
 ];
 
 /**
@@ -555,37 +563,76 @@ check('buildCapabilityCatalog 还在（用户已否掉「列完整」方案）',
 check('手写前缀表已删（能力说明不再按前缀查表）', () => !SRC.includes('PREFIX_' + 'CAPABILITY'));
 check('同义词层已删（不再有手写中英词表）', () => !SRC.includes('KEYWORD_' + 'GROUPS') && !SRC.includes('keyword' + 'Hints'));
 
-/* ═══════════════ ⑤-b 能力说明从工具描述自动取（2026-12-11） ═══════════════ */
+/* ═══════════════ ⑤-b 目录里每条说明 == 该工具自己定义里的原文（2026-12-14 t19） ═══════════════ */
 
 console.log('');
-console.log('五-b、能力目录的说明从工具自己的描述取（装什么插件都自动适配）');
+console.log('五-b、能力目录里每条工具的说明只来自**它自己**的定义（截断 ~120 字），不许手写');
 
-/** 假的「工具 → 描述」来源（真机上来自宿主视图里的工具定义）。 */
+/**
+ * 假的「工具 → 定义描述」来源（真机上来自宿主视图里的工具定义）。
+ *
+ * ★ 期望值在下面的断言里**写成字面量**，不拿被测绘的函数再算一遍 ——
+ *   否则「实现改成返回手写常量」也能通过自己的输出比对（自证循环，白测）。
+ */
 const DESC_OF = {
   zz_pkg_tool_c: 'Build a knowledge graph of the codebase. Then answer questions about it.',
   zz_pkg_tool_b: 'Second tool of the same package.',
-  // zz_pkg_tool_a：**故意没有描述** —— 用来考「跳过没描述的、取下一个」。
+  // zz_pkg_tool_a：**故意没有描述** —— 用来考「没描述就只写名字，不替它编」。
 };
 const describeFake = (name) => DESC_OF[name] ?? '';
 
-check('能力说明取的是工具描述的第一句（不是写死的中文）', () => {
-  const text = buildCapabilityCatalog(['zz_pkg_tool_c'], () => 'dsh-zz-pkg', describeFake);
-  return text.includes('dsh-zz-pkg') && text.includes('Build a knowledge graph of the codebase');
+check('每条工具那一行 = 名字 + 它自己定义里的说明（逐字）', () => {
+  const text = buildCapabilityCatalog(['zz_pkg_tool_c', 'zz_pkg_tool_b'], () => 'dsh-zz-pkg', describeFake);
+  return text.includes(`  - zz_pkg_tool_c：${DESC_OF.zz_pkg_tool_c}`)
+    && text.includes(`  - zz_pkg_tool_b：${DESC_OF.zz_pkg_tool_b}`);
 });
 
-check('同组第一个工具没描述时，取下一个有描述的', () => {
-  const text = buildCapabilityCatalog(['zz_pkg_tool_a', 'zz_pkg_tool_b'], () => 'dsh-zz-pkg', describeFake);
-  return text.includes('Second tool of the same package');
+check('同包两个工具**各写各的**（不再拿第一个的说明代表整个包）', () => {
+  const text = buildCapabilityCatalog(['zz_pkg_tool_c', 'zz_pkg_tool_b'], () => 'dsh-zz-pkg', describeFake);
+  const lineC = text.split('\n').find((line) => line.includes('zz_pkg_tool_c：')) ?? '';
+  return lineC !== '' && !lineC.includes(DESC_OF.zz_pkg_tool_b);
 });
 
-check('一个描述都没有才兜底通用话（不瞎编具体能力）', () => {
-  const text = buildCapabilityCatalog(['zz_no_desc_tool'], () => 'dsh-zz-pkg', () => '');
-  return text.includes('该插件包提供的工具');
+check('没有描述的工具**只写名字**，同包别的工具不替它编说明', () => {
+  const text = buildCapabilityCatalog(['zz_pkg_tool_c', 'zz_pkg_tool_a'], () => 'dsh-zz-pkg', describeFake);
+  return text.includes('  - zz_pkg_tool_a') && !text.includes('zz_pkg_tool_a：');
 });
 
-check('不给描述来源时也能渲染（退化而不是抛错）', () => {
-  const text = buildCapabilityCatalog(['zz_no_desc_tool'], () => 'dsh-zz-pkg');
-  return typeof text === 'string' && text.includes('该插件包提供的工具');
+check('一条描述都没有 ⇒ 目录里不出现任何编出来的说明（不许兜底通用话）', () => {
+  const text = buildCapabilityCatalog(['zz_pkg_tool_a'], () => 'dsh-zz-pkg', () => '');
+  return text.includes('zz_pkg_tool_a') && !text.includes('该插件包提供的工具');
+});
+
+check('截断 ~120 字：200 字描述 ⇒ 前 119 字 + 省略号（逐字）', () => {
+  const long = 'A'.repeat(200);
+  const text = buildCapabilityCatalog(['zz_pkg_tool_long'], () => 'dsh-zz-pkg', () => long);
+  return text.includes(`  - zz_pkg_tool_long：${'A'.repeat(119)}…`);
+});
+
+check('不给描述来源时也能渲染（退化而不是抛错），且不编说明', () => {
+  const text = buildCapabilityCatalog(['zz_pkg_tool_c'], () => 'dsh-zz-pkg');
+  return typeof text === 'string' && text.includes('zz_pkg_tool_c') && !text.includes('zz_pkg_tool_c：');
+});
+
+/* ═══════════════ ⑤-e 跨机器可移植：目录里不许有这台机器才有的东西 ═══════════════ */
+
+console.log('');
+console.log('五-e、目录是给别人的机器看的：这台机器才有的名字一个都不许写进实现');
+
+check('夹具里只给 zz_* 假名字 ⇒ 目录里出现的工具名全在夹具里', () => {
+  const fixture = ['zz_pkg_tool_c', 'zz_pkg_tool_b', 'zz_pkg_tool_a'];
+  const text = buildCapabilityCatalog(fixture, () => 'dsh-zz-pkg', describeFake);
+  const shown = (text.match(/zz_pkg_tool_[a-z0-9]+/g) ?? []);
+  return shown.length > 0 && shown.every((name) => fixture.includes(name));
+});
+
+check('实现里没有任何「这台机器才有的组名/前缀」（换台没有它们的机器也不该冒出来）', () => {
+  // ★ 这五个前缀在本仓 lib/index.js 里出现 0 次 —— 谁把它们写进目录实现，
+  //   就等于把「我这台装着 canvas/workflow」焊进了要发市场的包。
+  const machineOnly = ['canvas_', 'workflow_', 'timeline_', 'feishu_', 'mnemon_', 'intake_'];
+  const present = machineOnly.filter((prefix) => SRC.includes(prefix));
+  if (present.length > 0) console.log(`      （命中：${present.join('、')}）`);
+  return present.length === 0;
 });
 
 /* ═══════════════ 五-c 能力说明截断不切断单词（2026-12-11 审查员发现） ═══════════════ */
