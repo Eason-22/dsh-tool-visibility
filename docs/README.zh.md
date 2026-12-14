@@ -249,6 +249,7 @@ node scripts/verify-client-load.cjs               # 浏览器半侧产物 lib/cl
 node scripts/verify-config-schema.mjs             # 守住「插件必须向宿主声明 Config」这个坑
 node scripts/verify-default-all-resident.mjs      # 出厂默认必须是「全部工具都常驻」，并能自动发现窄名单
 node scripts/verify-diagnostics-contract.mjs     # 诊断字段契约：读的键必须在契约里、不许静默默认（?? 0）、读错来源段当场判红
+node scripts/verify-display-order.mjs            # 设置页的显示顺序快照：打开只读落盘那份（不重算、不写盘）；点「统计」「保存」才重算并落盘；数据刷新不重排
 node scripts/verify-host-link.mjs                 # 宿主加载的是软链、且那份与仓库哈希一致（改完生效的前提）
 node scripts/verify-host-restrict-report.mjs      # 「宿主拒绝收窄」那条路 + 老字段读时迁移：一个名字收不掉不许拖垮全部收窄
 node scripts/verify-host-table-epoch.mjs          # 宿主工具表「纪元口径」（不拿子代理的窄表当权威）

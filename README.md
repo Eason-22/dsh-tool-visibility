@@ -255,6 +255,7 @@ node scripts/verify-client-load.cjs               # the browser-side artifact li
 node scripts/verify-config-schema.mjs             # guards the trap "the plugin must declare a Config to the host"
 node scripts/verify-default-all-resident.mjs      # the factory default must be "all tools resident", and the narrow list must be discoverable
 node scripts/verify-diagnostics-contract.mjs     # diagnostics-field contract: every key a reader touches must be in the contract; no silent defaults (?? 0); reading the wrong source section goes red
+node scripts/verify-display-order.mjs            # the settings page's display-order snapshot: opening reads the persisted copy (never recomputes, never writes); "Statistics"/"Save" recompute + persist; a data refresh never reorders
 node scripts/verify-host-link.mjs                 # the host loads a symlink and that copy's hash matches the repo (precondition for "changes take effect")
 node scripts/verify-host-restrict-report.mjs      # the "host refuses to narrow" path and the legacy-field read-time migration: one name that cannot be narrowed must not drag down the whole narrowing
 node scripts/verify-host-table-epoch.mjs          # the host tool table "epoch rule" (never take a sub-agent's narrow table as authoritative)

@@ -58,13 +58,12 @@ import {
   buildRows,
   buildViewModel,
   computeDisplayOrder,
-  displayOrderOf,
+  computePageDisplayOrder,
   fetchLiveOwnership,
   filterGroups,
   getHostRestrictableNames,
   getHostUnrestrictableNames,
   groupToolNames,
-  invalidateDisplayOrder,
   renderToHtml,
   selectionToConfig,
   setHostRestrictableNames,
@@ -1733,7 +1732,7 @@ setHostUnrestrictableNames(null);
 /* ═══════════ ⑪ 显示顺序：按调用次数排、且**只在打开时算一次**（2026-12-09 t8） ═══════════ */
 
 console.log('');
-console.log('⑪ 显示顺序：包三段按调用次数、包内两段按调用次数，且**只在打开时算一次**（勾选不重排）');
+console.log('⑪ 显示顺序：包三段按调用次数、包内两段按调用次数；快照是**输入**（勾选/数据刷新都不重算）');
 
 // 夹具：五个包，调用数故意拉开 —— pkg-a 的**全部**之和最大（2100），但**已勾选**之和很小（100）。
 const ROWS_ORDER = {
@@ -1794,35 +1793,39 @@ const groupHeaderOrder = (html) => {
   return out;
 };
 
-const vmOrderA = buildViewModel({ rows: ROWS_ORDER, selection: SEL_ORDER, query: '' });
+// ★★★ 2026-12-14（t1，用户拍板）：顺序快照 = **整页一份**，由**调用方给**（state.displayOrder）。
+//   这一段验的是「**用**」那一半：给了就用、没给就不重排、换了数据也不重算。
+//   「**算**」那一半（打开时的兜底 / 点「统计」「保存」后的重算 + 落盘）
+//   在 scripts/verify-display-order.mjs 里（那边还有变异自测）。
+const vmOrderA = buildViewModel({ rows: ROWS_ORDER, selection: SEL_ORDER, query: '', displayOrder: order1 });
 const htmlOrderA = renderToHtml(vmOrderA);
 const orderRenderedA = groupHeaderOrder(htmlOrderA);
 check(
-  '⑪.4 渲染出来的组顺序 = 排序快照（pkg-b 在最前，pkg-z 沉底）',
+  '⑪.4 渲染出来的组顺序 = 传入的排序快照（pkg-b 在最前，pkg-z 沉底）',
   JSON.stringify(orderRenderedA) === JSON.stringify(['pkg-b', 'pkg-a', 'pkg-c', 'pkg-e', 'pkg-z']),
   '与快照逐项一致',
   JSON.stringify(orderRenderedA),
 );
 
 // ★ 关键：模拟一次勾选（把 a1 也收起）⇒ 顺序**一个都不许动**（这是用户最在意的「不要跳」）。
-const vmOrderB = buildViewModel({ rows: ROWS_ORDER, selection: { hiddenTools: [...SEL_ORDER.hiddenTools, 'a1'] }, query: '' });
+const vmOrderB = buildViewModel({ rows: ROWS_ORDER, selection: { hiddenTools: [...SEL_ORDER.hiddenTools, 'a1'] }, query: '', displayOrder: order1 });
 const orderRenderedB = groupHeaderOrder(renderToHtml(vmOrderB));
 check(
-  '⑪.5 勾选变化后顺序**完全没动**（快照只在打开时算一次，列表不许跳来跳去）',
+  '⑪.5 勾选变化后顺序**完全没动**（快照是**输入**，勾选不触发重算）',
   JSON.stringify(orderRenderedB) === JSON.stringify(orderRenderedA),
   '与勾选前完全一致',
   JSON.stringify(orderRenderedB),
 );
 
-// ★ 重新打开（invalidate）⇒ 按**当前**勾选状态重算：全不勾时按全部之和 ⇒ pkg-a（2100）回到第一。
-invalidateDisplayOrder(ROWS_ORDER);
-const vmOrderC = buildViewModel({ rows: ROWS_ORDER, selection: SEL_ALL_OFF, query: '' });
-const orderRenderedC = groupHeaderOrder(renderToHtml(vmOrderC));
+// ★ 没有快照 ⇒ **不重排**（原样渲染）—— 这一页**不许**自己现算
+//   （现算 = 打开就重算 = 用户明确不要的「会拖慢打开」）。
+const vmOrderNoSnapshot = buildViewModel({ rows: ROWS_ORDER, selection: SEL_ORDER, query: '' });
+const orderRenderedNoSnapshot = groupHeaderOrder(renderToHtml(vmOrderNoSnapshot));
 check(
-  '⑪.6 重新打开后按新的勾选状态重算（全不勾 ⇒ 按全部之和：pkg-a 2100 排第一）',
-  JSON.stringify(orderRenderedC) === JSON.stringify(['pkg-a', 'pkg-b', 'pkg-c', 'pkg-e', 'pkg-z']),
-  '["pkg-a","pkg-b","pkg-c","pkg-e","pkg-z"]',
-  JSON.stringify(orderRenderedC),
+  '⑪.6 没有快照时**不重排**（原样渲染；页面不许在渲染时现算顺序）',
+  JSON.stringify(orderRenderedNoSnapshot) === JSON.stringify(['pkg-a', 'pkg-b', 'pkg-c', 'pkg-e', 'pkg-z']),
+  '["pkg-a","pkg-b","pkg-c","pkg-e","pkg-z"]（原始顺序，未重排）',
+  JSON.stringify(orderRenderedNoSnapshot),
 );
 
 // ★★ F2（2026-12-09，验收人指出）：旧写法把「搜索后的组顺序」写死成一份具体数组 ——
@@ -1855,14 +1858,14 @@ const isSubsequence = (subset, full) => {
 };
 
 const groupsSearch = buildGroups(ROWS_SEARCH);
-invalidateDisplayOrder(ROWS_SEARCH);
+// ★ 快照 = **输入**（2026-12-14 t1）：这一段先算一份快照，两次渲染都用**同一份**。
+const orderSearch = computeDisplayOrder(groupsSearch, ROWS_SEARCH, SEL_SEARCH);
 const orderNoSearch = groupHeaderOrder(renderToHtml(
-  buildViewModel({ rows: ROWS_SEARCH, selection: SEL_SEARCH, query: '' }),
+  buildViewModel({ rows: ROWS_SEARCH, selection: SEL_SEARCH, query: '', displayOrder: orderSearch }),
 ));
-invalidateDisplayOrder(ROWS_SEARCH);
 // 搜 'n'：只命中 a_hidden / b_hidden_pick（pkg-a、pkg-b 各留 1 个工具；pkg-c 整组不出现）。
 const orderSearched = groupHeaderOrder(renderToHtml(
-  buildViewModel({ rows: ROWS_SEARCH, selection: SEL_SEARCH, query: 'n' }),
+  buildViewModel({ rows: ROWS_SEARCH, selection: SEL_SEARCH, query: 'n', displayOrder: orderSearch }),
 ));
 check(
   '⑪.7 搜索只筛不重排：搜索后的组顺序必须是未搜索顺序的**子序列**（且确实筛到了 ≥2 组）',
@@ -1912,23 +1915,45 @@ check(
   `第一=${orderLocked.packages[0]} / 组内=${JSON.stringify(orderLocked.tools[LOCKED_GROUP_ID])}`,
 );
 
-// ★ 快照机制本身：同一份 rows 只算一次；invalidate 之后才重算。
-const memoRows = { ...ROWS_ORDER };
-const firstOrder = displayOrderOf(memoRows, () => computeDisplayOrder(groupsOrder, memoRows, SEL_ORDER));
-const sameOrder = displayOrderOf(memoRows, () => computeDisplayOrder(groupsOrder, memoRows, SEL_ALL_OFF));
+// ★★★ 2026-12-14（t1，用户拍板）：「**数据后到顺序不变**」的判据（这一条是本轮的核心）。
+//   以前快照挂在**数据对象**上 ⇒ 宿主换了一份 rows（数据刷新 / 数据后到）就重算一次
+//   ⇒ 顺序在数据到达那一刻变一次（正是「数据后到 ⇒ 顺序停在全 0 次 = 按名字排」的根因）。
+//   ⇒ 现在快照是**输入**：数据换了、快照没换 ⇒ 渲染顺序**一个字都不许动**。
+const refreshedRows = {
+  ...ROWS_ORDER,
+  toolCalls: { ...ROWS_ORDER.toolCalls, a1: 99999, b1: 88888, c1: 77777 },
+};
+const orderAfterDataRefresh = groupHeaderOrder(renderToHtml(
+  buildViewModel({ rows: refreshedRows, selection: SEL_ORDER, query: '', displayOrder: order1 }),
+));
 check(
-  '⑪.9 同一份 rows 上快照只算一次（第二次就算给不同的勾选也返回同一份 ⇒ 勾选不会触发重排）',
-  firstOrder === sameOrder && JSON.stringify(firstOrder.packages) === JSON.stringify(order1.packages),
-  '同一个对象、顺序不变',
-  `${firstOrder === sameOrder ? '同一个对象' : '换了新对象'} / ${JSON.stringify(firstOrder.packages)}`,
+  '⑪.9 **数据后到顺序不变**（换了数据也不许重算 —— 快照是输入，不是挂在数据对象上的）',
+  JSON.stringify(orderAfterDataRefresh) === JSON.stringify(orderRenderedA),
+  '与数据刷新前完全一致',
+  JSON.stringify(orderAfterDataRefresh),
 );
-invalidateDisplayOrder(memoRows);
-const refreshedOrder = displayOrderOf(memoRows, () => computeDisplayOrder(groupsOrder, memoRows, SEL_ALL_OFF));
+
+// ★ 反向验证（证明这条判据不是空转）：如果**按新数据重算**，顺序就会变
+//   （pkg-a 的 a1 从 100 涨到 99999 ⇒ 已勾选之和 100 → 99999 ⇒ 排到第一）。
+const orderIfRecomputed = computeDisplayOrder(buildGroups(refreshedRows), refreshedRows, SEL_ORDER);
 check(
-  '⑪.10 重新打开（invalidate）之后才重算（全不勾 ⇒ pkg-a 第一，且换了新对象）',
-  refreshedOrder !== firstOrder && refreshedOrder.packages[0] === 'pkg-a',
-  '新对象 + pkg-a 第一',
-  `${refreshedOrder !== firstOrder ? '新对象' : '旧对象'} / ${refreshedOrder.packages[0]}`,
+  '⑪.9b 反向验证：若在数据刷新时重算，顺序**就会变**（pkg-a 变成第一）—— 这条判据咬得住',
+  orderIfRecomputed.packages[0] === 'pkg-a' && JSON.stringify(orderIfRecomputed.packages) !== JSON.stringify(order1.packages),
+  `重算后 [${[...orderIfRecomputed.packages].join(',')}] ≠ 快照 [${[...order1.packages].join(',')}]`,
+  `重算=[${[...orderIfRecomputed.packages].join(',')}] / 快照=[${[...order1.packages].join(',')}]`,
+);
+
+// ★ computePageDisplayOrder = 「按当前数据算一份」（纯函数）。
+//   ★ 它**只**在三个时机被调：打开时的兜底（不落盘）、点「统计」成功后、点「保存」成功后。
+//   ★ 这一条钉住「它算出来的就是按次数倒序」—— 「统计/保存」那两条在
+//   scripts/verify-display-order.mjs 里（那边还有变异自测 + 落盘读回）。
+const pageOrder = computePageDisplayOrder({ rows: ROWS_ORDER, selection: SEL_ORDER });
+check(
+  '⑪.10 computePageDisplayOrder 算出来的就是「按次数倒序」那份（pkg-b 505 在 pkg-a 100 前）',
+  JSON.stringify(pageOrder.packages) === JSON.stringify(order1.packages)
+    && JSON.stringify(pageOrder.tools['pkg-a']) === JSON.stringify(['a1', 'a2', 'a3']),
+  '与 computeDisplayOrder 同一份口径',
+  `${JSON.stringify(pageOrder.packages)} / pkg-a=${JSON.stringify(pageOrder.tools['pkg-a'])}`,
 );
 
 finish('verify-settings-groups');

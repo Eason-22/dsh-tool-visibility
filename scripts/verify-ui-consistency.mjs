@@ -63,6 +63,7 @@ import { fileURLToPath } from 'node:url';
 import {
   PAGE_COPY,
   PAGE_COPY_EN,
+  DISPLAY_ORDER_ROUTE_PATH,
   STATS_ROUTE_PATH,
   buildGroups,
   buildRows,
@@ -2314,15 +2315,22 @@ async function runAssertions() {
     const reads = newRequests.filter((r) => r.method === 'GET');
     const writes = newRequests.filter((r) => r.method === 'POST');
     const others = newRequests.filter((r) => r.method !== 'GET' && r.method !== 'POST');
+    // ★ 2026-12-14（t1，用户拍板）：点「统计」成功后**还要**落盘一次**顺序快照**
+    //   （POST 显示顺序路由）⇒ 这一条现在允许**两个** POST：
+    //   ① 统计结果（stats 路由）② 顺序快照（display-order 路由）。
+    //   ★ 仍然**不许**有别的请求（尤其不许触发扫描）。
+    const statWrites = writes.filter((r) => r.url.startsWith(STATS_ROUTE_PATH));
+    const orderWrites = writes.filter((r) => r.url.startsWith(DISPLAY_ORDER_ROUTE_PATH));
 
     check(
-      '⑩.13 点「统计」⇒ 只读按天表一次（GET 统计路由）、落盘一次，不许有别的请求（不触发扫描）',
+      '⑩.13 点「统计」⇒ 只读按天表一次（GET 统计路由）、落盘一次（统计）+ 落盘一次（顺序快照），不许有别的请求（不触发扫描）',
       reads.length === 1
         && reads[0].url.startsWith(STATS_ROUTE_PATH)
-        && writes.length === 1
-        && writes[0].url.startsWith(STATS_ROUTE_PATH)
+        && statWrites.length === 1
+        && orderWrites.length === 1
+        && writes.length === 2
         && others.length === 0,
-      `1 条 GET + 1 条 POST，都在 ${STATS_ROUTE_PATH}`,
+      `1 条 GET + 2 条 POST（${STATS_ROUTE_PATH} 与 ${DISPLAY_ORDER_ROUTE_PATH}）`,
       JSON.stringify(newRequests),
     );
     check(
