@@ -36,8 +36,6 @@
 
 **给模型的「被收起工具」清单：说明都来自工具自己的定义。** 不再有手写说明（原来一个包里的多个工具共用第一句描述、没有描述时兜底一句空话）。整份目录有 2000 token 预算，超了整组折叠（整组展开 / 只给名字 / 只给数量 / 整组省略 四选一，绝不展开一半）；被省略的组会在末尾点名。
 
-**测试不再碰你的统计。** 自检会核对生产统计文件跑完一轮后字节不变，变了就判红；写测试数据的路径改用临时目录。
-
 ### English
 
 **This release does not change the plugin's behaviour. It fixes two things that made people misread the state of the world: the plugin's own diagnostic self-check reported a false error, and the repository's checks went red when run on a different machine. Behaviour is identical to 0.1.5.**
@@ -65,8 +63,6 @@
 **"Resident tools" lists only existing tools; "Usage stats" keeps history and marks removed ones.** The two pages no longer borrow each other's lists, and both rules have guards.
 
 **The hidden-tools catalog shown to the model now takes every description from the tool's own definition.** No hand-written descriptions remain (previously several tools in a package shared the first tool's sentence, and missing descriptions fell back to a stock phrase). The whole catalog has a 2,000-token budget; over budget, whole groups fold (expand all / names only / count only / omit -- never half a group), and omitted groups are named at the end.
-
-**Tests no longer touch your stats.** A self-check verifies the production stats files are byte-identical after a full run and goes red otherwise; test data writes go to a temp directory.
 
 ## 0.1.5 - 2026-12-13
 
