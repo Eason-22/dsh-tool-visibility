@@ -1,0 +1,23 @@
+{
+  "opened": true,
+  "payload": {
+    "status": 200,
+    "ok": true,
+    "names": 69,
+    "visible": 69,
+    "restrictable": 55
+  },
+  "dom": {
+    "panelFound": true,
+    "groupRows": 12,
+    "toolRows": 81,
+    "ticked": 81,
+    "hasTabs": true,
+    "hasErrorText": false
+  },
+  "statsTab": "clicked",
+  "stats": {
+    "hasStatsTitle": true,
+    "hasRemovedWord": true
+  }
+}
