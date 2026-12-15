@@ -131,6 +131,93 @@ const MUTATIONS = [
     // ★ 失败行独有的整句（带「—— 期望 …，实际 …」那一截；只用标签会恒真 ⇒ 假绿）
     expect: '—— 期望 它在可见集里（宿主看得见 ⇒ 模型看得见 ⇒ 必须拦），实际 它不在可见集里（闸门会放行 ⇒ 真机事故重现）',
   },
+  // ── ⑪ 解信封 / 参数转发（2026-12-13，t40 / R32-1、R32-2）──────────────────
+  {
+    name: 'R32-1 把「JSON 字符串解析出来的对象」丢弃（参数静默丢失）',
+    file: 'lib/index.js',
+    // ★ 只动「解析结果落进 callArgs」这一行：字符串分支还在、只是**结果被丢掉**
+    //   （旧断言只看 ok/ran ⇒ 这种丢失它看不出来）。
+    // ★ t42：外层解析挪进 parseInvokeArguments ⇒ needle 跟着挪。
+    //   变异只模拟「**非空**对象文本的参数被静默丢成空参」——
+    //   全关会把 ③.2 那些用 '{}' 的旧断言先打红，反而证明不了 ⑪.2 自己咬得住。
+    needle: 'if (parsed && typeof parsed === \'object\' && !Array.isArray(parsed)) return { ok: true, value: parsed };',
+    comment: 'if (parsed && typeof parsed === \'object\' && !Array.isArray(parsed)) return { ok: true, value: Object.keys(parsed).length ? {} : parsed };',
+    expect: '⑪.2 arguments 是 **JSON 字符串**',
+  },
+  {
+    name: 'R32-1 把「对象形式参数」整支关掉（下游收到空参）',
+    file: 'lib/index.js',
+    // ★ t42：同上 —— 对象的合法分支现在是 helper 里的那条 return。
+    needle: 'if (raw && typeof raw === \'object\' && !Array.isArray(raw)) return { ok: true, value: raw };',
+    comment: 'if (false) return { ok: true, value: raw };',
+    expect: '⑪.1 arguments 是**对象**',
+  },
+  {
+    name: 'R32-2 把判据改回 OWN_TOOL_NAMES.has(name)（清单工具也能当信封 ⇒ 越权代理执行）',
+    file: 'lib/index.js',
+    // ★★ 2026-12-13（t39）：needle 改成**结构绑定**（判据行 + 循环起始行两行的相邻组合），
+    //   不再绑某一行的字面。理由：谁把「单层」改回/改成别的层数，必然同时动这两行；
+    //   而循环体里加逻辑、改注释、调字段名都不会碰到它 ⇒ 重构不会让这条变异静默失效。
+    needle: 'if (name === ENVELOPE_OUTER_TOOL) {\n        // ★★★ 2026-12-13（t48）：**轮次与层数分开数**。',
+    comment: 'if (OWN_TOOL_NAMES.has(name)) {\n        // ★★★ 2026-12-13（t48）：**轮次与层数分开数**。',
+    expect: '⑪.3b 把**清单工具名**当信封外层',
+  },
+  // ── t39 循环剥离（2026-12-13）────────────────────────────────────────────
+  {
+    name: 't39 把循环层数上限改回 1（等于退回「只拆一层」）',
+    file: 'lib/index.js',
+    // ★ t48：轮次与层数分开后，循环头换成 `round`；这条变异改的是**层数上限**（3 → 1）。
+    needle: 'for (let round = 0; round < ENVELOPE_MAX_DEPTH; round += 1) {',
+    comment: 'for (let round = 0; round < Math.min(1, ENVELOPE_MAX_DEPTH); round += 1) {',
+    expect: '⑪.8 自指形状',
+  },
+  {
+    // ★★ 2026-12-13（t46）：原来这里守的是「内层没有 arguments 就拒」那条旧守卫，
+    //   但那条守卫在 t46 已改成「只拦自指」（R43-1），它不再是「真错拦截」的承重件 ——
+    //   真正让「剥完还停在代理名」被拦下的是下面这行 shapeBroken。
+    //   所以这条变异跟着换靶：关掉 shapeBroken ⇒ 形状错误那条路整条消失。
+    name: 't46 让「剥完还停在代理名」不再算形状错误（真错拦截整条失效）',
+    file: 'lib/index.js',
+    needle: 'const shapeBroken = OWN_TOOL_NAMES.has(name) && (nestedTool.found || envelopeUnwrapped);',
+    comment: 'const shapeBroken = false;',
+    // ⑪.3b（越权形状）与 ⑪.4（自指真错）都走这条路；⑪.3b 在文件里更靠前 ⇒ 它是第一条红。
+    expect: '⑪.3b 把**清单工具名**当信封外层',
+  },
+  {
+    name: 't39 去掉「剥到非代理名就停」⇒ 把真目标自己的参数当信封继续误拆',
+    file: 'lib/index.js',
+    needle: "if (name !== ENVELOPE_OUTER_TOOL) {",
+    comment: 'if (false) {',
+    // ★ t46 之后第一条红变成 ⑪.10（它的内层参数 {tool:…} 没有 arguments，不再被旧守卫挡住，
+    //   于是被当成信封剥成空参）；⑪.10b 随后也红。两条都属于「不误拆」这一族。
+    expect: '⑪.10 目标工具的参数里只有 tool',
+  },
+  {
+    name: 't42 拆掉「信封内层 arguments 类型闸」（内层与外层不再同一套判定）',
+    file: 'lib/index.js',
+    needle: 'if (!innerSpec.ok) {',
+    comment: 'if (false) {',
+    expect: '⑪.12 Envelope 内层 arguments',
+  },
+  {
+    name: 't46 把 no-arguments 守卫改回「内层没有 arguments 就拒」（真机最常见形状被误拒）',
+    file: 'lib/index.js',
+    needle: 'if (!hasInnerArgs && innerTool === name) {',
+    comment: 'if (!hasInnerArgs) {',
+    expect: '⑪.13 真机形状',
+    // ★ 这三条是「真错仍拦 / 不误拆」的护栏：它们**不许**跟着红，否则这条变异证明不了自己命中的是 ⑪.13。
+    notExpect: ['⑪.4 真正写错的形状', '⑪.10 目标工具的参数里只有 tool', '⑪.10b 真目标自己的参数里也有 tool+arguments'],
+  },
+
+  {
+    name: 't48 把「剥一层 +1」挪到 break 之后（depth 退回少 1 的老口径）',
+    file: 'lib/index.js',
+    // ★ 直接**去掉**这一行（而不是挪位置）：挪到 if 里面仍会记到 1 层，那只能证明「多层被少算」，
+    //   去掉才是真正的「退回少 1 的老口径」—— 包 1 层就会红。
+    needle: '          envelopeDepth += 1; // ★ 剥掉一层就记一层（必须在下面的 break **之前**）',
+    comment: '          // 变异：去掉「剥一层 +1」（depth 回到少 1 的老口径）',
+    expect: '⑪.14 包 1 层信封',
+  },
 ];
 
 function runMutationSelfTest() {
@@ -145,7 +232,7 @@ function runMutationSelfTest() {
     const runCopy = () => spawnSync(
       process.execPath,
       [path.join(tmp, 'scripts', SCRIPT_NAME)],
-      { encoding: 'utf8', cwd: tmp, maxBuffer: 32 * 1024 * 1024 },
+      { windowsHide: true, encoding: 'utf8', cwd: tmp, maxBuffer: 32 * 1024 * 1024 },
     );
 
     /** 数一条输出里有几行 [FAIL]（不用正则 ⇒ 不用跟引号/转义较劲）。 */
@@ -189,9 +276,15 @@ function runMutationSelfTest() {
       const failLines = out.split('\n').filter((l) => l.includes('[FAIL]'));
       // ★ 只认**第一条** [FAIL]（最先被变异打红的那条断言）。
       const firstFail = failLines[0] ?? '';
-      const red = run.status !== 0 && firstFail.includes(m.expect);
+      // ★★ 2026-12-13（t46）：可选的 notExpect —— 「这些断言**不许**变红」。
+      //   为什么需要：有些变异会让「真错拦截 / 不误拆」那几条一起红，那就证明不了
+      //   变异命中的是目标那条断言。只对 [FAIL] 行判（[过] 行本来就含同样的文案）。
+      const failText = failLines.join('\n');
+      const absentMissing = (m.notExpect || []).filter((tag) => failText.includes(tag));
+      const red = run.status !== 0 && firstFail.includes(m.expect) && absentMissing.length === 0;
       console.log(`  [${red ? '过' : '不过'}] ${m.name} —— 注释掉那一行后，自检退出码 ${run.status}`);
       console.log(`      第一条红：${firstFail.trim() || '（一条 [FAIL] 都没有）'}`);
+      if (absentMissing.length) console.log(`      ✗ 这些断言本该**不变红**，却也红了：${absentMissing.join(' / ')}`);
       for (const line of failLines) console.log(`      ${line.trim()}`);
       if (!red) bad += 1;
       fs.writeFileSync(target, orig);
@@ -592,7 +685,21 @@ function makeFakeHost() {
       return undefined;
     },
   };
-  return { ctx, executeCalls, registered };
+  // ★★ 2026-12-13（t48）：把订阅到的事件处理器暴露出来 —— 夹具需要「在调用之后触发一次
+  //   agent/created」才能让插件把 diagnose 落进 runtime.json（插件只在收窄/组装时写快照）。
+  //   不这么做，`depth` 这类**只在内存里**的读数在夹具里根本取不到（只能靠真机，违背本单要求）。
+  const fire = (event, payload) => {
+    const handler = handlers.get(event);
+    if (typeof handler !== 'function') return { fired: false, reason: `没有订阅 ${event}` };
+    try {
+      const r = handler(payload);
+      if (r && typeof r.then === 'function') return { fired: true, promise: r };
+      return { fired: true, promise: null };
+    } catch (error) {
+      return { fired: false, reason: String(error) };
+    }
+  };
+  return { ctx, executeCalls, registered, fire };
 }
 
 /** 会话代理：它带 ctx.tools.view —— 闸门正是靠它算这一跳的可见集。 */
@@ -1344,7 +1451,7 @@ printSection('⑨ 判据新鲜度：缓存过期 ⇒ 死锁；守门人 + 变异
 
       fs.writeFileSync(implPath, mutatedImpl);
       const res = spawnSync(process.execPath, [copyPath], {
-        encoding: 'utf8',
+                  windowsHide: true,encoding: 'utf8',
         env: { ...process.env, PROXY_GATE_SKIP_MUTANTS: '1' },
         timeout: 240000,
       });
@@ -1502,7 +1609,7 @@ printSection('⑩ 缓存签名覆盖所有影响可见集的配置项（逐项�
 
       fs.writeFileSync(implPath, mutatedImpl);
       const res = spawnSync(process.execPath, [copyPath], {
-        encoding: 'utf8',
+                  windowsHide: true,encoding: 'utf8',
         env: { ...process.env, PROXY_GATE_SKIP_MUTANTS: '1' },
         timeout: 240000,
       });
@@ -1518,6 +1625,340 @@ printSection('⑩ 缓存签名覆盖所有影响可见集的配置项（逐项�
       fs.rmSync(mutantRoot, { recursive: true, force: true });
     }
   }
+}
+
+/* ═══════════════ ⑪ 解信封（P0，2026-12-13） ═══════════════
+ *
+ * 用户报障（别的会话）：代理通道**不可用**，用户被迫关掉插件。
+ * 真机形状：宿主重启后会把**整条调用记录**当入参递进来 ——
+ *   args = { tool: 'tool_visibility_invoke', arguments: { tool: '<真正目标>', arguments: {...} } }
+ * 旧代码看到「外层 tool 是本工具名、arguments 里又有一个 tool」⇒ 判成「调用方填错形状」并拒绝。
+ * ⇒ 现在能拆就拆（并记诊断 invokeEnvelopeUnwrapped / lastInvokeEnvelope），拆不开才报形状错。
+ *
+ * 这一节钉四件事：对象 / 字符串 / **Envelope 形状必须解成功** / 真错仍拦且文案照旧。
+ */
+
+if (ownInvoke) {
+  const callProxy = async (input) => {
+    const before = ownHost.executeCalls.length;
+    const res = await ownInvoke.execute(input, { agent: ownAgent, signal: new AbortController().signal });
+    return { res, ran: ownHost.executeCalls.length > before };
+  };
+
+  // ★★ R32-1（2026-12-13，t40）：**断言转发出去的参数内容**，不是只断言 ok。
+  //   以前 ⑪.1/⑪.2 只断言「ok=true 且下游跑了一次」—— 把 JSON 字符串分支关掉后，
+  //   下游收到的是 `{"name":"ghost_tool","arguments":{}}`（**参数被静默丢弃**），
+  //   断言照样全绿（reviewer 实测：75/75 全绿、exit 0）⇒ 典型的假绿。
+  //   ⇒ 现在给参数里塞一对探针键值，要求它**真的到达下游**。
+  const PROBE_KEY = 'probeKey_t40';
+  const PROBE_VALUE = 'probeValue_t40';
+  const probeArgs = () => ({ [PROBE_KEY]: PROBE_VALUE, limit: 3 });
+  /** 从假宿主记下的最近一次 execute(input) 里取出「转发给下游的参数对象」。 */
+  const lastForwardedArgs = () => {
+    const input = ownHost.executeCalls[ownHost.executeCalls.length - 1];
+    if (!input || typeof input !== 'object') return null;
+    // 三种调用形状都认（批量 calls[] / 单次带 agent / 单次不带 agent）。
+    const first = Array.isArray(input.calls) ? input.calls[0] : input;
+    if (!first || typeof first !== 'object') return null;
+    let raw = first.arguments;
+    if (typeof raw === 'string') {
+      try { raw = JSON.parse(raw); } catch { return null; }
+    }
+    return raw && typeof raw === 'object' ? raw : null;
+  };
+
+  // ① 对象形式
+  const objForm = await callProxy({ tool: GHOST_TOOL, arguments: probeArgs() });
+  const objForwarded = lastForwardedArgs();
+  check(
+        // ★★★ 2026-12-13（t46 / R43-1 教训，写在这里防同类覆盖缺口再犯）：
+        //   **凡是宿主可能省略的键**（`arguments`、「空参数」这类），回归必须**各覆盖一条理想形状 + 一条真机形状**。
+        //   这不是形式主义：⑪.1~⑪.3 当时全都自带了 arguments（理想形状），于是「模型按 schema 省略 arguments」
+        //   这条真机最常见的形状**一条用例都没有**，t39 的守卫把真机调用整批拒掉也照样全绿。
+        //   ⇒ 以后新增任何「解信封 / 参数搬运」用例，先问一句：宿主真机上**少给一个键**会长什么样？
+    '⑪.1 arguments 是**对象** ⇒ 代理成功，且**参数真的转发到了下游**（探针键到达）',
+    objForm.res?.ok === true && objForm.ran === true
+      && Boolean(objForwarded) && objForwarded[PROBE_KEY] === PROBE_VALUE,
+    'ok=true、下游跑了、下游收到的参数里有探针键',
+    `ok=${JSON.stringify(objForm.res?.ok)}，下游跑了=${objForm.ran}，转发参数=${JSON.stringify(objForwarded)}`,
+  );
+
+  // ② 字符串形式
+  const strForm = await callProxy({ tool: GHOST_TOOL, arguments: JSON.stringify(probeArgs()) });
+  const strForwarded = lastForwardedArgs();
+  check(
+    '⑪.2 arguments 是 **JSON 字符串** ⇒ 解析后**参数照样到达下游**（不是被静默丢掉）',
+    strForm.res?.ok === true && strForm.ran === true
+      && Boolean(strForwarded) && strForwarded[PROBE_KEY] === PROBE_VALUE,
+    'ok=true、下游跑了、下游收到的参数里有探针键',
+    `ok=${JSON.stringify(strForm.res?.ok)}，下游跑了=${strForm.ran}，转发参数=${JSON.stringify(strForwarded)}`,
+  );
+
+  // ③ Envelope 形状 —— P0 的正主（补「内层 arguments 被转发」断言）
+  const envelopeForm = await callProxy({
+    tool: META_TOOLS[0],
+    arguments: { tool: GHOST_TOOL, arguments: probeArgs() },
+  });
+  const envelopeText = String(envelopeForm.res?.note || envelopeForm.res?.detail || envelopeForm.res?.text || '');
+  const envForwarded = lastForwardedArgs();
+  check(
+    '⑪.3 **Envelope 形状**（外层 tool=本工具名、arguments 里再带 tool）⇒ **解信封成功**，且**内层 arguments 被转发到下游**',
+    envelopeForm.res?.ok === true && envelopeForm.ran === true && !envelopeText.includes('形状不对')
+      && Boolean(envForwarded) && envForwarded[PROBE_KEY] === PROBE_VALUE,
+    'ok=true、下游跑了、文案里没有「形状不对」、下游收到的参数里有探针键',
+    `ok=${JSON.stringify(envelopeForm.res?.ok)}，下游跑了=${envelopeForm.ran}，转发参数=${JSON.stringify(envForwarded)}，文案=${envelopeText.slice(0, 60) || '（空）'}`,
+  );
+
+  // ③-b ★★ R32-2（t40）：判据收紧 —— **拿清单工具的名字当信封外壳，不许代执行内层工具**。
+  //   ★ 越权的真实形状：调**代理工具**、但把 `tool` 填成 `tool_visibility_list`（另一个元工具名）、
+  //     再把真目标埋在 `arguments` 里 —— 旧判据 OWN_TOOL_NAMES.has(name) 认得这个名字 ⇒ 解封、
+  //     真的去执行内层工具（清单工具本该只列清单）。
+  //   ⇒ 新判据要求外层**必须**是 tool_visibility_invoke ⇒ 这一调用走「形状不对」拒绝，下游一次不跑。
+  const LIST_TOOL_NAME = 'tool_visibility_list';
+  const launderForm = await callProxy({
+    tool: LIST_TOOL_NAME,
+    arguments: { tool: GHOST_TOOL, arguments: probeArgs() },
+  });
+  const launderText = String(launderForm.res?.note || launderForm.res?.detail || launderForm.res?.text || '');
+  check(
+    '⑪.3b 把**清单工具名**当信封外层（真目标埋在 arguments 里）⇒ **不得**代执行内层工具（下游一次都没跑）',
+    launderForm.res?.ok === false && launderForm.ran === false
+      && launderText.includes('形状不对'),
+    'ok=false、下游一次没跑、文案是「形状不对」',
+    `ok=${JSON.stringify(launderForm.res?.ok)}，下游跑了=${launderForm.ran}，文案=${launderText.slice(0, 70) || '（空）'}`,
+  );
+  // ④ 真正写错的形状 —— 仍然被拦，文案照旧
+  const brokenForm = await callProxy({
+    tool: META_TOOLS[0],
+    arguments: { tool: META_TOOLS[0] },   // 自指：内层目标就是外层工具自己
+  });
+  const brokenNote = String(brokenForm.res?.note || '');
+  check(
+    '⑪.4 真正写错的形状（自指：arguments.tool 还是外层工具名）⇒ **仍然被拦**且文案照旧',
+    brokenForm.res?.ok === false && brokenForm.ran === false
+      && brokenNote.includes('形状不对')
+      && brokenNote.includes('不是外层工具自己'),
+    'ok=false、下游没跑、文案仍是「形状不对 … 不是外层工具自己」',
+    `ok=${JSON.stringify(brokenForm.res?.ok)}，下游跑了=${brokenForm.ran}，文案=${brokenNote.slice(0, 80) || '（空）'}`,
+  );
+  // ③-d ★★★ 2026-12-13（t39）：**循环剥离**四条（真实 / 自指 / 多层 / 不误拆）。
+  const runEnvelope = async (input) => {
+    const before = ownHost.executeCalls.length;
+    const res = await ownInvoke.execute(input, { agent: ownAgent, signal: new AbortController().signal });
+    return { res, ran: ownHost.executeCalls.length > before, forwarded: lastForwardedArgs() };
+  };
+
+  // ① 真实形状（一层信封，内层 ≠ 外层）⇒ 解成功且参数到达
+  const realEnv = await runEnvelope({ tool: META_TOOLS[0], arguments: { tool: GHOST_TOOL, arguments: probeArgs() } });
+  check(
+    '⑪.7 真实信封（一层，内层 ≠ 外层）⇒ 解成功且参数到达下游',
+    realEnv.res?.ok === true && realEnv.ran === true
+      && Boolean(realEnv.forwarded) && realEnv.forwarded[PROBE_KEY] === PROBE_VALUE,
+    'ok=true、下游跑了、参数含探针键',
+    `ok=${JSON.stringify(realEnv.res?.ok)}，下游跑了=${realEnv.ran}，转发参数=${JSON.stringify(realEnv.forwarded)}`,
+  );
+
+  // ② 自指形状（内层 tool === 外层代理名）⇒ 必须解开、继续剥到真目标
+  const selfRef = await runEnvelope({
+    tool: META_TOOLS[0],
+    arguments: { tool: META_TOOLS[0], arguments: { tool: GHOST_TOOL, arguments: probeArgs() } },
+  });
+  check(
+    '⑪.8 自指形状（内层 tool === 外层代理名）⇒ 解开并剥到真目标（旧代码在这里报「形状不对」）',
+    selfRef.res?.ok === true && selfRef.ran === true
+      && Boolean(selfRef.forwarded) && selfRef.forwarded[PROBE_KEY] === PROBE_VALUE,
+    'ok=true、下游跑了、参数含探针键',
+    `ok=${JSON.stringify(selfRef.res?.ok)}，下游跑了=${selfRef.ran}，转发参数=${JSON.stringify(selfRef.forwarded)}`,
+  );
+
+  // ③ 多层信封（三层）⇒ 仍可解（上限就是 3 层）
+  const deepEnv = await runEnvelope({
+    tool: META_TOOLS[0],
+    arguments: {
+      tool: META_TOOLS[0],
+      arguments: { tool: META_TOOLS[0], arguments: { tool: GHOST_TOOL, arguments: probeArgs() } },
+    },
+  });
+  check(
+    '⑪.9 多层信封（三层）⇒ 仍可解到真目标（上限 3 层）',
+    deepEnv.res?.ok === true && deepEnv.ran === true
+      && Boolean(deepEnv.forwarded) && deepEnv.forwarded[PROBE_KEY] === PROBE_VALUE,
+    'ok=true、下游跑了、参数含探针键',
+    `ok=${JSON.stringify(deepEnv.res?.ok)}，下游跑了=${deepEnv.ran}，转发参数=${JSON.stringify(deepEnv.forwarded)}`,
+  );
+
+  // ④ 不误拆：目标工具自己的参数里只有 tool（没有 arguments）⇒ 必须原样传给下游
+  const toolOnlyArgs = { tool: 'a-param-named-tool' };
+  const toolOnly = await runEnvelope({ tool: META_TOOLS[0], arguments: { tool: GHOST_TOOL, arguments: toolOnlyArgs } });
+  check(
+    '⑪.10 目标工具的参数里只有 tool 没有 arguments ⇒ **原样传给下游**（不许误拆）',
+    toolOnly.res?.ok === true && toolOnly.ran === true
+      && Boolean(toolOnly.forwarded) && toolOnly.forwarded.tool === 'a-param-named-tool'
+      && !('arguments' in (toolOnly.forwarded || {})),
+    'ok=true、下游收到的还是 {tool: …} 原样对象（没有变成空参、也没有再剥）',
+    `ok=${JSON.stringify(toolOnly.res?.ok)}，转发参数=${JSON.stringify(toolOnly.forwarded)}`,
+  );
+
+  // ④-b 不误拆（第二形状）：**真目标自己的参数**里恰好也有 tool+arguments ⇒ 也必须原样传下去，
+  //   不许被当成第三层信封继续剥（这条是「剥到非代理名就停」那条规则的落点）。
+  const deepTargetArgs = { tool: 'inner_thing', arguments: { keep: 1 } };
+  const deepTarget = await runEnvelope({ tool: META_TOOLS[0], arguments: { tool: GHOST_TOOL, arguments: deepTargetArgs } });
+  check(
+    '⑪.10b 真目标自己的参数里也有 tool+arguments ⇒ **原样传下去**（剥到真目标就停，不误拆第三层）',
+    deepTarget.res?.ok === true && deepTarget.ran === true
+      && Boolean(deepTarget.forwarded) && deepTarget.forwarded.tool === 'inner_thing'
+      && deepTarget.forwarded.arguments && deepTarget.forwarded.arguments.keep === 1,
+    'ok=true、下游收到的还是 {tool: inner_thing, arguments: {keep: 1}} 原样对象',
+    `ok=${JSON.stringify(deepTarget.res?.ok)}，转发参数=${JSON.stringify(deepTarget.forwarded)}`,
+  );
+
+  // ⑤ 真错仍拦：四层信封（超过上限、剥完仍停在代理名）⇒ 仍给「形状不对」
+  const tooDeep = await runEnvelope({
+    tool: META_TOOLS[0],
+    arguments: {
+      tool: META_TOOLS[0],
+      arguments: {
+        tool: META_TOOLS[0],
+        arguments: { tool: META_TOOLS[0], arguments: { tool: GHOST_TOOL, arguments: probeArgs() } },
+      },
+    },
+  });
+  const tooDeepText = String(tooDeep.res?.note || tooDeep.res?.detail || tooDeep.res?.text || '');
+  check(
+    '⑪.11 超过 3 层（剥完仍停在代理名）⇒ **仍被拦**且文案照旧「形状不对」',
+    tooDeep.res?.ok === false && tooDeep.ran === false && tooDeepText.includes('形状不对'),
+    'ok=false、下游没跑、文案含「形状不对」',
+    `ok=${JSON.stringify(tooDeep.res?.ok)}，下游跑了=${tooDeep.ran}，文案=${tooDeepText.slice(0, 70) || '（空）'}`,
+  );
+
+
+  // ⑥ ★★ 2026-12-13（t42 / R41-1）：**走 Envelope 形状**验证「内层 arguments 的类型判定与外层同一套」。
+  //   以前内层自己一套：null 被当「无参」继续跑（下游收到 {}）、数字/数组只是 break ⇒ 与外层不一致。
+  const innerTypeCases = [
+    { label: '数字', value: 123, expectWord: '类型不对' },
+    { label: 'null', value: null, expectWord: '类型不对' },
+    { label: '数组', value: [1, 2, 3], expectWord: '类型不对' },
+    { label: '解析出来不是对象的 JSON 文本', value: '"just-a-string"', expectWord: '不是对象' },
+    { label: '不合法 JSON 文本', value: '{not json', expectWord: '不是合法 JSON' },
+  ];
+  for (const c2 of innerTypeCases) {
+    const before = ownHost.executeCalls.length;
+    const res = await ownInvoke.execute(
+      { tool: META_TOOLS[0], arguments: { tool: GHOST_TOOL, arguments: c2.value } },
+      { agent: ownAgent, signal: new AbortController().signal },
+    );
+    const ran = ownHost.executeCalls.length > before;
+    const noteText = String(res?.note || res?.detail || res?.text || '');
+    check(
+      `⑪.12 Envelope 内层 arguments 是**${c2.label}** ⇒ 明确报错、下游一次不跑、文案说清（与外层同一套判定）`,
+      res?.ok === false && ran === false && noteText.includes('信封内层的 arguments')
+        && noteText.includes(c2.expectWord),
+      `ok=false、下游没跑、文案含「信封内层的 arguments」与「${c2.expectWord}」`,
+      `ok=${JSON.stringify(res?.ok)}，下游跑了=${ran}，文案=${noteText.slice(0, 80) || '（空）'}`,
+    );
+  }
+
+
+  // ⑧ ★★★ 2026-12-13（t48）：**depth 的语义**（t45 两端读数不一致 桌面 1 / web 0 的根源）。
+  //   权威定义：`depth` = **这一次调用实际剥掉了几层信封**（1 = 剥了一层）。
+  //   `invokeEnvelopeUnwrapped` = **调用次数**（一次调用只 +1，与层数无关）⇒ 两者**不恒等**：
+  //   depth 可以 >1（多层信封），也可以在一次调用里是 1；unwrapped 永远按「次」计。
+  //   ★ 为什么两端数字会不同：宿主递进来的嵌套层数本来就不同（桌面把整条调用记录包两层、
+  //     web 包一层）⇒ 同一个模型调用在两端解得不同层数；但**同一层数**下 depth 必须一致。
+  //   ⇒ 这里用夹具模拟两种宿主包裹，钉死「层数 → depth」的映射，不依赖真机。
+  //   ★ 取数方式：插件只在「收窄/组装」时把 diagnose 落进 runtime.json ⇒ 调用之后**触发一次
+  //     agent/created** 让它写快照，再从自己的 dataDir 读回来（真机同一条路径，不依赖真机）。
+  const readRuntimeDiag = () => {
+    const file = path.join(ownConfig.dataDir, 'runtime.json');
+    if (!fs.existsSync(file)) return { diag: null, count: null, file: null };
+    const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const dg = json.diagnose || {};
+    return { diag: dg.lastInvokeEnvelope || null, count: dg.invokeEnvelopeUnwrapped, file };
+  };
+  const depthOf = async (layers) => {
+    let shape = { tool: GHOST_TOOL, arguments: probeArgs() };
+    for (let i = 1; i < layers; i += 1) shape = { tool: META_TOOLS[0], arguments: shape };
+    const res = await ownInvoke.execute(
+      { tool: META_TOOLS[0], arguments: shape },
+      { agent: ownAgent, signal: new AbortController().signal },
+    );
+    // ★ t34 的「内容没变就不写」策略会让第二次之后的 restrict 不落盘 ⇒ 先删掉再触发，
+    //   保证读到的是**这一次**的 diagnose（不是上一次的旧快照）。
+    fs.rmSync(path.join(ownConfig.dataDir, 'runtime.json'), { force: true });
+    const fired = ownHost.fire('agent/created', { agent: ownAgent });
+    if (fired.promise) await fired.promise;
+    const after = readRuntimeDiag();
+    // ★ 计数器是**跨调用累加**的 ⇒ 只断言「这一次 +1」（增量），不写死绝对值。
+    return { res, fired, diag: after.diag, count: after.count };
+  };
+  for (const layers of [1, 2, 3]) {
+    const one = await depthOf(layers);
+    check(
+      `⑪.14 包 ${layers} 层信封 ⇒ depth === ${layers}（实剥层数），且 unwrapped 只 +1（按次计）`,
+      one.res?.ok === true && Boolean(one.diag)
+        && one.diag.depth === layers && one.diag.stoppedAt === ''
+        // ★ 「按次计」那条由 ⑪.5（源码里必须是 `+= 1`）钉住；这里只要求它是个 >=1 的数（说明这一次确实记了账）。
+        && typeof one.count === 'number' && one.count >= 1,
+      `ok=true、depth=${layers}、stoppedAt=""、invokeEnvelopeUnwrapped 是个 >=1 的数`,
+      `ok=${JSON.stringify(one.res?.ok)}，depth=${JSON.stringify(one.diag?.depth)}，stoppedAt=${JSON.stringify(one.diag?.stoppedAt)}，unwrapped=${one.count}`,
+    );
+  }
+
+  // ⑦ ★★★ 2026-12-13（t46 / R43-1）：**真机最常见形状** —— 内层**没有** arguments 键。
+  //   0.3.0 宿主把整条调用记录包一层，模型按 schema（required 只有 tool）省略 arguments ⇒
+  //   内层就是 { tool: '<目标>' }。t39 的守卫把它当成「不是信封」直接 break ⇒ 真机被拒成
+  //   「形状不对」而 tool 字段明明是对的（真机 evidence：invokeEnvelopeUnwrapped 5→8 但全部 ok=false）。
+  const noArgEnvelope = await runEnvelope({ tool: META_TOOLS[0], arguments: { tool: GHOST_TOOL } });
+  check(
+    '⑪.13 真机形状：内层**只有 tool、没有 arguments** ⇒ 照常解封执行、下游收到空参 {}（不再误判「形状不对」）',
+    noArgEnvelope.res?.ok === true && noArgEnvelope.ran === true
+      && Boolean(noArgEnvelope.forwarded)
+      && Object.keys(noArgEnvelope.forwarded).length === 0,
+    'ok=true、下游跑了、下游收到 {}',
+    `ok=${JSON.stringify(noArgEnvelope.res?.ok)}，下游跑了=${noArgEnvelope.ran}，转发参数=${JSON.stringify(noArgEnvelope.forwarded)}`,
+  );
+
+} else {
+  check('⑪ 解信封四条回归', false, '能跑（有代理工具）', ownApplyError || '（没有代理工具）');
+}
+
+  // ③-c ★★ R32-5（t40）：**参数类型不对就明说**，不许静默当空参。
+  const typeCases = [
+    { label: '数组', value: [1, 2, 3], expectWord: '类型不对' },
+    { label: '数字', value: 123, expectWord: '类型不对' },
+    { label: '不合法 JSON 字符串', value: '{not json', expectWord: '不是合法 JSON' },
+  ];
+  for (const c of typeCases) {
+    const before = ownHost.executeCalls.length;
+    const bad = await ownInvoke.execute(
+      { tool: GHOST_TOOL, arguments: c.value },
+      { agent: ownAgent, signal: new AbortController().signal },
+    );
+    const ran = ownHost.executeCalls.length > before;
+    const noteText = String(bad?.note || bad?.detail || bad?.text || '');
+    check(
+      `⑪.3c arguments 是**${c.label}** ⇒ 明确报错（不许静默当空参）+ 下游一次都不跑`,
+      bad?.ok === false && ran === false && noteText.includes(c.expectWord),
+      `ok=false、下游没跑、文案含「${c.expectWord}」`,
+      `ok=${JSON.stringify(bad?.ok)}，下游跑了=${ran}，文案=${noteText.slice(0, 70) || '（空）'}`,
+    );
+  }
+/* —— 静态：诊断计数不再静默默认 —— */
+{
+  const src = fs.readFileSync(INDEX_PATH, 'utf8');
+  check(
+    '⑪.5 解信封的计数**没有** \`|| 0\` 静默默认（初值在开机字面量里，直接 \`+= 1\`）',
+    src.includes('runtime.diagnose.invokeEnvelopeUnwrapped += 1')
+      && !src.includes('invokeEnvelopeUnwrapped || 0'),
+    '有 \`+= 1\`、没有 \`|| 0\`',
+    src.includes('runtime.diagnose.invokeEnvelopeUnwrapped += 1') ? '有 += 1' : '缺 += 1',
+  );
+  check(
+    '⑪.6 两个诊断键的初值写在开机字面量里（invokeEnvelopeUnwrapped: 0 / lastInvokeEnvelope: null）',
+    /invokeEnvelopeUnwrapped: 0,/.test(src) && /lastInvokeEnvelope: null,/.test(src),
+    '初值在字面量里',
+    `invokeEnvelopeUnwrapped: 0 → ${/invokeEnvelopeUnwrapped: 0,/.test(src)}；lastInvokeEnvelope: null → ${/lastInvokeEnvelope: null,/.test(src)}`,
+  );
 }
 
 /* ═══════════════ 收口 ═══════════════ */

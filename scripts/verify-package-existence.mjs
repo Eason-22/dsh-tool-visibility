@@ -157,8 +157,23 @@ if (!fs.existsSync(USAGE_PATH)) {
   //   以前 dsh-ops 只能是 unknown（扫描器读不动它）—— 那是**症状**，不是应该的样子。
   //   现在只要宿主工具表里见到它的工具，就把 verdict 定成 owner（KNOWN_RUNTIME_PUBLISHERS）。
   //   这条自检就是那个行为的看门人：**必须是 owner**，退回 unknown 就说明修好的事又坏了。
-  check('dsh-ops 的 verdict 是 owner（已知运行时发布者，不再报「可能不全」）',
-    ownership.verdicts?.['dsh-ops'] === 'owner', 'owner', ownership.verdicts?.['dsh-ops']);
+  //
+  // ★★ 2026-12-13（t18）：**判据按「这台机器的插件状态」分支**（环境无关）：
+  //   生产端的规则（lib/tool-ownership.js）是「包没启用 ⇒ verdict=absent」；
+  //   本机 dsh-ops **装了但没启用**（宿主工具表里一个 ops_* 都没有）⇒ verdict=absent 是**对的**。
+  //   旧判据无条件要求 owner ⇒ 在「dsh-ops 没启用」的机器上恒红 ⇒ 判的是「机器状态」，不是「机制」。
+  //   ⇒ 启用着 ⇒ 必须 owner；没启用 ⇒ 必须是 absent/unknown（装了没接进宿主树 / 扫不动）。
+  //     两个分支都对**生产规则**的断言 ⇒ 换台机器同样成立。
+  const dshOpsEnabled = enabledPlugins.has('dsh-ops');
+  const dshOpsVerdict = ownership.verdicts?.['dsh-ops'];
+  const dshOpsToolCount = (ownership.hostToolNames || []).filter((n) => n.startsWith('ops_')).length;
+  console.log(`      · dsh-ops：${dshOpsEnabled ? '启用中' : '装了但没启用'}（宿主工具表里 ${dshOpsToolCount} 个 ops_* 工具）｜verdict=${dshOpsVerdict}`);
+  check('dsh-ops 的 verdict 跟它的启用状态一致（启用 ⇒ owner；没启用 ⇒ absent/unknown）',
+    dshOpsEnabled
+      ? dshOpsVerdict === 'owner'
+      : (dshOpsVerdict === 'absent' || dshOpsVerdict === 'unknown' || dshOpsVerdict === undefined),
+    dshOpsEnabled ? 'owner（已启用 ⇒ 已知运行时发布者）' : 'absent / unknown（没启用 ⇒ 它的工具不在宿主表里）',
+    String(dshOpsVerdict));
   // ★ 2026-12-02（task-73）：ops_* 现在**认得出来了**（运行时记账 / 磁盘缓存 / 扫源码），
   //   所以判据从「必须在 unmapped 里」改成「要么有真归属，要么如实进 unmapped —— 不许凭空认领」。
   const opsTools = ['ops_bash', 'ops_discover_tools', 'ops_glob', 'ops_grep', 'ops_inspect_local_file'];

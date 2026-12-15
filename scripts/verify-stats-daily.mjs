@@ -1149,7 +1149,7 @@ if (process.env.STATS_DAILY_SKIP_MUTANTS === '1') {
     }
     fs.writeFileSync(targetFile, mutated);
     const res = spawnSync(process.execPath, [copyPath], {
-      encoding: 'utf8',
+              windowsHide: true,encoding: 'utf8',
       env: { ...process.env, STATS_DAILY_SKIP_MUTANTS: '1' },
       timeout: 180000,
     });
@@ -1981,7 +1981,7 @@ console.log('\n⑳ zstd 多帧解压（旧运行时只解第一帧且不报错 �
     '  moduleUsable: typeof mod.getScanProgress === "function" && mod.getScanProgress().inProgress === false,',
     '}));',
   ].join('\n'));
-  const degRun = spawnSync(process.execPath, [degScript], { encoding: 'utf8', timeout: 120000 });
+  const degRun = spawnSync(process.execPath, [degScript], { windowsHide: true, encoding: 'utf8', timeout: 120000 });
   let degOut = null;
   try { degOut = JSON.parse((degRun.stdout || '').trim().split('\n').pop()); } catch { degOut = null; }
   check(

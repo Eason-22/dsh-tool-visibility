@@ -63,6 +63,7 @@ import { fileURLToPath } from 'node:url';
 import {
   PAGE_COPY,
   PAGE_COPY_EN,
+  DISPLAY_ORDER_ROUTE_PATH,
   STATS_ROUTE_PATH,
   buildGroups,
   buildRows,
@@ -124,12 +125,25 @@ const MUTATIONS = [
     expect: '①.2 全选时覆盖率必须是 100.0% —— 期望 100.0%，实际',
   },
   {
-    name: 'M3 统计条算「已选 N 项」的那一行（summarizeGroups）',
-    needle: '    else selectedCount += groupResident;',
-    comment: '    /* 变异：这一行已删 */',
+    name: 'M3 「已选 N 个工具」的计数入口（summarizeGroups 的 residentTools 那一行）',
+    // ★★ 2026-12-13（t47，用户拍板）：**工具为本体** ——
+    //   「已选 N 个工具」数的是**工具**（整组勾上 ⇒ 该组每个工具各算 1），
+    //   老口径那套「整组勾上算 1 项」（包数）连字段带算法一起删了。
+    // ★ needle **绑两行**（标记行 + 计数那一行），不是绑某一行字面 ——
+    //   将来重构把这块挪走或改名 ⇒ needle 找不到 ⇒ 脚本当场报「没找到要注释掉的那一行」
+    //   （响亮地红），**不会**退化成一条「改了没影响」的假变异；
+    //   脚本还会查 needle 在文件里**只出现一次**（多处命中 ⇒ 变异打错地方 ⇒ 直接判失败）。
+    needle: '    // ★★ t47「工具为本体」：这一行是「已选 N 个工具」的计数入口 —— 整组勾上按**组内工具数**算（不是 1）。\n'
+      + '    residentTools += groupResident;',
+    // ★ 变异 = **改回包数**（整组勾上算 1 项）。
+    //   同时把「总数」也设成同一个数 ⇒「隐藏数 / 覆盖率」不受影响 ——
+    //   否则 ①.1（隐藏数归零）会先红，测到的就不是「已选数是工具数」这一条了。
+    comment: '    /* 变异：改回「包数」口径（整组勾上算 1 项）。总数也设成同一个数 ⇒ 隐藏数不受影响。 */\n'
+      + '    residentTools += (groupResident === names.length ? 1 : groupResident);\n'
+      + '    totalTools = residentTools;',
     // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
-    //   needle 改的是「已选 N 项」的**半选分支** ⇒ 这条钉的是 ①.9（只勾一个工具时 = 1）。
-    expect: '①.9 统计条上的「已选 N 项」必须等于列表里实际勾上的项数（只点名 fa-pkg-alpha 组里的一个工具时 = 1） —— 期望 列表里实际勾上 1 项，实际',
+    //   这条钉的是 ①.5（页头药丸上的「已选 N 个工具」= 列表里实际勾上的工具数）。
+    expect: '①.5 页头的「已选 N 个工具」必须等于列表里实际勾上的**工具数**',
   },
   {
     name: 'M4 判定「这个工具是不是常驻」的那一行（summarizeGroups）',
@@ -213,17 +227,17 @@ const MUTATIONS = [
   },
   {
     name: 'M11 写「统计面板的那一条口径备注」的那一段（buildStatsPanel）',
-    // ★ 2026-12-10（t14）：那一段不再有 hasDaily 三元（按天表是唯一数据源 ⇒ 永远画）
-    //   ⇒ needle 重锚到现在的写法。
+    // ★★ 2026-12-13（t50）：**needle 重锚** —— 这条 needle 长期是**假阴性**：
+    //   那条备注的词条键已从 statsDailyNote 改成 **toolUsageStatsNote**（t14），
+    //   needle 还钉着旧键 ⇒ 在实现里 **0 命中** ⇒ 变异根本没打进去（改的是空气），
+    //   断言也不会红 —— 「变异在，但咬的是空气」。
+    //   现在绑**两行**（元素那一行 + 词条那一行）⇒ 在实现里恰好命中 1 次；
+    //   删掉它 ⇒ 那条备注（不含当天 / 从昨天往前数）从页面上消失 ⇒ ④.8 先红。
+    //   ★ needle 命中次数由 harness 统一护栏把关（必须恰好 1 次，见 runMutationSelfTest）。
     needle: "    el('p', { className: 'stats-note stats-scope-note' },\n"
-      + "      copy.statsDailyNote || PAGE_COPY.statsDailyNote),",
-    comment: '    /* 变异：这一行已删 */',
+      + "      copy.toolUsageStatsNote || PAGE_COPY.toolUsageStatsNote),",
+    comment: '    /* 变异：这一段已删 */',
     // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
-    //   ★★ 2026-12-08（task-39，t1）：这一段原来写的是 statsSnapshotNote / statsNoRunNote
-    //     —— t1 把那两条**删了**（口径说明合成一条）⇒ 注释掉它什么都不会发生
-    //     ⇒ 变异白测（needle 失效 = 白测）⇒ 改钉现在**唯一**的那条备注（statsDailyNote）。
-    //   ★ 2026-12-08（t12，队长拍板 F1）：那一段后来变成**有按天明细才画**
-    //     （hasDaily ? … : null）⇒ needle 跟着改成现在这段。
     //   这条备注（不含当天 / 从昨天往前数）**只**在这一段里 ⇒ 删了它 ④.8 先红。
     expect: '④.8 **有按天明细时**，统计面板的那条备注必须逐字等于新文案（含「不含当天」「从昨天往前数」）'
       + ' —— 期望 「每天 0 点后才会统计前一天的数据，不含当天数据。你选几天，就显示从昨天往前数几天的数据。」，实际',
@@ -267,20 +281,22 @@ const MUTATIONS = [
     expect: '⑤.1 全选态取消一个无前缀的工具 ⇒ 它的勾选框必须真的变成未勾选（真机：点了没反应，框还是勾着的）'
       + ' —— 期望 未勾选，实际 还是勾着的',
   },
-  {
-    name: 'M15 把「收不掉」的被减数改回**历史全量**（本次 t44 回归的形状）',
-    needle: '      listedNames.filter((name) => toolTable.names.has(name)),',
-    comment: '      listedNames,',
-    // ★ expect 用**失败行独有的整句**（带「期望…实际…」）——
-    //   只写标签的话，标签在 [过] 那行里也出现 ⇒ 就算没变红也会被当成抓住了（假绿）。
-    // ★★ 2026-12-08（t44）：这一行就是**本次 bug 的根**（t43 修的就是它）——
-    //   以前「不可取消」的被减数是**归属表里的全部工具**（含历史/已下线的老工具），
-    //   减数是宿主本轮的可收名单 ⇒ 两边口径错配 ⇒ 差额被撑大（真机：3 个 → 24 个）。
-    //   把它改回「不减」⇒ ⑦.1（历史工具不许算收不掉）先红，
-    //   ⑦.6（收不掉的名字必须在宿主本轮工具表里）与 ⑧.2（真实快照回归）跟着红。
-    expect: '⑦.1 归属表里有、但**宿主本轮工具表里没有**的历史工具 ⇒ 不许算「收不掉」（不进「不可取消」组）'
-      + ' —— 期望 「不可取消」组里没有 hist_tool，实际',
-  },
+  /* ★★ 2026-12-13（t50）：**M15 整条删掉**（§14：测的是已删除的旧设计，就不留用例）。
+   *
+   *   它原来钉的是页面侧那一行「被减数 = 宿主本轮工具表 ∩ 页面列出的」：
+   *       listedNames.filter((name) => toolTable.names.has(name)),
+   *   —— 那是**页面自己算「收不掉」**的老机制（t28 整条删干净了：
+   *   页面现在只读**判定层给的那份名单**，lib/index.js 的 judgedUnrestrictableNames
+   *   与可被收名单同一次计算、同一个作用域）。
+   *   ⇒ needle 在实现里 **0 命中**（HEAD 版本就已 0 命中）⇒ 这条变异长期是
+   *     **假阴性**：改的是空气，断言也不会红（--mutate 一直 2/16 红就是它俩）。
+   *
+   *   为什么**不重锚**：现在「历史工具不许算收不掉」这件事**在页面侧没有那一行了** ——
+   *   页面根本不再算（它连宿主工具表都不碰）⇒ 页面上**没有任何一行**能被变异成
+   *   「又自己算起来了」。这条性质现在住在**判定层**（lib/index.js：全集 − 可被收 − 锁名单），
+   *   由那边的守卫覆盖。
+   *   ⇒ 留一条测不到东西的用例 = 让下一个人以为它在保护什么（§14.2：连名字一起删）。
+   */
   {
     name: 'M16 「改天数下拉框」只记住天数的那一行（2026-12-10 t22）',
     needle: '          setStatsDays(next);',
@@ -331,7 +347,7 @@ function runMutationSelfTest() {
     const runCopy = () => spawnSync(
       process.execPath,
       [path.join(tmp, 'scripts', SCRIPT_NAME)],
-      { encoding: 'utf8', cwd: tmp, maxBuffer: 32 * 1024 * 1024 },
+      { windowsHide: true, encoding: 'utf8', cwd: tmp, maxBuffer: 32 * 1024 * 1024 },
     );
 
     /** 数一条输出里有几行 [FAIL]（不用正则 ⇒ 不用跟引号/转义较劲）。 */
@@ -360,13 +376,21 @@ function runMutationSelfTest() {
     if (!controlOk) console.log(controlOut);
 
     for (const m of MUTATIONS) {
-      const idx = orig.indexOf(m.needle);
-      if (idx < 0) {
-        // ★ needle 失效必须**响亮**失败：找不到那一行 ⇒ 整轮判失败，不许假装绿。
-        console.log(`  [FAIL] ${m.name} —— 没找到要注释掉的那一行（实现改了？自检该同步改）`);
+      // ★★ 2026-12-13（t47 加护栏 / t50 补「每条都打」）：needle 必须**恰好命中一次** ——
+      //   · 0 次 ⇒ 实现改了、needle 失效 ⇒ 变异会变成「改了没影响」的假变异（白测）⇒ 直接判失败；
+      //   · ≥2 次 ⇒ 变异会打在不 intended 的那一处 ⇒ 同样判失败。
+      //   （findIndex 取的是第一处 ⇒ needle 指错地方 = 变异与断言不对应 = 白测。）
+      //   ★ **命中次数每条都打出来**（不只是失败的那些）—— 一眼能看出哪条 needle 已经失效。
+      const hitCount = orig.split(m.needle).length - 1;
+      if (hitCount !== 1) {
+        console.log(
+          `  [FAIL] ${m.name} —— needle 在实现里出现 ${hitCount} 次（必须恰好 1 次：`
+          + `${hitCount === 0 ? '实现改了？自检该同步改' : '指错地方了'}）`,
+        );
         bad += 1;
         continue;
       }
+      const idx = orig.indexOf(m.needle);
       fs.writeFileSync(target, orig.slice(0, idx) + m.comment + orig.slice(idx + m.needle.length));
       const run = runCopy();
       const out = `${run.stdout ?? ''}${run.stderr ?? ''}`;
@@ -374,7 +398,7 @@ function runMutationSelfTest() {
       // ★ 只认**第一条** [FAIL]（最先被变异打红的那条断言）。
       const firstFail = failLines[0] ?? '';
       const red = run.status !== 0 && firstFail.includes(m.expect);
-      console.log(`  [${red ? '过' : '不过'}] ${m.name} —— 注释掉那一行后，自检退出码 ${run.status}`);
+      console.log(`  [${red ? '过' : '不过'}] ${m.name} —— needle 命中 ${hitCount} 次；注释掉那一段后，自检退出码 ${run.status}`);
       console.log(`      第一条红：${firstFail.trim() || '（一条 [FAIL] 都没有）'}`);
       for (const line of failLines) {
         console.log(`      ${line.trim()}`);
@@ -628,7 +652,7 @@ function summaryBarNumbers(html) {
   return { coverage: nums[0], residentTools: nums[1], hiddenTools: nums[2], all: nums };
 }
 
-/** 「已选 N 项」那个药丸里的数字。 */
+/** 「已选 N 个工具」那个药丸（页头右上角）里的数字。 */
 function selectedCountFromHtml(html) {
   const m = /id="dt-resident-count"[^>]*>([^<]*)</.exec(String(html));
   if (!m) return null;
@@ -666,16 +690,17 @@ function groupHeaderSpan(html, label) {
 }
 
 /**
- * 「列表里实际勾上了几项」——**从渲染结果里数**（不看算法内部变量）。
- * 口径：整组都勾上了算 1 项；只勾了一部分的那组，按勾上的工具个数算。
+ * 「列表里实际勾上了几个**工具**」——**从渲染结果里数**（不看算法内部变量）。
+ *
+ * ★★ 2026-12-13（t47，用户拍板）：口径 = **工具数**（勾着的工具行有几个就是几个）。
+ *   老口径是「整组都勾上算 1 项、零散那组按勾上的工具数算」——那是**包数**口径，
+ *   连字段带算法一起删了（产品的本体是工具，包只是方便一次多选的手段）。
  */
 function selectedCountFromList(html) {
   let n = 0;
   for (const sec of groupSections(html)) {
     const tools = toolCheckboxesIn(sec.section);
-    if (!tools.length) continue;
-    const on = tools.filter((t) => t.checked).length;
-    n += (on === tools.length) ? 1 : on;
+    n += tools.filter((t) => t.checked).length;
   }
   return n;
 }
@@ -1108,7 +1133,8 @@ async function runAssertions() {
   // ★ 2026-12-07 按包分组：packages 里装的是**包名**（不是工具名前缀）⇒ 这就是「勾一个包组」。
   const SEL_ALPHA = { packages: ['fa-pkg-alpha'], tools: [], allPackages: false, allTools: false };
   // ★ 只点名勾 fa-pkg-alpha 组里的**一个**工具 ⇒ 这一组是「半选」：
-  //   「已选 N 项」必须按**勾上的工具个数**算（= 1），不能按组数算（= 1 也不对，是 1 个工具）。
+  //   「已选 N 个工具」必须按**勾上的工具个数**算（= 1）—— 一个工具就是一个工具，
+  //   不能按组数算（t47：工具为本体，包只是方便一次多选的手段）。
   const SEL_PARTIAL = { packages: [], tools: ['alpha_one'], allPackages: false, allTools: false };
 
   const htmlAll = renderPage(rowsA, SEL_ALL, statsA);
@@ -1164,19 +1190,19 @@ async function runAssertions() {
   );
 
   check(
-    `①.5 统计条上的「已选 N 项」必须等于列表里实际勾上的项数（全选时 = 组数 ${groupsA.length}）`,
+    `①.5 页头的「已选 N 个工具」必须等于列表里实际勾上的**工具数**（全选时 = ${listToolCount}）`,
     selectedCountFromHtml(htmlAll) === selectedCountFromList(htmlAll)
-      && selectedCountFromHtml(htmlAll) === groupsA.length,
-    `列表里实际勾上 ${selectedCountFromList(htmlAll)} 项`,
-    `统计条显示 ${selectedCountFromHtml(htmlAll)} 项`,
+      && selectedCountFromHtml(htmlAll) === listToolCount,
+    `列表里实际勾上 ${selectedCountFromList(htmlAll)} 个工具`,
+    `页头药丸显示 ${selectedCountFromHtml(htmlAll)} 个工具`,
   );
 
   check(
-    '①.6 统计条上的「已选 N 项」必须等于列表里实际勾上的项数（只勾 fa-pkg-alpha 组时 = 1）',
+    '①.6 页头的「已选 N 个工具」必须等于列表里实际勾上的**工具数**（只勾 fa-pkg-alpha 组时 = 3）',
     selectedCountFromHtml(htmlAlpha) === selectedCountFromList(htmlAlpha)
-      && selectedCountFromHtml(htmlAlpha) === 1,
-    `列表里实际勾上 ${selectedCountFromList(htmlAlpha)} 项`,
-    `统计条显示 ${selectedCountFromHtml(htmlAlpha)} 项`,
+      && selectedCountFromHtml(htmlAlpha) === 3,
+    `列表里实际勾上 ${selectedCountFromList(htmlAlpha)} 个工具`,
+    `页头药丸显示 ${selectedCountFromHtml(htmlAlpha)} 个工具`,
   );
 
   check(
@@ -1196,11 +1222,11 @@ async function runAssertions() {
   );
 
   check(
-    '①.9 统计条上的「已选 N 项」必须等于列表里实际勾上的项数（只点名 fa-pkg-alpha 组里的一个工具时 = 1）',
+    '①.9 页头的「已选 N 个工具」必须等于列表里实际勾上的**工具数**（只点名 fa-pkg-alpha 组里的一个工具时 = 1）',
     selectedCountFromHtml(htmlPartial) === selectedCountFromList(htmlPartial)
       && selectedCountFromHtml(htmlPartial) === 1,
-    `列表里实际勾上 ${selectedCountFromList(htmlPartial)} 项`,
-    `统计条显示 ${selectedCountFromHtml(htmlPartial)} 项`,
+    `列表里实际勾上 ${selectedCountFromList(htmlPartial)} 个工具`,
+    `页头药丸显示 ${selectedCountFromHtml(htmlPartial)} 个工具`,
   );
 
   /* ═══════════════ ② 算出来的必须画出来 ═══════════════ */
@@ -1706,16 +1732,20 @@ async function runAssertions() {
     `保存前=${JSON.stringify(residentBeforeE)} 保存后=${JSON.stringify(residentAfterE)}`,
   );
 
-  /* ═══════════════ ⑦ 「不可取消」那一组：只算宿主本轮真注册的工具（t43） ═══════════════ */
+  /* ═══════════════ ⑦ 「不可取消」那一组：只算**判定层**给的那份（t28） ═══════════════ */
 
   console.log('');
-  console.log('⑦ 「不可取消」组只算**宿主本轮真注册了**的工具（历史工具不算收不掉）');
+  console.log('⑦ 「不可取消」组只算**判定层**给的那份「宿主不让收」（页面不再自己相减）');
 
   /*
-   * ★ 2026-12-08（t43，真机 bug）：「不可取消」组从设计上的 3 个涨到 24 个，而且会随时间变。
-   *   根因：判「收不掉」时用的是「归属表里的全部工具」（含历史/已下线）−「宿主说可收的」，
-   *   口径一变宽，差集就被撑大。
-   *   正确语义：**收不掉 = (宿主本轮真的注册了的) − (宿主说可被收的)**。
+   * ★★★ 2026-12-13（t28）：这一段的判据**换了**。
+   *   以前：页面自己算「(页面列出的工具 ∩ 宿主本轮工具表) − 宿主说可收的」
+   *     —— 那两份名单**不同源**（页面列出的 = runtime+live+persisted 并集；
+   *     可收的 = 注入的那份）⇒ 差集被撑大 ⇒ 真机上 12 个工具被误标成「DSH 不让藏」
+   *     （＋锁死 3 个＝用户看到的 15/36）。
+   *   现在：**判据只有一份** —— 判定层（lib/index.js 的 judgedUnrestrictableNames）
+   *     算出来的那份逐名名单，与可收名单**同一次计算、同一个作用域**。
+   *   ⇒ 下面的夹具改成「判定层给了哪几个」；页面若还相减，本段会红。
    */
 
   /** 「不可取消」组里的工具（按**组头那一句**找，不是按工具名）。 */
@@ -1766,7 +1796,10 @@ async function runAssertions() {
     tools: { ...ROWS_LOCKED.toolOwners },
     hostToolNames: [...hostNow],
   });
-  const htmlLocked = renderPage(rowsLocked, SEL_ALL, statsA, { restrictableNames: [PLAIN_TOOL] });
+  const htmlLocked = renderPage(rowsLocked, SEL_ALL, statsA, {
+    // ★ 2026-12-13（t28）：**判定层**给的那份（不是「页面列出的 − 可被收的」）。
+    unrestrictableNames: [HOST_KEEP_TOOL],
+  });
   const lockedIds = lockedGroupToolIds(htmlLocked);
 
   check(
@@ -1794,38 +1827,34 @@ async function runAssertions() {
     `组里：${lockedIds.join('、') || '（空）'}`,
   );
 
-  /* ── ⑦-附 ① 输入合法性守卫：被判「收不掉」的名字必须**在宿主本轮工具表里** ── */
+  /* ── ⑦-附 ① 输入合法性守卫：被判「收不掉」的名字必须**在判定层那份名单里** ── */
 
   /*
-   * ★ 2026-12-08（t44）：这是本次回归的**形状**守卫 ——
-   *   「不可取消」= (页面上列出的工具) − (宿主说可收的工具)，
-   *   两边的口径必须**都是「宿主本轮」**；被减数一旦混进历史工具，差额就虚高（3 → 24）。
-   *   ⇒ 守在这里：**被判收不掉的每一个名字都必须出现在 currentToolTable().names 里**。
-   *   ★ 必须在**宿主工具表已知**的时候查（known=false 时那条路径按 ⑦.5 退回老口径，
-   *     判不出「此刻存在」⇒ 本条在那种情况下不适用）。
+   * ★★★ 2026-12-13（t28）：这条守卫的**判据换了**。
+   *   以前守的是「被判收不掉的每个名字都在宿主本轮工具表里」（防历史工具混进来）。
+   *   现在**判据只有一份**（判定层给的那份名单）⇒ 守的是：
+   *   **组里每一个名字，要么在判定层那份名单里，要么是锁名单那几个**
+   *   —— 一个都不许是页面自己算出来的（相减那份实现已删干净）。
    */
-  const tableKnown = currentToolTable();
-  const illegalIds = tableKnown.known
-    ? lockedIds.filter((id) => !tableKnown.names.has(id))
-    : [];
+  const judgedNames = [HOST_KEEP_TOOL];
+  const illegalIds = lockedIds.filter((id) => !judgedNames.includes(id) && !LOCKED_THREE.includes(id));
   check(
-    '⑦.6 输入合法性：被判「收不掉」的每个工具都必须**在宿主本轮工具表里**（历史工具不该被算成收不掉）',
-    !tableKnown.known || illegalIds.length === 0,
-    '一个历史工具都不许混进来',
+    '⑦.6 输入合法性：被判「收不掉」的每个工具都必须**在判定层那份名单里**（或锁名单那几个）',
+    illegalIds.length === 0,
+    '一个来路不明的名字都不许混进来',
     illegalIds.length
-      ? `这些是历史工具，不该被算成收不掉：${illegalIds.join('、')}`
-      : `宿主工具表${tableKnown.known ? '已知' : '未知（按 ⑦.5 退回老口径，本条跳过）'}，组里 ${lockedIds.length} 个都在表里`,
+      ? `这些既不在判定层名单里、也不是锁名单：${illegalIds.join('、')}`
+      : `组里 ${lockedIds.length} 个：判定层 ${judgedNames.length} 个 + 锁名单 ${LOCKED_THREE.length} 个`,
   );
 
-  // ⑤ 拿不到宿主本轮工具表（known=false）⇒ **不判「收不掉」**（t45，队长拍板做 a）。
-  //   ★ 与 isRemovedTool 同一条原则：「判不出来就不指控」——
-  //     判不出「此刻有哪些工具」时，任何「收不掉」都是瞎猜 ⇒ 那条路径上只留**静态锁名单**。
+  // ⑤ 判定层那份名单**没拿到**（null）⇒ **不判「收不掉」**（与 isRemovedTool 同一条原则：
+  //   「判不出来就不指控」—— 判不出「宿主不让收哪些」时，任何「收不掉」都是瞎猜）。
   setRuntimeOwnership({ tools: { ...ROWS_LOCKED.toolOwners }, hostToolNames: [] });
-  const htmlNoTable = renderPage(rowsLocked, SEL_ALL, statsA, { restrictableNames: [PLAIN_TOOL] });
+  const htmlNoTable = renderPage(rowsLocked, SEL_ALL, statsA, { unrestrictableNames: null });
   const lockedIdsNoTable = lockedGroupToolIds(htmlNoTable);
   setRuntimeOwnership(null);   // 归属表是全局槽位 ⇒ 用完立刻还原，不给后面的断言留残留
   check(
-    '⑦.5 拿不到宿主本轮工具表（known=false）⇒ **不判「收不掉」**：组里恰好只有锁名单那 3 个（一个猜出来的名字都不许有）',
+    '⑦.5 判定层那份名单没拿到 ⇒ **不判「收不掉」**：组里恰好只有锁名单那 3 个（一个猜出来的名字都不许有）',
     lockedIdsNoTable.length === LOCKED_THREE.length
       && LOCKED_THREE.every((name) => lockedIdsNoTable.includes(name)),
     `组里恰好是 ${LOCKED_THREE.join('、')}`,
@@ -2286,15 +2315,22 @@ async function runAssertions() {
     const reads = newRequests.filter((r) => r.method === 'GET');
     const writes = newRequests.filter((r) => r.method === 'POST');
     const others = newRequests.filter((r) => r.method !== 'GET' && r.method !== 'POST');
+    // ★ 2026-12-14（t1，用户拍板）：点「统计」成功后**还要**落盘一次**顺序快照**
+    //   （POST 显示顺序路由）⇒ 这一条现在允许**两个** POST：
+    //   ① 统计结果（stats 路由）② 顺序快照（display-order 路由）。
+    //   ★ 仍然**不许**有别的请求（尤其不许触发扫描）。
+    const statWrites = writes.filter((r) => r.url.startsWith(STATS_ROUTE_PATH));
+    const orderWrites = writes.filter((r) => r.url.startsWith(DISPLAY_ORDER_ROUTE_PATH));
 
     check(
-      '⑩.13 点「统计」⇒ 只读按天表一次（GET 统计路由）、落盘一次，不许有别的请求（不触发扫描）',
+      '⑩.13 点「统计」⇒ 只读按天表一次（GET 统计路由）、落盘一次（统计）+ 落盘一次（顺序快照），不许有别的请求（不触发扫描）',
       reads.length === 1
         && reads[0].url.startsWith(STATS_ROUTE_PATH)
-        && writes.length === 1
-        && writes[0].url.startsWith(STATS_ROUTE_PATH)
+        && statWrites.length === 1
+        && orderWrites.length === 1
+        && writes.length === 2
         && others.length === 0,
-      `1 条 GET + 1 条 POST，都在 ${STATS_ROUTE_PATH}`,
+      `1 条 GET + 2 条 POST（${STATS_ROUTE_PATH} 与 ${DISPLAY_ORDER_ROUTE_PATH}）`,
       JSON.stringify(newRequests),
     );
     check(

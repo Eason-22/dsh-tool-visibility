@@ -33,6 +33,7 @@ import { createStatsRouteHandler } from '../lib/index.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -83,6 +84,20 @@ function makeRes() {
 }
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+/**
+ * 自检用的**临时数据目录**（诊断读数落这儿，退出前删掉）。
+ *
+ * ★★ 为什么必须有（2026-12-13，审查 F1）：设置路由注册时会往
+ *   `<dataDir>/settings-route-diag.json` 落一份诊断读数。不给 dataDir ⇒
+ *   它按默认口径写到**生产目录**（`~/.dsh/storages/dsh-tool-visibility`），
+ *   把真机那份诊断覆盖成自检的**假读数** ⇒ 真机排查时看到的是假数据。
+ *   ⇒ 自检一律指到临时目录（绝不碰生产目录）。
+ */
+const SELF_CHECK_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'toolvis-route-admit-'));
+process.on('exit', () => {
+  try { fs.rmSync(SELF_CHECK_DATA_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
+});
 
 /* ── mock：一个像样的宿主 ctx（webServer / configEditor / tools / connection）── */
 
@@ -160,12 +175,20 @@ function makeHost({ gate = () => undefined, withConnection = true, lock = 'old',
 /**
  * 把路由挂到假宿主上，返回它的 handler。
  * ★ warn 会被**记进 host.warns**（门锁缺失那条日志的内容要拿来断言）。
+ *
+ * ★★ 2026-12-13（t9，审查 F1）：自检**一律写临时目录** ——
+ *   设置路由在注册那一刻会往 `<dataDir>/settings-route-diag.json` 落一份诊断读数。
+ *   不给 dataDir ⇒ 它会按默认口径写到**生产目录**（`~/.dsh/storages/dsh-tool-visibility`）
+ *   ⇒ 把自检的**假读数**盖掉真机那份诊断（真机排查时看到的就是假数据）。
+ *   ⇒ 这里统一给一个**临时目录**，并在退出前删掉。
  */
 function mount(host, register = registerSettingsRoute) {
   register({
     ctx: host.ctx,
     current: { hiddenTools: [] },
     packageName: 'dsh-tool-visibility',
+    // ★ 自检的诊断一律落临时目录（绝不碰生产目录）。
+    dataDir: SELF_CHECK_DATA_DIR,
     warn: (...args) => { host.warns.push(String(args[0] ?? '')); },
     info: () => {},
   });
@@ -478,7 +501,12 @@ fs.rmSync(hardDir, { recursive: true, force: true });
 console.log('');
 console.log('⑧ 全仓扫描：哪些地方写了宿主版本要求，逐处对 engines.dsh');
 
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage']);
+// ★ 跳过目录：node_modules/.git 等常规的，**外加 .agents** ——
+//   .agents/ 里放的是**工作树副本**（agent teams 的 worktree），它们是同一份源码的另一个拷贝，
+//   扫进去会把「engines.dsh 全仓只有一处」数成两处 ⇒ **假红**
+//   （2026-12-13 真机：主检出里嵌着 .agents/worktrees/host-0.3-compat/ 这份副本）。
+//   ⇒ 这一节只扫**主检出这一份**源码。
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage', '.agents']);
 const MAX_BYTES = 4 * 1024 * 1024;
 
 /** 递归列出仓库里的文本文件（跳过 node_modules/.git 等）。 */
@@ -778,14 +806,150 @@ check('⑪.13 ★ resolveHostGate 的实现只有一份（在 settings-route.js 
   && !/function resolveHostGate\s*\(/.test(indexSrc),
   'settings-route.js 与 index.js 之间出现了第二份 resolveHostGate 实现');
 
+/* ═══════════════ ⑫ 宿主已准入（peer 在手）⇒ 不再问第二遍 ═══════════════ */
+
+console.log('');
+console.log('⑫ 宿主已准入（peer 在手）时，两条路由都不再问第二遍门锁（2026-12-13，t9）');
+
+// ★ 场景：宿主的 webServer 在把请求交给路由**之前**就自己判过一次准入
+//   （路由默认策略 'required' ⇒ 必须有一个活着的 Peer 才轮到 handler），
+//   并把那个 Peer 作为**第三个参数**递给 handler ⇒ 手上有 peer = 宿主已经放行。
+//
+// ★★ 2026-12-13 真机定位到的**根因**（不是「请求形状不对」）：
+//   插件第二次去问宿主那道闸 ⇒ 宿主 0.3.0 的那道闸从插件作用域调不通（cordis 的 inject 错）
+//   ⇒ 包装器 fail-closed ⇒ 403。**真机那次的原始异常栈逐字记在
+//   docs/measurements/2026-12-13-403取证.md**（机器/时刻/请求事实/复现步骤）。
+//   插件**第二次**去问宿主那道闸（`connection.admit(request)`）时，宿主抛了：
+//     Error: cannot get property "connection.authentication" without inject
+//       at Proxy.admit (dsh-client-connection/lib/index.js:422)
+//   ⇒ 宿主 0.3.0 的 admit() 在**调用时**用 ctx 代理取 `this['connection.authentication']`，
+//     而插件是从**自己的作用域**调它的 ⇒ 那个属性在插件的作用域里看不见 ⇒ cordis 抛错
+//     ⇒ 插件的门锁包装器按 fail-closed 把它变成 403 ⇒ 设置页与统计页两页都空。
+//   ⇒ 结论：**宿主已经准入过的请求，根本不该再问第二遍** —— 手里有 peer 就直接放行。
+//   ⇒ 这条断言就是把「第二次调用会抛」这件事钉住：假宿主让 admit 抛同一个错，
+//     有 peer ⇒ 200（没问）；没 peer ⇒ 403（问了、抛了、fail-closed）。
+// ★ 这是**机制模拟**，不是「真机根因的证据」：这里只验证「闸抛错 ⇒ fail-closed」。
+//   真机那次抛的**原始异常栈**（逐字）记在 docs/measurements/2026-12-13-403取证.md。
+const ADMIT_THROWS_MESSAGE = 'cannot get property "connection.authentication" without inject';
+
+// ① 统计路由：peer 在手 ⇒ 即使宿主那道闸会抛/会拒，也照样放行（200）。
+const statsPeerHost = makeStatsHost({ lock: 'old', gate: () => 403 });
+const statsPeerReq = makeReq({ method: 'GET', headers: {} });
+const statsPeerRes = makeRes();
+statsPeerHost.handler(statsPeerReq, statsPeerRes, { id: 'fixture-peer' });
+await tick();
+check('⑫.1 ★ 统计路由：peer 在手 ⇒ 不再问第二遍门锁（200）',
+  statsPeerRes.statusCode === 200 && statsPeerRes.json().ok === true,
+  `${statsPeerRes.statusCode} ${statsPeerRes.body}`);
+check('⑫.1b ★ 统计路由：peer 在手时回包照样有那三个活字段（stats / daily / scan）',
+  ['stats', 'daily', 'scan'].every((k) => k in (statsPeerRes.json() || {})),
+  JSON.stringify(Object.keys(statsPeerRes.json() || {})));
+
+// ② 同一个 handler 不给 peer ⇒ 门锁照旧（403）——不许因为改了口径就放松。
+const statsNoPeerRes = await statsGet(statsPeerHost.handler);
+check('⑫.2 ★ 没有 peer 时统计路由仍走门锁（403，不许放松）',
+  statsNoPeerRes.statusCode === 403 && statsNoPeerRes.json().error === 'host-rejected',
+  `${statsNoPeerRes.statusCode} ${statsNoPeerRes.body}`);
+
+// ③ 设置路由同一口径（peer 在手 ⇒ 不再问第二遍）。
+const settingsPeerHost = makeHost({ lock: 'old', gate: () => 403 });
+const settingsPeerHandler = mount(settingsPeerHost);
+const settingsPeerReq = makeReq({ method: 'GET', headers: {} });
+const settingsPeerRes = makeRes();
+settingsPeerHandler(settingsPeerReq, settingsPeerRes, { id: 'fixture-peer' });
+await tick();
+check('⑫.3 ★ 设置路由：peer 在手 ⇒ 不再问第二遍门锁（200）',
+  settingsPeerRes.statusCode === 200 && settingsPeerRes.json().ok === true,
+  `${settingsPeerRes.statusCode} ${settingsPeerRes.body}`);
+const settingsNoPeerRes = await get(settingsPeerHandler);
+check('⑫.3b ★ 没有 peer 时设置路由仍走门锁（403）',
+  settingsNoPeerRes.statusCode === 403 && settingsNoPeerRes.json().error === 'host-rejected',
+  `${settingsNoPeerRes.statusCode} ${settingsNoPeerRes.body}`);
+
+// ④ ★★ 机制那条：宿主那道闸在**插件这边**调不通（admit 抛 cordis 的 inject 错）——
+//    下面是**机制模拟**（真机原文见 docs/measurements/2026-12-13-403取证.md）。
+//   · 有 peer ⇒ 不问 ⇒ 200（哪怕那道闸一调就抛）。
+//   · 没 peer ⇒ 问了 ⇒ 抛 ⇒ fail-closed ⇒ 403。
+const throwingHost = makeHost({
+  lock: 'new',
+  gate: () => { throw new Error(ADMIT_THROWS_MESSAGE); },
+});
+const throwingHandler = mount(throwingHost);
+const throwingPeerReq = makeReq({ method: 'GET', headers: {} });
+const throwingPeerRes = makeRes();
+throwingHandler(throwingPeerReq, throwingPeerRes, { id: 'fixture-peer' });
+await tick();
+check('⑫.4 ★★ 模拟「闸抛错」时，有 peer 仍然 200（压根没问第二遍）',
+  throwingPeerRes.statusCode === 200 && throwingPeerRes.json().ok === true,
+  `${throwingPeerRes.statusCode} ${throwingPeerRes.body}`);
+const throwingNoPeerRes = await get(throwingHandler);
+check('⑫.4b ★★ 模拟「闸抛错」且没有 peer ⇒ fail-closed ⇒ 403（不是放行）',
+  throwingNoPeerRes.statusCode === 403 && throwingNoPeerRes.json().error === 'host-rejected',
+  `${throwingNoPeerRes.statusCode} ${throwingNoPeerRes.body}`);
+
+// ⑥ 统计路由也用同一份门锁实现（index.js 从 ./settings-route.js 导入 resolveHostGate）
+//    ⇒ 「peer 在手就不问」这一条**只有一份实现**。
+check('⑫.5 ★ 统计路由与设置路由用同一份门锁实现（index.js 导入 resolveHostGate）',
+  /import\s*\{[^}]*resolveHostGate[^}]*\}\s*from\s*'\.\/settings-route\.js'/.test(indexSrc)
+  && (settingsRouteSrc.match(/export function resolveHostGate/g) || []).length === 1,
+  'index.js 与 settings-route.js 之间不是同一份 resolveHostGate');
+
+/* ═══════════════ ⑬ F1：自检跑完，生产目录的诊断文件一个字节都没变 ═══ */
+
+console.log('');
+console.log('⑬ F1：跑完这几个自检，生产目录的 settings-route-diag.json 字节未变');
+
+// ★ 真机上的诊断文件在 **生产目录**（<DSH_HOME>/storages/dsh-tool-visibility/）。
+//   自检若把它覆盖成**假读数**，真机排查时看到的就是假数据（比没有诊断更坏）。
+// ⇒ 这里把生产那份**先记下来**，把三个会注册路由的自检**当子进程跑一遍**，
+//   再比一次：字节必须一模一样。
+const PROD_DIAG = path.join(
+  process.env.USERPROFILE || os.homedir(),
+  '.dsh', 'storages', 'dsh-tool-visibility', 'settings-route-diag.json',
+);
+const prodBefore = fs.existsSync(PROD_DIAG) ? fs.readFileSync(PROD_DIAG) : null;
+console.log(`   —— 生产诊断文件：${PROD_DIAG}（${prodBefore ? `${prodBefore.length} 字节` : '本来就没有'}）`);
+
+// ★ 子进程**故意不给** DSH_HOME 覆写 ⇒ 它们会按默认口径找目录
+//   ⇒ 要是 lib 侧「没有明确 dataDir 就别写」这条被改坏，它们就会写进生产目录。
+const childScripts = [
+  'scripts/verify-settings-route.mjs',
+  'scripts/verify-route-guard.mjs',
+  'scripts/verify-settings-groups.mjs',
+];
+const childResults = [];
+for (const rel of childScripts) {
+  const file = path.join(REPO, rel);
+  if (!fs.existsSync(file)) { childResults.push({ rel, ok: false, note: '脚本不存在' }); continue; }
+  try {
+    execFileSync(process.execPath, [file], { windowsHide: true, cwd: REPO, stdio: 'pipe', timeout: 120000 });
+    childResults.push({ rel, ok: true, note: '跑完' });
+  } catch (error) {
+    childResults.push({ rel, ok: false, note: String(error && error.message ? error.message : error).slice(0, 160) });
+  }
+}
+for (const r of childResults) console.log(`      ${r.ok ? 'PASS' : 'FAIL'}  ${r.rel} —— ${r.note}`);
+
+const prodAfter = fs.existsSync(PROD_DIAG) ? fs.readFileSync(PROD_DIAG) : null;
+const unchanged = (prodBefore === null && prodAfter === null)
+  || (prodBefore !== null && prodAfter !== null && prodBefore.equals(prodAfter));
+check('⑬.1 ★ 跑完这三个自检，生产目录的 settings-route-diag.json **一个字节都没变**',
+  unchanged,
+  prodBefore === null
+    ? `跑之前没有、跑之后有（${prodAfter ? prodAfter.length : 0} 字节）`
+    : `跑之前 ${prodBefore.length} 字节、跑之后 ${prodAfter ? prodAfter.length : 0} 字节`);
+check('⑬.2 ★ 那三个自检自己都跑通了（不然「没变」是因为压根没跑）',
+  childResults.every((r) => r.ok),
+  JSON.stringify(childResults.filter((r) => !r.ok)));
+
 // 清理临时数据目录
 for (const dir of [statsNoSession.dataDir, statsNewLock.dataDir, statsNoLock.dataDir,
-  statsWeird.dataDir, statsOk.dataDir]) {
+  statsWeird.dataDir, statsOk.dataDir, statsPeerHost.dataDir]) {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
 console.log('');
 console.log(failures === 0
-  ? '结论：PASS（有会话走通 / 没会话被拒且一个字没写 / 没闸回 503 / 删掉门锁必红 / 版本范围只有一个来源 / 写死版本必被抓住 / 全仓只有一个来源 / 新锁 admit 同样生效 / fail-closed 只有 undefined-null 放行 / 统计路由也有门锁，十段全对）'
+  ? '结论：PASS（有会话走通 / 没会话被拒且一个字没写 / 没闸回 503 / 删掉门锁必红 / 版本范围只有一个来源 / 写死版本必被抓住 / 全仓只有一个来源 / 新锁 admit 同样生效 / fail-closed 只有 undefined-null 放行 / 统计路由也有门锁 / 宿主已准入不重复问闸，十段全对）'
   : `结论：FAIL（${failures} 条断言没过）`);
 process.exit(failures === 0 ? 0 : 1);

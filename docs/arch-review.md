@@ -256,14 +256,15 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 
 ## 6. 自检覆盖空洞
 
-`scripts/` 下 51 个 `verify-*.mjs`（+ 1 个 `verify-client-load.cjs`，共 **52 条**）由 `scripts/run-all-checks.mjs` 统一跑（`run-all-checks.mjs:31-34` 按 `/^verify-.*\.mjs$/` 收集 + `verify-client-load.cjs`）。
+`scripts/` 下的 `verify-*.mjs`（+ 1 个 `verify-client-load.cjs`）由 `scripts/run-all-checks.mjs` 统一跑（`run-all-checks.mjs:31-34` 按 `/^verify-.*\.mjs$/` 收集 + `verify-client-load.cjs`）。**条数以 `node scripts/verify-artifact-freshness.mjs --counts` 的输出为准**，不写死数字。
 
-### 6.1 52 条自检各自覆盖什么
+### 6.1 每条自检各自覆盖什么（清单与磁盘逐名一致，由守卫核对）
 
 | 自检 | 覆盖的路径 |
 |---|---|
 | `verify-ci-failure-summary.mjs` | CI 失败时把失败原文 + 环境指纹写进 GitHub 作业摘要（不用登录就能读），并守住它不被删/不被改坏 |
 | `verify-boot.mjs` | 插件能被宿主加载：`name`/`inject`/`apply` 形状、package.json 指向的文件存在、patch 里有 id、DEFAULTS 五个键、假 ctx 跑一次 apply 看钩子与工具注册 |
+| `verify-source-identity.mjs` | 字节身份：插件加载时自己算自身源文件 sha256 落进 boot.json / runtime.json；真机验收先核对，不一致 ⇒ 判红「宿主还在跑旧字节，请重启」 |
 | `verify-syntax.mjs` | `node --check` 三个关键文件（`settings-page.js` / `index.js` / `policy.js`） |
 | `verify-config-schema.mjs` | `export const Config` 存在且有 volatile 形态（宿主建不出表单 ⇒ 保存静默丢值） |
 | `verify-volatile-form.mjs` | volatile 表单契约 |
@@ -285,7 +286,7 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-live-narrow.mjs` | **读** runtime.json + 会话归档，证明收窄在跑（读读数，不是测逻辑） |
 | `verify-realtime-restrict.mjs` | 运行中启停插件时，收窄判据跟得上（表没变就零开销、变了就重建） |
 | `verify-narrow.mjs` | **assemble waterfall** 的收窄行为 + 畸形 assembly 原样放行 + policy.json 坏掉时 fail-open |
-| `verify-settings-route.mjs` | 路由真注册到宿主 webServer；宿主没有 webServer 时会重试 |
+| `verify-settings-route.mjs` | 路由真注册到宿主 webServer；宿主没有 webServer 时会重试；**t5（2026-12-14）**：工具全集 = 宿主**完整注册表**（并所有在线会话的作用域 ⇒ 只在别的会话里才有的工具也列得出来），「收窄后可见集」是**另一个字段**（不许与全集混用），「已移除」徽标只认完整注册表 |
 | `verify-save-fallback.mjs` | 本地退路 `config.json` **写完真的读回来** |
 | `verify-save-reason.mjs` | 保存失败时 reason 说清断在哪一环（表单/编辑器/退路） |
 | `verify-status-schema.mjs` | 状态工具返回值里不许有 null（宿主严格 schema） |
@@ -293,7 +294,7 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-removed-tools.mjs` | 已删工具（`tool_search` / `tool_visibility_search` / `tool_visibility_inspect`）真的不在注册 |
 | `verify-client-load.cjs` | 浏览器半侧产物能加载 |
 
-**2026-12 新增的 21 条**（补进这张表，让「52 条」与磁盘上真实存在的文件一一对应）：
+**2026-12 新增的这批**（补进这张表，让表里的清单与磁盘上真实存在的文件逐名一一对应）：
 
 | 自检 | 覆盖的路径 |
 |---|---|
@@ -312,6 +313,7 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-proxy-channel.mjs` | 代理通道的**回归守卫**（P1「代理自锁」复发）：从 `lib/index.js` 的调用点里把「代理拒绝」那个 if 的**条件表达式原样抠出来求值** —— 自己的元工具（`tool_visibility_invoke` / `tool_visibility_list`）必须**不拦**、`ask_user_question` 必须**拦**；另守住「收不掉」那层（`isLockedToolName`）与「代理拒绝」那层不互相污染，以及守卫自身有效（判据里的自由名字解析得到、判据依赖工具名） |
 | `verify-settings-count.mjs` | 设置页的**计数**：`summarize` 的总数 == 各行工具数之和；「包行工具数 + 归属异常数 + 独立工具数 === 全量工具数」；已知答案的假数据集算出来的每个数字都等于预期；页面显示的覆盖率 / 每轮工具数 / 隐藏数 / 已选项数就是 `summarize` 算出来的那几个（页面与算法不许各算各的） |
 | `verify-settings-groups.mjs` | 设置页**按前缀分组 + 展开逐个取消**：分组由 `groupToolNames` **现算**（不是写死的数字）；本插件自己的 `tool_` 组渲染成禁用态、取消不了；展开后能**逐个取消**（只摘掉被取消的那个；靠包常驻的要把它从常驻包名单里摘出来）；顺带守住页面那份 `groupToolNames` 与 `lib/index.js` 那份**逐字一致**的漂移哨兵 |
+| `verify-display-order.mjs` | 设置页的**显示顺序快照**（用户 2026-12-14 拍板）：**打开只读**上次落盘的那份，**没有快照 ⇒ 默认顺序（按名字）**（不计算、不落盘、不阻塞首屏）；点「统计」「保存」**成功**后才**重算并落盘**；切页签 / 勾选 / 数据刷新**都不重算**。含变异自测：**把重算绑回「打开」⇒ 必红** |
 | `verify-host-restrict-report.mjs` | 「宿主拒绝收窄」那条路 + 「老字段读时迁移」那段判定。`lib/index.js`：`restrictWithHostReport` / `findHostRejectedNames` / `probeHostRestrict` —— 宿主是**全有或全无**，所以「一个名字收不掉」不许拖垮全部收窄：找得到 ⇒ **报出来**（rejected 点名 + reason 点名）且剔掉重试 ⇒ 其余照收；剔完仍不行 ⇒ **整体不收** + 宿主报错原样带出；探针**成功即撤销**、不留副作用、次数是**二分**级的。`lib/policy.js`：`mergeLegacyResidentNames` 老字段迁移三档 —— 老名单非空 ⇒ **追加**在后面；老名单空、`residentPackages` 非空 ⇒ 老名单就是点名名单、**不带**「全选」哨兵；两个都空 ⇒ **必须带**「全选」哨兵（否则用户从「全部常驻」悄悄变成「只留这几个」） |
 | `verify-resident-consistency.mjs` | 「常驻口径」：两个名单都空（从没配过）时页面与判定层必须同答案；「包类全选」不许波及「工具类」（算不出归属包的 ⇒ 不常驻）；「工具名单点名的」照常常驻；外加「页面列出来但算不出归属包」那条边角 |
 | `verify-stats-filter-ui.mjs` | 排行榜（调用统计里的「调用最多的工具」那张表）：不在宿主当前工具表里的工具**带「已移除」徽标**，还在工具表里的**一个字都不许多写**；「所有工具 / 当前生效工具」筛选按钮组**默认选中「所有工具」**，切到「当前生效工具」⇒ 已移除的行不出现、统计数字跟着变、出现「已隐藏 N 个」说明，切回来 ⇒ 行全回来且说明消失；筛选是**纯前端过滤**（不改数据、不写配置、不请求服务端）；快照说明那行字号比正文小一号且**位置不动** |
@@ -322,6 +324,10 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-stats-daily-ui.mjs` | 设置页的**按天统计**（2026-12-08 task-37；口径按 task-39 改成「**不含当天**」，共 **47 条断言**：①3 ②4 ③3 ④6 ⑤4 ⑥5 ⑦8 ⑧3 ⑨2 ⑩5 ⑪4，跑一遍全过）：有按天明细时天数下拉框**不带 `disabled`**（恢复可用）；**按天窗口右端是昨天**（`yesterdayKey` 与窗口末位都是昨天），**窗口里一天都没有今天**（`todayKey` 仍按本机本地日期算，但**当天不参与统计**）；窗口最新那天（昨天）没数据时 ⇒ 总量就是那几天的真实账，**不拿别的天冒充**（也不按老口径从今天数），并标出「最新那天没数据」；选的天数超过已有天数 ⇒ 标出「实际有几天数据」；统计页**只有一条** `.stats-note` 口径说明（「不含当天 / 从昨天往前数」），别的提示一律 `.stats-hint`；**没有**展开/收起按钮（`stats-toggle` / `stats-collapse` 不在 DOM 里）、**没有**「工具调用次数统计」那个标题（`statsTitle` 词条已删）；统计结果**正文永远展开**（`.stats-body` 不带 `hidden`）；tab 条渲染在两个面板之前；**没有**按天明细 ⇒ 退回旧行为（下拉框停用 + 原有说明文字还在）；路由 `?days=N` **夹在 1~10**、缺省 5、返回的 daily **不含当天**（最后一天是昨天）、读不到文件时不抛错且 `snapshot`/`stats` 不变；页面一次要 10 天 ⇒ 改天数**就地重算**（不必再请求）；「昨天」按**本机本地日期**算，不是「数据里最新那天」 |
 
 | `verify-package-origin.mjs` | **归属识别**（2026-12-09 t47）：识别器认得插件**导出的字符串数组**
+| `verify-selftest-isolation.mjs` | **自检隔离**（2026-12-13，机制 A）：全部自检在**隔离的 DSH_HOME** 里跑，跑完后**生产目录**（`<DSH_HOME>/storages/dsh-tool-visibility`）逐文件哈希与 mtime **一个字节都没变**（自检不许把假读数写进生产目录）；meta-check 报真实数量（跑了多少条自检、扫了多少个生产文件），并含一条变异用例（某个自检故意写生产目录 ⇒ 必红） |
+| `verify-diagnostics-contract.mjs` | **诊断字段契约**（2026-12-13，机制 B）：诊断键有**唯一一份定义**（`lib/diagnostics.js`，生产端写与读取端读都 import 它）；读取点用 glob **扫出来**（不手抄）；读了契约外的键 ⇒ 判红；生产端不许 `?? 0` 静默默认；声明了来源的字段读错来源段 ⇒ 判红（`ownerCache.hostPackages` 那条死读数就是它抓的）；含变异用例 |
+| `verify-root-cause-ledger.mjs` | **根因账本**（2026-12-13，机制 C）：代码与文档里引用的 RC-id 必须能在 `docs/measurements/root-causes.md` 里找到，账本引用的证据文件**真实存在**；没有证据的结论不许记成已证实；含变异用例 |
+| `verify-no-local-paths.mjs` | **脚本禁本机绝对路径**（2026-12-13，机制 F）：`lib/` 与 `scripts/` 里的脚本一律不许出现本机绝对路径 / 固定用户名 / 固定端口 / 固定 profile 名（这个插件要发市场，别人装上必须照样跑）；扫描面运行时枚举（不写死文件清单），白名单每条写明理由；含变异用例（往受管脚本里写回一条本机路径 ⇒ 必红） |
 （`export const X_TOOL_NAMES = ['a_x','a_y']`）那种「工具名清单」写法 —— 三条筛选缺一不认
 （**export 出来** / **≥2 项且全部同前缀** / **不含状态词错误词**）；**前后对比**：拿
 `.archify/baseline/ownership-before.json` 比 ⇒ 只新增那一条漏认的归属，其余一个不变、

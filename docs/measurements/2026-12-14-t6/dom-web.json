@@ -1,0 +1,28 @@
+{
+  "panelFound": true,
+  "groupRows": 5,
+  "toolRows": 69,
+  "hasSortBasis": true,
+  "groups": [
+    {
+      "name": "不可取消",
+      "meta": "3 个工具·26 次调用·已勾 3·已勾合计 26 次调用·共 3 个：2 个本插件必需 · 1 个其他功能依赖 · 0 个 DSH 不让藏"
+    },
+    {
+      "name": "dsh-goal-contract",
+      "meta": "4 个工具·373 次调用·已勾 4·已勾合计 373 次调用"
+    },
+    {
+      "name": "独立工具",
+      "meta": "53 个工具·631 次调用·已勾 53·已勾合计 631 次调用"
+    },
+    {
+      "name": "dsh-autorestart",
+      "meta": "8 个工具·4 次调用·已勾 8·已勾合计 4 次调用"
+    },
+    {
+      "name": "dsh-release-board",
+      "meta": "1 个工具·0 次调用·已勾 1·已勾合计 0 次调用"
+    }
+  ]
+}

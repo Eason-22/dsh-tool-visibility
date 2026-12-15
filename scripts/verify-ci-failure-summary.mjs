@@ -262,7 +262,7 @@ function runBash(scriptText, options = {}) {
     .join('\n');
   const body = String(scriptText).replace(/\r\n/g, '\n');
   return spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-s'], {
-    cwd: options.cwd,
+          windowsHide: true,cwd: options.cwd,
     encoding: 'utf8',
     input: prefix ? prefix + '\n' + body : body,
   });
@@ -358,7 +358,7 @@ if (process.argv.includes('--print-summary-step')) {
 }
 
 // ── 动态部分需要 bash ────────────────────────────────────────────────────────
-const bashProbe = spawnSync('bash', ['--noprofile', '--norc', '-c', 'exit 0'], { encoding: 'utf8' });
+const bashProbe = spawnSync('bash', ['--noprofile', '--norc', '-c', 'exit 0'], { windowsHide: true, encoding: 'utf8' });
 const bashAvailable = !bashProbe.error && bashProbe.status === 0;
 if (!bashAvailable) {
   console.log('  [INFO] 本自检需要 bash（Git Bash / MSYS / WSL 任一）—— 本机没找到，跳过动态部分（静态断言已跑完）。');

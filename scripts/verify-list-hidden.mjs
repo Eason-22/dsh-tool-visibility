@@ -47,11 +47,14 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+import { estimateTokens } from '../lib/policy.js';
+
 import {
   fallbackCatalog,
   buildOverviewGroups,
   buildListDetail,
   buildCapabilityCatalog,
+  CATALOG_TOKEN_BUDGET,
   filterPoolByPackage,
   matchRow,
   tokenizeForSearch,
@@ -168,7 +171,10 @@ const MUTATIONS = [
     expect: '查不到时退回概览而不是空结果',
   },
   {
-    name: 'M3 用宿主定义补描述（清单条目那一句，2026-12-11 补的）',
+    // ★★ 2026-12-14（t32，复核 t30-F1）：这条变异以前**空转** —— 夹具里 schema 侧与定义侧
+    //   两源等价 ⇒ 删掉这行照样全绿。修法：断言改读 POOL_DEF_ONLY 夹具（schema 侧 0 条，
+    //   描述只有 definitions 一条路）⇒ 现在删掉这一行必须当场红。
+    name: 'M3 用宿主定义补描述（清单条目那一句，2026-12-11 补的；t32 修夹具后不再空转）',
     needle: '      ?? catalogEntryFromDefinition(name, definitions)',
     comment: '      /* 变异：这一行已删 */',
     expect: '被收起的工具有真实描述（不是「（无描述）」）',
@@ -191,6 +197,74 @@ const MUTATIONS = [
     comment: '    /* 变异：这一行已删 */',
     expect: '同 rank 组内按 BM25 分排序：词频高的那条在前',
   },
+  {
+    // ★ 2026-12-14（t19）：目录说明**改成手写一句** ⇒ 逐字比对必须当场红。
+    //   这一处是这张单的核心：说明只能来自工具自己的定义，不许有人在这里写死一句话。
+    name: 'M7 目录说明改成手写常量（2026-12-14 t19 补的）',
+    needle: '  return excerpt ? `${name}：${excerpt}` : name;',
+    comment: '  return `${name}：一句手写的说明`;',
+    expect: '每条工具那一行 = 名字 + 它自己定义里的说明',
+  },
+  {
+    // ★ 2026-12-14（t20）：预算整段失效（= 全量展开）⇒ 「没超预算」那条必须当场红。
+    name: 'M8 去掉 token 预算（2026-12-14 t20 补的）',
+    needle: '  const budget = Number.isInteger(budgetRaw) && budgetRaw > 0 ? budgetRaw : CATALOG_TOKEN_BUDGET;',
+    comment: '  const budget = 1e9;',
+    expect: '整段估算 ≤ 400',
+  },
+  {
+    // ★ 2026-12-14（t20）：只展开前两条（= 「展开一半」那种误导）⇒ 「没有半截组」必须当场红。
+    name: 'M9 组里只展开一半（2026-12-14 t20 补的）',
+    needle: '  const expandedLines = (block) => [block.header, ...block.names.map((name) => `  - ${toolCatalogLine(name, describe)}`)];',
+    comment: '  const expandedLines = (block) => [block.header, ...block.names.slice(0, 2).map((name) => `  - ${toolCatalogLine(name, describe)}`)];',
+    expect: '没有半截组',
+  },
+  {
+    // ★★★ 2026-12-14（t31，复核 t30-F2）：往**目录输出**里塞一条夹具外的真实工具名 ⇒
+    //   五-e.1 必须当场变红（旧断言只抽 zz_ 形态 ⇒ 当时塞了照样绿）。
+    //   ★ 这条就是复核者那个洞的反面：现在目录里出现任何夹具外的名字都会被逐行抓出来。
+    name: 'M10 往目录输出里塞一条夹具外的工具名（vault_apply，2026-12-14 t31 补的）',
+    needle: "  if (plan.folded === 0 && plan.omitted.length === 0) return plan.out.join('\\n');",
+    comment: "  if (plan.folded === 0 && plan.omitted.length === 0) return plan.out.join('\\n') + '\\n  - vault_apply：夹具外名字塞进来'; // 变异：塞一条夹具外的工具名",
+    expect: '夹具外的名字：vault_apply',
+  },
+
+  {
+    // ★ 2026-12-15（t34 F1 → t36 改了实现）：把被省略的组又算进 folded ⇒ 同一个组数两遍
+    name: 'M11 同一个组数两遍（t34 F1 补的）',
+    needle: '    plan.out.push(noticeLine(plan.folded, plan.omitted.map((b) => b.label)));',
+    comment: '    plan.out.push(noticeLine(plan.folded + plan.omitted.length, plan.omitted.map((b) => b.label)));',
+    expect: '绝不重复计数',
+  },
+  {
+    // ★ 2026-12-15（t34 F2 → t36 改成按需预留）：无条件预留 ⇒ 刚好够全展开的预算被无谓挤掉
+    name: 'M12 无条件扣 reserve（t36 改实现后的 F2 回归线）',
+    needle: '  let plan = layout(0);\n  if (plan.folded === 0 && plan.omitted.length === 0) return plan.out.join(\'\\n\');',
+    comment: '  let plan = layout(worstNoticeChars);',
+    expect: '不扣 reserve',
+  },
+  {
+    // ★ 2026-12-15（t36 F1）：省略的组**不点名**（旧版只写「1 个组整个省略」）
+    name: 'M14 省略的组不点名（t36 F1 补的）',
+    needle: '    plan.out.push(noticeLine(plan.folded, plan.omitted.map((b) => b.label)));',
+    comment: '    plan.out.push(noticeLine(plan.folded, []));',
+    expect: '点名',
+  },
+  {
+    // ★ 2026-12-15（t36 F1）：点名了但**没把名单算进预留** ⇒ 提示行把整段顶出预算
+    name: 'M15 点名名单不计入预留（t36 F1 补的）',
+    needle: '  const worstNoticeChars = N > 0 ? noticeLine(N, blocks.map((b) => b.label)).length + 1 : 0;',
+    comment: '  const worstNoticeChars = N > 0 ? noticeLine(N, []).length + 1 : 0;',
+    expect: '硬上限',
+  },
+  {
+    // ★ 2026-12-15（t34 F4）：前缀组也只给「按包名查」的指引（旧 bug）
+    name: 'M13 前缀组指引说成按包名查（t34 F4 补的）',
+    needle: '  const hintOnlyLines = (block) => [block.header, HINT_BY_KIND[block.kind] || HINT_BY_KIND.lone];',
+    comment: '  const hintOnlyLines = (block) => [block.header, \'  （名字用 tool_visibility_list 按包名查）\'];',
+    expect: '前缀组折到「只给数量」时',
+  },
+
 ];
 
 /**
@@ -228,7 +302,7 @@ async function runMutationSelfTest() {
       const run = spawnSync(
         process.execPath,
         [path.join(tmp, 'scripts/verify-list-hidden.mjs')],
-        { encoding: 'utf8', cwd: repo },
+        { windowsHide: true, encoding: 'utf8', cwd: repo },
       );
       const out = `${run.stdout ?? ''}${run.stderr ?? ''}`;
       const red = run.status !== 0 && out.includes('[FAIL]') && out.includes(m.expect);
@@ -555,38 +629,413 @@ check('buildCapabilityCatalog 还在（用户已否掉「列完整」方案）',
 check('手写前缀表已删（能力说明不再按前缀查表）', () => !SRC.includes('PREFIX_' + 'CAPABILITY'));
 check('同义词层已删（不再有手写中英词表）', () => !SRC.includes('KEYWORD_' + 'GROUPS') && !SRC.includes('keyword' + 'Hints'));
 
-/* ═══════════════ ⑤-b 能力说明从工具描述自动取（2026-12-11） ═══════════════ */
+/* ═══════════════ ⑤-b 目录里每条说明 == 该工具自己定义里的原文（2026-12-14 t19） ═══════════════ */
 
 console.log('');
-console.log('五-b、能力目录的说明从工具自己的描述取（装什么插件都自动适配）');
+console.log('五-b、能力目录里每条工具的说明只来自**它自己**的定义（截断 ~120 字），不许手写');
 
-/** 假的「工具 → 描述」来源（真机上来自宿主视图里的工具定义）。 */
+/**
+ * 假的「工具 → 定义描述」来源（真机上来自宿主视图里的工具定义）。
+ *
+ * ★ 期望值在下面的断言里**写成字面量**，不拿被测绘的函数再算一遍 ——
+ *   否则「实现改成返回手写常量」也能通过自己的输出比对（自证循环，白测）。
+ */
 const DESC_OF = {
   zz_pkg_tool_c: 'Build a knowledge graph of the codebase. Then answer questions about it.',
   zz_pkg_tool_b: 'Second tool of the same package.',
-  // zz_pkg_tool_a：**故意没有描述** —— 用来考「跳过没描述的、取下一个」。
+  // zz_pkg_tool_a：**故意没有描述** —— 用来考「没描述就只写名字，不替它编」。
 };
 const describeFake = (name) => DESC_OF[name] ?? '';
 
-check('能力说明取的是工具描述的第一句（不是写死的中文）', () => {
-  const text = buildCapabilityCatalog(['zz_pkg_tool_c'], () => 'dsh-zz-pkg', describeFake);
-  return text.includes('dsh-zz-pkg') && text.includes('Build a knowledge graph of the codebase');
+check('每条工具那一行 = 名字 + 它自己定义里的说明（逐字）', () => {
+  const text = buildCapabilityCatalog(['zz_pkg_tool_c', 'zz_pkg_tool_b'], () => 'dsh-zz-pkg', describeFake);
+  return text.includes(`  - zz_pkg_tool_c：${DESC_OF.zz_pkg_tool_c}`)
+    && text.includes(`  - zz_pkg_tool_b：${DESC_OF.zz_pkg_tool_b}`);
 });
 
-check('同组第一个工具没描述时，取下一个有描述的', () => {
-  const text = buildCapabilityCatalog(['zz_pkg_tool_a', 'zz_pkg_tool_b'], () => 'dsh-zz-pkg', describeFake);
-  return text.includes('Second tool of the same package');
+check('同包两个工具**各写各的**（不再拿第一个的说明代表整个包）', () => {
+  const text = buildCapabilityCatalog(['zz_pkg_tool_c', 'zz_pkg_tool_b'], () => 'dsh-zz-pkg', describeFake);
+  const lineC = text.split('\n').find((line) => line.includes('zz_pkg_tool_c：')) ?? '';
+  return lineC !== '' && !lineC.includes(DESC_OF.zz_pkg_tool_b);
 });
 
-check('一个描述都没有才兜底通用话（不瞎编具体能力）', () => {
-  const text = buildCapabilityCatalog(['zz_no_desc_tool'], () => 'dsh-zz-pkg', () => '');
-  return text.includes('该插件包提供的工具');
+check('没有描述的工具**只写名字**，同包别的工具不替它编说明', () => {
+  const text = buildCapabilityCatalog(['zz_pkg_tool_c', 'zz_pkg_tool_a'], () => 'dsh-zz-pkg', describeFake);
+  return text.includes('  - zz_pkg_tool_a') && !text.includes('zz_pkg_tool_a：');
 });
 
-check('不给描述来源时也能渲染（退化而不是抛错）', () => {
-  const text = buildCapabilityCatalog(['zz_no_desc_tool'], () => 'dsh-zz-pkg');
-  return typeof text === 'string' && text.includes('该插件包提供的工具');
+check('一条描述都没有 ⇒ 目录里不出现任何编出来的说明（不许兜底通用话）', () => {
+  const text = buildCapabilityCatalog(['zz_pkg_tool_a'], () => 'dsh-zz-pkg', () => '');
+  return text.includes('zz_pkg_tool_a') && !text.includes('该插件包提供的工具');
 });
+
+check('截断 ~120 字：200 字描述 ⇒ 前 119 字 + 省略号（逐字）', () => {
+  const long = 'A'.repeat(200);
+  const text = buildCapabilityCatalog(['zz_pkg_tool_long'], () => 'dsh-zz-pkg', () => long);
+  return text.includes(`  - zz_pkg_tool_long：${'A'.repeat(119)}…`);
+});
+
+check('不给描述来源时也能渲染（退化而不是抛错），且不编说明', () => {
+  const text = buildCapabilityCatalog(['zz_pkg_tool_c'], () => 'dsh-zz-pkg');
+  return typeof text === 'string' && text.includes('zz_pkg_tool_c') && !text.includes('zz_pkg_tool_c：');
+});
+
+/* ═══════════════ ⑤-e 跨机器可移植：目录里不许有这台机器才有的东西 ═══════════════ */
+
+console.log('');
+console.log('五-e、目录是给别人的机器看的：这台机器才有的名字一个都不许写进实现');
+
+// ★★★ 2026-12-14（t31，复核 t30-F2）：**目录里的每一条明细行**都要查，不是只抽 zz_ 形态。
+//   洞（复核者实测）：旧断言只取 `text.match(/zz_pkg_tool_[a-z0-9]+/g)` ⇒ 往目录输出里塞一条
+//   夹具外的**硬编码真实工具名**（如 vault_apply），旧断言照样全绿 ⇒「不许硬编码工具名」没被钉住。
+//   ⇒ 现在：把目录输出里**所有** `  - <名字>[:：]` 行解析出来取名字，逐个必须在夹具名字集合里；
+//   解析到 0 条也算红（防止输出格式一变 ⇒ 正则静默匹配不到 ⇒ 假绿）。
+//   ⇒ 变异 M10 往目录输出末尾塞一条 `  - vault_apply：…` ⇒ 这条当场变红（并打印塞进来的名字）。
+check('五-e.1 目录里**每一条明细行**（`  - <名字>[:：]`）的工具名都必须在夹具里 —— 夹具外任何名字都不许出现', () => {
+  const fixture = ['zz_pkg_tool_c', 'zz_pkg_tool_b', 'zz_pkg_tool_a'];
+  const text = buildCapabilityCatalog(fixture, () => 'dsh-zz-pkg', describeFake);
+  const detailNames = [];
+  for (const line of text.split('\n')) {
+    // 明细行的形状：`  - <名字>：<说明>` 或 `  - <名字>`（没描述时只有名字）。
+    const m = /^ {2}- ([^\s：:]+)(?:[：:]|$)/.exec(line);
+    if (m) detailNames.push(m[1]);
+  }
+  if (detailNames.length === 0) throw new Error('一条明细行都没解析到（夹具或输出格式变了？）');
+  const extra = [...new Set(detailNames.filter((name) => !fixture.includes(name)))];
+  if (extra.length > 0) throw new Error(`夹具外的名字：${extra.join('、')}`);
+  return true;
+});
+
+check('实现里没有任何「这台机器才有的组名/前缀」（换台没有它们的机器也不该冒出来）', () => {
+  // ★ 这五个前缀在本仓 lib/index.js 里出现 0 次 —— 谁把它们写进目录实现，
+  //   就等于把「我这台装着 canvas/workflow」焊进了要发市场的包。
+  const machineOnly = ['canvas_', 'workflow_', 'timeline_', 'feishu_', 'mnemon_', 'intake_'];
+  const present = machineOnly.filter((prefix) => SRC.includes(prefix));
+  if (present.length > 0) console.log(`      （命中：${present.join('、')}）`);
+  return present.length === 0;
+});
+
+/* ═══════════════ 五-f 目录 token 预算 + 超预算**整组**折叠（t20，t34 收口） ═══════════════
+ *
+ * 用户拍板：整段目录设 token 预算（参考 MiniMax Code 约 2000）；预算不够时**整组折叠** ——
+ * 一个组要么整组全展开、要么整组只给数量/名字，**绝不许「展开一半」**：
+ * 那会让模型以为被截掉的那些工具不存在，比不列更糟（它们明明能用代理调）。
+ *
+ * ★ 2026-12-15（t34，复核 t33 的 4 条 finding）：
+ *   F1 末尾提示把同一个组数了两遍 ⇒ 现在**每组只落一个档**、按最终档位只归一次类；
+ *      并断言「提示里的两个数之和 == 实际被折叠/省略的组数 ≤ 总组数」。
+ *   F2 预算不是硬上限（提示行不计预算 + 各块 round 相加 ≠ 整段复算）⇒ 现在按**字符数**
+ *      累计、按整段 estimateTokens 判定，并**预留**提示行的最坏开销；
+ *      断言「预算 ≥ 地板时，最终整段估算 ≤ 预算」在**一整段紧预算**上都成立（不是只测 400）。
+ *   F3 组大小正则匹配不到前缀组表头 ⇒ 改成 `/（(\d+) 个/`，夹具**补一个前缀组**，
+ *      断言前缀组同样「要么全展开、要么只给数量」。
+ *   F4 前缀组折到只给数量时写「按包名查」不成立 ⇒ 指引按组类型给；断言前缀组指引不含「包名」。
+ */
+console.log('');
+console.log('五-f、目录 token 预算：超预算按**整组**折叠，不许出现半截');
+
+/**
+ * 夹具：一个巨大包（120 个工具）+ 一个小包（2 个）+ 一个**按前缀归并**的组
+ * （`zzpfx_alpha / zzpfx_beta / zzpfx_gamma` 三个**无归属**、同前缀 ≥2 ⇒ 前缀组）。
+ * 全是假名字，不碰任何真工具。
+ */
+function bigFixture() {
+  const owners = {};
+  for (let i = 0; i < 120; i += 1) owners[`zz_big_tool_${i}`] = 'zz-pkg-big';
+  owners.zz_small_one = 'zz-pkg-small';
+  owners.zz_small_two = 'zz-pkg-small';
+  owners.zzpfx_alpha = null;
+  owners.zzpfx_beta = null;
+  owners.zzpfx_gamma = null;
+  return owners;
+}
+const BIG_OWNERS = bigFixture();
+const BIG_NAMES = Object.keys(BIG_OWNERS);
+const bigDescribe = (name) => `A long English description that eats budget for ${name}.`;
+const bigBuild = (budget) => buildCapabilityCatalog(
+  BIG_NAMES,
+  (name) => BIG_OWNERS[name],
+  bigDescribe,
+  budget === undefined ? {} : { tokenBudget: budget },
+);
+const tokenOf = (text) => estimateTokens(text.length);
+
+/**
+ * 把目录按组解析出来：表头、**组大小**、明细行数、是否给了名字、是否给了指引行。
+ *
+ * ★ F3：组大小正则改成 `/（(\d+) 个/` —— 兼容两种表头：
+ *   `- pkg（2 个）` 与 `- 按前缀归并：zzpfx_（3 个；这**不是**包名）`。
+ *   旧写法 `/（(\d+) 个）/` 对前缀组**匹配不到** ⇒ size=0 ⇒ 前缀组整组展开会被
+ *   `details === size` 误判成「半截」（假红），而且前缀组的「不许展开一半」其实没验到。
+ */
+function groupInfo(text) {
+  const out = [];
+  let cur = null;
+  for (const line of text.split('\n')) {
+    if (line.startsWith('- ') || line.startsWith('未归属')) {
+      const m = /（(\d+) 个/.exec(line);
+      cur = { header: line, size: m ? Number(m[1]) : 0, details: 0, names: 0, hint: '' };
+      out.push(cur);
+      continue;
+    }
+    if (!cur) continue;
+    if (line.startsWith('  - ')) cur.details += 1;
+    else if (line.startsWith('  （')) cur.hint = line;
+    else if (line.startsWith('  ') && line.trim()) cur.names = line.split('、').length;
+  }
+  return out;
+}
+/** 末尾那句「为省篇幅…」里的两个计数（读不到就都是 0）。 */
+function noticeCounts(text) {
+  const line = text.split('\n').find((l) => l.startsWith('（为省篇幅：')) || '';
+  const folded = Number((/(\d+) 个组只给了名字或数量/.exec(line) || [])[1] || 0);
+  const omitted = Number((/(\d+) 个组整个省略/.exec(line) || [])[1] || 0);
+  return { line, folded, omitted };
+}
+/** 每组当前落在哪一档：expanded / names / hint / omitted（不在目录里）。 */
+function tierOf(g) {
+  if (!g) return 'omitted';
+  if (g.details > 0) return 'expanded';
+  if (g.hint) return 'hint';
+  if (g.names > 0) return 'names';
+  return 'omitted';
+}
+const TIERS = ['expanded', 'names', 'hint', 'omitted'];
+
+const budgetFull = bigBuild(1000000);
+const fullGroups = groupInfo(budgetFull);
+check('五-f.0 夹具立住：含包组（120 / 2）与**按前缀归并**的组（3）—— 三类组都在', () => (
+  fullGroups.length === 3
+  && fullGroups.some((g) => g.header.includes('zz-pkg-big') && g.size === 120)
+  && fullGroups.some((g) => g.header.includes('zz-pkg-small') && g.size === 2)
+  && fullGroups.some((g) => g.header.includes('按前缀归并') && g.header.includes('zzpfx_') && g.size === 3)
+));
+check('五-f.1 给足预算时**全部**组都整组展开（120 + 2 + 3 全有明细行）', () => (
+  fullGroups.reduce((n, g) => n + g.details, 0) === BIG_NAMES.length
+));
+
+const budgetTight = bigBuild(400);
+check('五-f.2 预算 400 ⇒ 整段估算 ≤ 400（用实现同一个 estimateTokens 复算）', () => (
+  tokenOf(budgetTight) <= 400
+));
+check('五-f.3 ★★★ 超预算时**没有半截组**（每组的明细行数 = 0 或 = 组内工具数；**前缀组也算**）', () => (
+  groupInfo(budgetTight).every((g) => g.size > 0 && (g.details === 0 || g.details === g.size))
+));
+check('五-f.4 巨大的那个组被**整组**折叠（0 条明细），小包仍整组展开（2 条明细）', () => (
+  groupInfo(budgetTight).some((g) => g.header.includes('zz-pkg-big') && g.details === 0)
+    && groupInfo(budgetTight).some((g) => g.header.includes('zz-pkg-small') && g.details === 2)
+));
+check('五-f.5 折叠了就要**说出来**（模型得知道目录不是全部，回去查清单）', () => (
+  /为省篇幅：/.test(budgetTight) && /tool_visibility_list/.test(budgetTight)
+));
+check('五-f.6 预算常量默认 2000（可被配置项 catalogTokenBudget 覆盖）', () => (
+  CATALOG_TOKEN_BUDGET === 2000
+));
+check('五-f.7 不给预算 ⇒ 用默认 2000（不是「不限」）', () => (
+  groupInfo(bigBuild(undefined)).some((g) => g.details === 0)
+));
+
+/* ── F1（t34）：同一个组**只归一次类** —— 提示里的两个数之和 == 实际折叠+省略的组数 ── */
+
+/** 按实际输出算出「有几组被折叠（names/hint）、几组被省略（不在输出里）」。 */
+function countByTier(text) {
+  const groups = groupInfo(text);
+  const byTier = { expanded: 0, names: 0, hint: 0, omitted: 0 };
+  for (const g of groups) byTier[tierOf(g)] += 1;
+  // 总组数 = 夹具里的 3 个组（big / small / prefix）
+  byTier.omitted = 3 - (byTier.expanded + byTier.names + byTier.hint);
+  return byTier;
+}
+for (const [tag, budget] of [['400', 400], ['564', 564], ['55', 55], ['106', 106], ['614', 614]]) {
+  check(`五-f.8 [${tag}] 提示里两个计数之和 == 实际折叠/省略的组数（≤ 总组数 3，绝不重复计数）`, () => {
+    const text = bigBuild(budget);
+    const n = noticeCounts(text);
+    const byTier = countByTier(text);
+    const folded = byTier.names + byTier.hint;
+    const omitted = byTier.omitted;
+    const okFolded = n.folded === folded;
+    const okOmitted = n.omitted === omitted;
+    const okSum = (n.folded + n.omitted) === (folded + omitted) && (n.folded + n.omitted) <= 3;
+    if (!(okFolded && okOmitted && okSum)) {
+      throw new Error(`budget=${budget} 提示={folded:${n.folded}, omitted:${n.omitted}} 实际={folded:${folded}, omitted:${omitted}} line=${n.line}`);
+    }
+    return true;
+  });
+}
+
+/* ── F2（t34）：预算是**硬上限** —— 对「预算 ≥ 地板」的每个值都成立，不是只测 400 ── */
+
+/** 地板：最小的、输出估算 ≤ 预算 的预算值（低于它时输出保底那三行，超预算是**故意**的）。 */
+const FLOOR = (() => {
+  for (let b = 1; b <= 300; b += 1) if (tokenOf(bigBuild(b)) <= b) return b;
+  return -1;
+})();
+check('五-f.9 地板存在且 ≤ 80（低于它的预算是「保底输出」：两行头部 + 一句提示）', () => (
+  FLOOR > 0 && FLOOR <= 80
+));
+check('五-f.10 ★★★ 硬上限：预算从地板到 900 的**每一个值**，最终整段估算都 ≤ 预算（不是只测 400）', () => {
+  const over = [];
+  for (let b = FLOOR; b <= 900; b += 1) {
+    const tok = tokenOf(bigBuild(b));
+    if (tok > b) over.push([b, tok]);
+  }
+  if (over.length > 0) throw new Error(`超预算的预算值 ${over.length} 个，例如 ${JSON.stringify(over.slice(0, 5))}`);
+  return true;
+});
+check('五-f.11 预算低于地板 ⇒ 输出就是保底那三行（头部两行 + 提示）；地板之上才长出来', () => {
+  const floorText = bigBuild(1);
+  const lines = floorText.split('\n');
+  let allBelowSame = true;
+  for (let b = 1; b < FLOOR; b += 1) if (bigBuild(b) !== floorText) allBelowSame = false;
+  // 地板 = 保底文本自己的估算（55）：到了地板才「不超」；再往上、预算够了才长出更多行。
+  return lines.length === 3
+    && lines[2].startsWith('（为省篇幅：')
+    && allBelowSame
+    && tokenOf(floorText) === FLOOR
+    && bigBuild(FLOOR + 30) !== floorText;
+});
+check('五-f.12 地板以下超出的最大 token 数有界（< 地板值）—— 不属于「硬上限」的部分要说得出来', () => {
+  let worst = 0;
+  for (let b = 1; b < FLOOR; b += 1) {
+    const tok = tokenOf(bigBuild(b));
+    worst = Math.max(worst, tok - b);
+  }
+  return worst > 0 && worst < FLOOR;
+});
+
+/** 扫预算找一个满足条件的预算（返回 -1 = 没找到）—— 不写死 106/74 这类会随实现漂的数字。 */
+function findBudget(pred, max = 1500) {
+  for (let b = 1; b <= max; b += 1) if (pred(b)) return b;
+  return -1;
+}
+
+/* ── F3（t34）：前缀组也受「整组」约束，且组大小真的被解析出来 ── */
+
+check('五-f.13 前缀组表头被正则解析出大小 = 3（旧的 `/（(\\d+) 个）/` 这里读成 0）', () => {
+  const g = fullGroups.find((x) => x.header.includes('按前缀归并'));
+  return !!g && g.size === 3;
+});
+check('五-f.14 前缀组同样「要么全展开、要么只给数量」：扫预算 1..900，每组每档都不许出现半截', () => {
+  const offenders = [];
+  for (let b = 1; b <= 900; b += 1) {
+    for (const g of groupInfo(bigBuild(b))) {
+      if (g.size === 0) offenders.push([b, g.header, 'size=0']);
+      if (g.details !== 0 && g.details !== g.size) offenders.push([b, g.header, `details=${g.details}/${g.size}`]);
+    }
+  }
+  if (offenders.length > 0) throw new Error(`半截/解析失败：${JSON.stringify(offenders.slice(0, 5))}`);
+  return true;
+});
+check('五-f.15 前缀组三档都真实可达（展开 / 只给名字 / 只给数量）—— 不是只有展开一种（扫预算，不写死）', () => {
+  const seen = new Set();
+  for (let b = 1; b <= 1500; b += 1) {
+    const g = groupInfo(bigBuild(b)).find((x) => x.header.includes('按前缀归并'));
+    if (g) seen.add(tierOf(g));
+  }
+  seen.add(tierOf(groupInfo(bigBuild(1000000)).find((x) => x.header.includes('按前缀归并'))));
+  return seen.has('expanded') && seen.has('names') && seen.has('hint');
+});
+
+/* ── F4（t34）：指引按组类型给 —— 前缀组没有包名，不许叫它「按包名查」 ── */
+
+check('五-f.16 ★★ 前缀组折到「只给数量」时，指引说的是**前缀**、不是「包名」', () => {
+  const b = findBudget((x) => {
+    const g = groupInfo(bigBuild(x)).find((y) => y.header.includes('按前缀归并'));
+    return !!g && g.hint !== '';
+  });
+  if (b < 0) return false;
+  const g = groupInfo(bigBuild(b)).find((x) => x.header.includes('按前缀归并'));
+  return !!g && g.hint.includes('前缀') && !g.hint.includes('包名');
+});
+check('五-f.17 包组折到「只给数量」时，指引仍说「按包名查」（该有的没丢）', () => {
+  const b = findBudget((x) => {
+    const g = groupInfo(bigBuild(x)).find((y) => y.header.includes('zz-pkg'));
+    return !!g && g.hint !== '';
+  });
+  if (b < 0) return false;
+  const g = groupInfo(bigBuild(b)).find((x) => x.header.includes('zz-pkg'));
+  return !!g && g.hint.includes('按包名');
+});
+check('五-f.18 末尾提示不写「<包名>」（被折叠的可能是前缀组 / 孤立名，它们没有包名）', () => {
+  const texts = [55, 106, 400, 564, 614, 700].map((b) => bigBuild(b));
+  return texts.every((t) => {
+    const n = noticeCounts(t);
+    return n.line !== '' && !n.line.includes('<包名>') && n.line.includes('tool_visibility_list');
+  });
+});
+check('五-f.19 三类组都真的会落进「省篇幅」的某一档（大包/小包/前缀组；提示必须存在）', () => {
+  let sawFoldedOrOmittedPrefix = false;
+  let sawFoldedOrOmittedPackage = false;
+  for (let b = 1; b <= 900; b += 1) {
+    for (const g of groupInfo(bigBuild(b))) {
+      if (tierOf(g) === 'names' || tierOf(g) === 'hint') {
+        if (g.header.includes('按前缀')) sawFoldedOrOmittedPrefix = true;
+        if (g.header.includes('zz-pkg')) sawFoldedOrOmittedPackage = true;
+      }
+    }
+    if (sawFoldedOrOmittedPrefix && sawFoldedOrOmittedPackage) break;
+  }
+  return sawFoldedOrOmittedPrefix && sawFoldedOrOmittedPackage;
+});
+
+
+/* ── F1/F2（t36，t35 复核的两条 low）：省略要点名 / reserve 按需扣 ── */
+
+/** 夹具里三个组的 label（被省略时提示里点名的就是这些）。 */
+const BIG_LABELS = ['zz-pkg-big', 'zz-pkg-small', '前缀组 zzpfx_'];
+/** 提示里「整个省略（…）」括号里列出来的名字。 */
+function omittedLabelsIn(text) {
+  const line = text.split('\n').find((l) => l.startsWith('（为省篇幅：')) || '';
+  const m = /整个省略（([^）]*)）/.exec(line);
+  return m ? m[1].split('、') : [];
+}
+/** 按实际输出算：哪些 label 对应的组**没出现在目录里**（= 被整个省略）。 */
+function expectedOmitted(text) {
+  return BIG_LABELS.filter((label) => {
+    if (label === 'zz-pkg-big') return !text.includes('- zz-pkg-big（');
+    if (label === 'zz-pkg-small') return !text.includes('- zz-pkg-small（');
+    return !text.includes('按前缀归并：zzpfx_（');
+  });
+}
+
+const BIG_FULL = bigBuild(1000000);
+const FULL_NEED = tokenOf(BIG_FULL);
+
+check('五-f.20 [t36 F2] 预算**刚好够全展开**时不扣 reserve：输出就是全展开那版、没有提示行', () => (
+  bigBuild(FULL_NEED) === BIG_FULL && !/为省篇幅/.test(bigBuild(FULL_NEED))
+));
+check('五-f.21 [t36 F2] 比「刚好够」少 1 个 token ⇒ 才开始折叠并出现提示（边界没被 reserve 前移）', () => (
+  bigBuild(FULL_NEED - 1) !== BIG_FULL && /为省篇幅/.test(bigBuild(FULL_NEED - 1))
+));
+check('五-f.22 [t36 F1] ★★ 被「整个省略」的组**点名**：扫预算 1..900，凡提示里有省略计数 ⇒ 括号里的名字 == 实际被省略的那几个组', () => {
+  const bad = [];
+  let sawOmitted = 0;
+  for (let b = 1; b <= 900; b += 1) {
+    const text = bigBuild(b);
+    const expected = expectedOmitted(text);
+    const named = omittedLabelsIn(text);
+    const n = noticeCounts(text);
+    if (expected.length !== n.omitted) bad.push([b, 'count', n.omitted, expected.length]);
+    if (named.slice().sort().join('|') !== expected.slice().sort().join('|')) bad.push([b, 'names', named, expected]);
+    if (expected.length > 0) sawOmitted += 1;
+  }
+  if (bad.length > 0) throw new Error(`省略点名对不上：${JSON.stringify(bad.slice(0, 5))}`);
+  return sawOmitted > 0;   // 不能是空转（这个夹具里真的有被省略的预算）
+});
+check('五-f.23 [t36 F1] 点名的是**真名字**：至少一个预算的提示里出现夹具的组名（不是「某组」）', () => {
+  for (let b = 1; b <= 200; b += 1) {
+    const named = omittedLabelsIn(bigBuild(b));
+    if (named.length > 0) return named.every((x) => BIG_LABELS.includes(x));
+  }
+  return false;
+});
+check('五-f.24 [t36 F1] 硬上限在**点名之后**仍然成立：预算 FLOOR..900 每个值最终估算 ≤ 预算，且地板跟着提示一起变长仍 ≤ 80', () => (
+  FLOOR <= 80 && (() => {
+    for (let b = FLOOR; b <= 900; b += 1) if (tokenOf(bigBuild(b)) > b) return false;
+    return true;
+  })()
+));
+
 
 /* ═══════════════ 五-c 能力说明截断不切断单词（2026-12-11 审查员发现） ═══════════════ */
 
@@ -811,12 +1260,38 @@ const NO_DEF_AGENT = { id: 'zz-fake-agent', ctx: NO_DEF_CTX };
 const CATALOG_NO_DEF = await fallbackCatalog(NO_DEF_CTX, NO_DEF_AGENT, new Set([HIDDEN_WORKTREE]));
 const POOL_NO_DEF = catalogToRows(CATALOG_NO_DEF, new Set([HIDDEN_WORKTREE]));
 
+/* ★★★ 2026-12-14（t32，复核 t30-F1 / t31 顺带记录）：**M3 的专属夹具 —— schema 侧什么都不给**。
+ *
+ * 洞（t30-F1）：`--mutate` 的 M3 删掉「用宿主视图定义补描述」那一行后自检照样全绿 ⇒ 守卫空转。
+ * 原因：上面的 HOST_CTX 夹具里**插件级 ctx 与 agent.ctx 是同一个 tools** ⇒
+ *   `readToolSchemas(ctx, agent)` 已经能从宿主定义里取到描述（`byName` 命中）
+ *   ⇒ 删掉兜底那一行结果不变（两源等价）。
+ * 真机形状：`fallbackCatalog(ctx, exec?.agent, hiddenNames)`（lib/index.js:5192）里两处 tools 可以不同 ——
+ *   插件级 `ctx.tools` 若给不出条目，描述就**只能**靠 `definitions`
+ *   （fallbackCatalog 里 `?? catalogEntryFromDefinition(name, definitions)`）那一条路。
+ * ⇒ 本夹具就按这个形状：外层 `ctx.tools` 给空视图（schema 侧 0 条），`agent.ctx.tools` 给完整定义
+ *   （被收起工具的完整描述只在全局视图里）。删掉那一行 ⇒ 描述退回「（无描述）」⇒ 下面那条断言当场红。
+ */
+const SCHEMAS_EMPTY_CTX = {
+  tools: {
+    schemas: () => [],
+    view: () => ({ visible: new Map(), registrations: new Map(), knownNames: [], restrictableNames: [] }),
+  },
+};
+const SCHEMAS_EMPTY_AGENT = { id: 'zz-fake-agent', ctx: { tools: HOST_CTX.tools } };
+const CATALOG_DEF_ONLY = await fallbackCatalog(SCHEMAS_EMPTY_CTX, SCHEMAS_EMPTY_AGENT, new Set([HIDDEN_WORKTREE]));
+const POOL_DEF_ONLY = catalogToRows(CATALOG_DEF_ONLY, new Set([HIDDEN_WORKTREE]));
+
 check('被收起的工具确实进了清单（名字列得出来）', () => {
   return CATALOG_HOST.some((entry) => entry.name === HIDDEN_WORKTREE);
 });
 
+// ★★★ 2026-12-14（t32，复核 t30-F1）：这条断言**改读 M3 专属夹具**（POOL_DEF_ONLY）：
+//   schema 侧（readToolSchemas）0 条 ⇒ 描述只能来自「宿主视图定义补描述」那一行
+//   ⇒ 变异 M3 删掉 `?? catalogEntryFromDefinition(name, definitions)` 之后这里当场变红。
+//   （以前读 POOL_HOST：那里两源等价，M3 删了也绿 ⇒ 守卫空转。）
 check('被收起的工具有真实描述（不是「（无描述）」）', () => {
-  const detail = buildListDetail(POOL_HOST, 'create_worktree', 20);
+  const detail = buildListDetail(POOL_DEF_ONLY, 'create_worktree', 20);
   const hit = detail.tools.find((tool) => tool.name === HIDDEN_WORKTREE);
   return Boolean(hit) && typeof hit.purpose === 'string' && hit.purpose.length > 0 && hit.purpose !== '（无描述）';
 });

@@ -1,52 +1,38 @@
-#!/usr/bin/env node
 /**
- * scripts/verify-artifact-freshness.mjs —— 产物里的包判定表过期了要能被发现。
+ * scripts/verify-artifact-freshness.mjs —— 产物是不是**由当前源码构建出来的**。
  *
- * 背景：
- *   设置页用的包判定表（包名 → owner / absent / unknown）是**构建时**从
- *   `<DSH_HOME>/storages/dsh-tool-visibility/tool-ownership.json` 烘进
- *   `lib/client.js` 的（变量名 `__DT_VERDICTS__`）。
- *   只烘判定表、不带指纹 ⇒ **没有任何东西能发现它过期了**：
- *   以后用户装/卸插件、开关插件，磁盘上的判定表变了，页面还在用旧的那份，
- *   **安静地用错数据**。
+ * ★★ 2026-12-13（t36）判据重做：**产物新鲜度必须确定性**，不许随宿主实时状态变。
  *
- *   所以构建时（scripts/build-settings-client.mjs）把 `fingerprint` 烘进
- *   `__DT_VERDICTS_META__`，这个脚本负责比对：
+ *   旧判据的病（真实踩到，CI 里就是随机炸弹）：
+ *     它拿「磁盘上的包判定表」和「产物里烘的判定表」比指纹。而那份磁盘文件是**宿主实时写的**
+ *     （装/卸插件、宿主升级带进新官方包…都会重扫 ⇒ 实测 168 → 173 个包、指纹随之变）。
+ *     ⇒ 代码与词条一个字没改，`--check` 也会报「产物过期」；跑一次 build 又变绿。
+ *     这种「会自己红、又会自己绿」的检查等于没有判据 —— 下次发版红，人只会怀疑产物。
  *
- *     磁盘上 tool-ownership.json 的 fingerprint / verdicts 条数
- *     产物 lib/client.js 里 __DT_VERDICTS_META__ 的对应值
+ *   现在的判据（**只依赖编译输入与产物**）：
+ *     ① 「源码一致性」= 让构建脚本按**同样的输入**重建一遍再比字节（build --check）。
+ *        唯一会随宿主变的那份输入（包判定表）在 --check 时**取自已入库的产物**，
+ *        不读宿主实时扫描结果 ⇒ 同一份源码两次跑出的结果逐字节一致。
+ *     ② 「判定表是否比磁盘新」= **只提示，不判红**。它是运行期数据新鲜度问题：
+ *        页面在运行时本来就会拿实时归属覆盖首帧（t29/t34），产物只是首帧兜底。
+ *        把它做成红判据 = 让一条会随宿主状态变的检查进 CI。
  *
- *   ★ **只烘 fingerprint，不烘 scannedAt（扫描时刻）**：
- *     扫描时刻是**易变数据** —— 宿主每次重扫判定表都会把它刷新成新的时刻，
- *     而判定表内容可能一个字都没变。把时刻烘进产物，产物就变成「只由时刻决定」：
- *     宿主每重启一次，自检就报一次「产物过期」，而内容其实是对的（假红）。
- *     指纹才是「内容变没变」的判据 —— 指纹不变，产物就不会假过期。
+ *   一句话：**红 ⟺ 编译输入变了而产物没重建**（确定性）；其余一律提示。
  *
- * 三档判定：
- *   1. 两边指纹相同   → 通过（产物是最新的）
- *   2. 两边指纹不同   → **不过**（产物过期），退出码非 0，并打印
- *                       「产物里的指纹 / 磁盘上的指纹」+ 各自的条数
- *                       + 一句能直接粘的修法
- *   3. 任一边没有指纹 → 通过但提醒（老文件没法核对，**不是**过期）
- *
- * 还有两种「检查本身跑不通」的情况也退出非 0（别让检查假装通过）：
- *   - 产物文件不存在 / 产物里的 __DT_VERDICTS_META__ 解析不了
- *   - 磁盘上的判定表文件存在但**坏了**（JSON 解析失败）
+ * 还能抓住的（反向变异自证，见 --selftest / --fixtures）：
+ *   · 真改一个编译输入（lib/settings-page.js、locale/*.json、构建脚本逻辑）而不重建 ⇒ 红
+ *   · 产物文件缺失 / 读不了 ⇒ 红（别让检查假装通过）
+ * 抓不住的（故意的）：
+ *   · 宿主重扫判定表（168 → 173 个包）⇒ **不红**（--fixtures 夹具证明）
  *
  * 用法：
- *   node scripts/verify-artifact-freshness.mjs            比对磁盘与产物
- *   node scripts/verify-artifact-freshness.mjs --selftest  自证「真的能报过期」
- *
- * --selftest 干什么：
- *   把产物**复制到临时目录**、把复制件里的指纹改掉一个字符，
- *   用同一套判定逻辑跑一遍，必须判成「过期」；
- *   再拿真产物跑一遍，必须判成「不是过期」。
- *   **只动临时目录里的副本，一个字都不写真产物**（也不会碰磁盘上的判定表）。
+ *   node scripts/verify-artifact-freshness.mjs             正常跑（确定性判据）
+ *   node scripts/verify-artifact-freshness.mjs --selftest   自证「改一个输入不重建 ⇒ 会红」
+ *   node scripts/verify-artifact-freshness.mjs --fixtures   夹具：宿主包数 168 vs 173 ⇒ 不许红
  *
  * ★ 这份脚本还管**第二件事：文档里写的自检条数**（见下面「文档条数守卫」那一段）。
  *
- * 退出码：0 = 通过（新鲜，或没法核对但只是提醒）；1 = 产物过期 / 检查跑不通 /
- *         文档里写的自检条数与真实条数对不上。
+ * 退出码：0 = 通过（含「判定表比磁盘旧」这种只提示的情况）；1 = 源码一致性不过 / 检查跑不通。
  */
 
 import fs from 'node:fs';
@@ -85,13 +71,13 @@ function asString(value) {
  * @returns {{exists:boolean, broken:boolean, error:string|null,
  *            fingerprint:string|null, scannedAt:string|null, count:number}}
  */
-function readDisk() {
-  if (!fs.existsSync(ownershipPath)) {
+function readDisk(file = ownershipPath) {
+  if (!fs.existsSync(file)) {
     return { exists: false, broken: false, error: null, fingerprint: null, scannedAt: null, count: 0 };
   }
   let parsed;
   try {
-    parsed = JSON.parse(readText(ownershipPath));
+    parsed = JSON.parse(readText(file));
   } catch (error) {
     return {
       exists: true, broken: true, error: error.message,
@@ -174,7 +160,9 @@ function decide(disk, artifact) {
   if (disk.fingerprint === artifact.fingerprint) {
     return { status: 'fresh', reason: null, countMismatch: disk.count !== artifact.count };
   }
-  return { status: 'stale', reason: '指纹不同 —— 产物已过期', countMismatch: false };
+  // ★ t36：指纹不同**不是**产物过期 —— 它是「磁盘上的判定表比产物里那份新」（运行期数据），
+  //   只提示、不判红。产物过期由「源码一致性（build --check）」判定。
+  return { status: 'runtime-ahead', reason: '判定表比产物新（运行期数据，不是产物过期）', countMismatch: false };
 }
 
 function printDisk(disk) {
@@ -201,11 +189,12 @@ function printArtifact(artifact, disk) {
   console.log(`  产物判定表条数：${artifact.count ?? '（没有）'}`);
 
   const verdict = decide(disk, artifact);
-  if (verdict.status === 'stale') {
-    console.log('  对不上：**指纹不同 —— 产物已过期**');
+  if (verdict.status === 'runtime-ahead') {
+    console.log('  提示：磁盘上的判定表比产物里那份新（**不是产物过期**，不判红）');
     console.log(`    产物里的指纹：${artifact.fingerprint ?? '（没有）'}（${artifact.count ?? 0} 个包）`);
     console.log(`    磁盘上的指纹：${disk.fingerprint ?? '（没有）'}（${disk.count} 个包）`);
-    console.log(`    修法：${FIX_COMMAND}`);
+    console.log('    为什么不算过期：判定表是宿主实时重扫出来的；页面运行时用实时归属覆盖首帧，产物只是兜底。');
+    console.log(`    想顺手刷新产物：${FIX_COMMAND}`);
     return verdict;
   }
   if (verdict.status === 'error') {
@@ -260,8 +249,17 @@ function printArtifact(artifact, disk) {
  *   新建一条会让总数从 N 变成 N+1 —— 那就等于又造一轮「所有文档里的数字都得改一遍」的新债。
  * ================================================================== */
 
-/** 扫描 Markdown 时跳过的目录（依赖 / 产物 / 版本库）。 */
-const DOC_SCAN_SKIP_DIRS = new Set(['node_modules', '.git', 'storages', 'dist', 'build', 'coverage']);
+/**
+ * 扫描 Markdown 时跳过的目录（依赖 / 产物 / 版本库 / **嵌套工作树副本**）。
+ *
+ * ★ 2026-12-13（t18）：加上 `.agents` 与 `.agent-teams` ——
+ *   仓里会嵌一份**同一份代码**的副本（`.agents/worktrees/...` 是本仓的工作树），
+ *   扫进去 ⇒ 同一个文件被数两遍 ⇒ 文档条数守卫拿**副本里那份声明**去对**主检出的真实条数**
+ *   ⇒ 假红（本机实测：FAIL 行指向 `.agents/worktrees/host-0.3-compat/CONTRIBUTING.md`）。
+ *   同一份代码不能被当成第二份 ⇒ 副本整个排除（与仓里其它仓级扫描同一口径）。
+ *   `.agent-teams` 是团队编排的运行期状态（仓里 .gitignore 已写明「不是产品代码」）。
+ */
+const DOC_SCAN_SKIP_DIRS = new Set(['node_modules', '.git', '.agents', '.agent-teams', 'storages', 'dist', 'build', 'coverage']);
 
 /**
  * 真实自检清单。
@@ -1267,6 +1265,64 @@ function guardSentencePatterns() {
  * 文档条数守卫：文档里写的自检条数 == 磁盘上真实条数。
  * @returns {{ok:boolean, failures:string[]}}
  */
+/**
+ * 入口文档必须指向脚本输出（**不许再写死条数**）。
+ *
+ * ★ 2026-12-13（t23）机制修正：以前「条数写死 16 处」，每加一条自检就要改 16 个文件。
+ *   ⇒ 判据换成：入口文档里必须有这句指针（`--counts`），条数以脚本输出为准。
+ *   ★ 这不是放宽：数字若又被人写回去，下面的逐处核对照旧会红（防回潮）。
+ *
+ * @returns {{ok: boolean, reasons: string[]}}
+ */
+function guardCountPointer() {
+  const token = 'verify-artifact-freshness.mjs --counts';
+  const required = ['README.md', 'docs/README.zh.md', 'CONTRIBUTING.md'];
+  const reasons = [];
+  for (const rel of required) {
+    let text = '';
+    try { text = fs.readFileSync(path.join(ROOT, rel), 'utf8'); } catch { reasons.push(`读不到 ${rel}（指针没法核对）`); continue; }
+    if (!text.includes(token)) {
+      reasons.push(`${rel} 里没有条数指针（应写「条数以 \`node scripts/${token}\` 的输出为准」，而不是写死数字）`);
+    }
+  }
+  return { ok: reasons.length === 0, reasons };
+}
+
+/**
+ * README 的「单跑某一条」清单必须与真实清单**逐名一致**。
+ *
+ * ★ 为什么按名字而不是按数字：数字会漂（加一条自检就全错），名字不会 ——
+ *   少列一条 / 多列一条都能当场指出来。
+ *
+ * @param {string} rel 相对路径（README.md / docs/README.zh.md）
+ * @param {string[]} realList 真实清单
+ * @returns {{ok: boolean, listed: number, reasons: string[]}}
+ */
+function checkReadmeList(rel, realList) {
+  const reasons = [];
+  let text = '';
+  try { text = fs.readFileSync(path.join(ROOT, rel), 'utf8'); } catch { return { ok: false, listed: 0, reasons: [`读不到 ${rel}（清单没法核对）`] }; }
+  const lines = text.split(/\r?\n/);
+  // 清单起点：中文/英文两种说法（运行时发现，不写死整句）。
+  const startMarker = rel.includes('.zh.') ? '要单跑某一条' : 'To run one on its own';
+  const start = lines.findIndex((line) => line.includes(startMarker));
+  if (start < 0) return { ok: false, listed: 0, reasons: [`${rel}：找不到清单起点（${startMarker}）`] };
+  let i = start;
+  while (i < lines.length && !/^\s*```/.test(lines[i])) i += 1;
+  if (i >= lines.length) return { ok: false, listed: 0, reasons: [`${rel}：清单起点之后没有代码块`] };
+  i += 1;
+  const listed = new Set();
+  for (; i < lines.length && !/^\s*```/.test(lines[i]); i += 1) {
+    const m = lines[i].match(/node\s+scripts\/(verify-[\w.-]+\.mjs|verify-client-load\.cjs)/);
+    if (m) listed.add(m[1]);
+  }
+  const missing = realList.filter((name) => !listed.has(name));
+  const extra = [...listed].filter((name) => !realList.includes(name));
+  if (missing.length) reasons.push(`${rel} 的清单少列 ${missing.length} 条：${missing.join('、')}`);
+  if (extra.length) reasons.push(`${rel} 的清单多列 ${extra.length} 条（磁盘上不存在）：${extra.join('、')}`);
+  return { ok: reasons.length === 0, listed: listed.size, reasons };
+}
+
 function checkDocCounts() {
   const failures = [];
   console.log('== 文档条数守卫：文档里写的自检条数 == 磁盘上真实条数 ==');
@@ -1413,14 +1469,22 @@ function checkDocCounts() {
     failures.push(reason);
   }
 
-  // —— 守卫自己不许瞎掉 ——
-  const currentClaims = claims.filter((c) => !c.historical);
+  // —— 守卫自己不许瞎掉（2026-12-13 t23：条数改成**以脚本输出为准**）——
+  //   ★ 为什么不再要求「文档里必须写数字」：每加一条自检就要改 16 个文件，
+  //     那是**机制缺陷**（写死的数字迟早写错，且改漏一处就变成假话）。
+  //   ⇒ 现在要求的是**指针**：入口文档必须指向脚本输出（不许再写死数字）。
+  //     数字若又被人写回去 ⇒ 下面那一段照旧逐处核对（防回潮）。
+  const pointer = guardCountPointer();
+  console.log(`条数指针（入口文档指向脚本输出，不写死数字）：${pointer.ok ? '在' : '缺'}`);
+  if (!pointer.ok) {
+    for (const reason of pointer.reasons) {
+      console.log(`  [FAIL] ${reason}`);
+      failures.push(reason);
+    }
+  }
   if (claims.length === 0) {
-    const reason = '一处「声称条数」的行都没扫到 —— 守卫已失效（扫描规则坏了，或文档里不再有条数声明）';
-    console.log(`  [FAIL] ${reason}`);
-    failures.push(reason);
-  } else if (currentClaims.length === 0) {
-    const reason = '只扫到历史快照，没有当前口径的条数声明可核对 —— 守卫已失效';
+    // ★ 连历史快照都没有 ⇒ 扫描规则坏了（历史文档里不可能一条都没有）。
+    const reason = '一处「声称条数」的行都没扫到（连历史快照都没有）—— 守卫已失效（扫描规则坏了）';
     console.log(`  [FAIL] ${reason}`);
     failures.push(reason);
   }
@@ -1456,6 +1520,21 @@ function checkDocCounts() {
     }
   }
 
+  // —— README 清单逐名核对（2026-12-13 t23：判据从「数字相等」升级成「逐名一致」）——
+  console.log('');
+  console.log('README 清单对照（README.md / docs/README.zh.md）：');
+  for (const rel of ['README.md', 'docs/README.zh.md']) {
+    const listCheck = checkReadmeList(rel, realList);
+    if (!listCheck.ok) {
+      for (const reason of listCheck.reasons) {
+        console.log(`  [FAIL] ${reason}`);
+        failures.push(reason);
+      }
+      continue;
+    }
+    console.log(`  ${rel}：列了 ${listCheck.listed} 条，与真实清单逐名一致（缺 0 / 多 0）`);
+  }
+
   console.log('');
   if (failures.length) {
     console.log(`结论：不过 —— 文档条数守卫有 ${failures.length} 处对不上（详见上面 [FAIL] 行）`);
@@ -1465,6 +1544,101 @@ function checkDocCounts() {
   return { ok: true, failures };
 }
 
+
+/**
+ * 变异自测（--doc-mutate）：三种「把文档改错」都必须红。
+ *
+ * ★ 2026-12-13（t23）：判据升级成「逐名一致」之后，必须证明它**真的会红** ——
+ *   否则「守卫在」只是句空话。
+ *   ① 把一个**错数字**写回文档（防回潮：数字若又写回来，必须与真实条数一致）
+ *   ② 从 §6.1 表里删掉一行（清单必须与磁盘逐名一致）
+ *   ③ 从 README 清单里删掉一行（同上）
+ *   ★ 注入只在临时副本里做（仓复制一份），真仓一个字不改；跑完即删。
+ */
+function docMutate() {
+  // os / fs / path 都在文件头 import 过了（ESM 里没有 require）。
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-doc-mutate-'));
+  const skip = new Set(['node_modules', '.git', '.agents', '.agent-teams', 'dist', 'build', 'coverage']);
+  const copyDir = (src, dst) => {
+    for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+      if (skip.has(entry.name)) continue;
+      const s = path.join(src, entry.name);
+      const d = path.join(dst, entry.name);
+      if (entry.isDirectory()) { fs.mkdirSync(d, { recursive: true }); copyDir(s, d); }
+      else if (entry.isFile()) fs.copyFileSync(s, d);
+    }
+  };
+  const results = [];
+  try {
+    const repo = path.join(tmp, 'repo');
+    fs.mkdirSync(repo, { recursive: true });
+    copyDir(ROOT, repo);
+    const script = path.join(repo, 'scripts', 'verify-artifact-freshness.mjs');
+    const runGuard = () => spawnSync(process.execPath, [script, '--doc-counts'], { windowsHide: true, encoding: 'utf8', cwd: repo, timeout: 300000 });
+
+    // ① 写回一个错数字
+    {
+      const file = path.join(repo, 'CONTRIBUTING.md');
+      const original = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, original + '\n<!-- 变异注入：写回一个错数字 -->\n自检一共 999 条。\n', 'utf8');
+      const r = runGuard();
+      const out = (r.stdout || '') + (r.stderr || '');
+      results.push({ name: '① 写回一个错数字（999 条）', red: r.status !== 0 && out.includes('[FAIL]'), status: r.status });
+      fs.writeFileSync(file, original, 'utf8');
+    }
+    // ② §6.1 表删一行
+    {
+      const file = path.join(repo, 'docs', 'arch-review.md');
+      const original = fs.readFileSync(file, 'utf8');
+      const lines = original.split(/\r?\n/);
+      const idx = lines.findIndex((line) => /^\|\s*`verify-[^`]+\.(mjs|cjs)`/.test(line));
+      if (idx >= 0) lines.splice(idx, 1);
+      fs.writeFileSync(file, lines.join('\n'), 'utf8');
+      const r = runGuard();
+      const out = (r.stdout || '') + (r.stderr || '');
+      results.push({ name: '② §6.1 表删一行', red: r.status !== 0 && out.includes('少列'), status: r.status });
+      fs.writeFileSync(file, original, 'utf8');
+    }
+    // ③ README 清单删一行
+    {
+      const file = path.join(repo, 'README.md');
+      const original = fs.readFileSync(file, 'utf8');
+      const lines = original.split(/\r?\n/);
+      // ★ 必须删**清单块里面**的那一行：清单块之前的示例里也有 verify-* 命令，
+      //   删那里不影响清单 ⇒ 守卫不该红（实测踩过：第一版删的是块外的行，假绿）。
+      const marker = lines.findIndex((line) => line.includes('To run one on its own'));
+      let fence = marker;
+      while (fence >= 0 && fence < lines.length && !/^\s*```/.test(lines[fence])) fence += 1;
+      let idx = -1;
+      if (fence >= 0 && fence < lines.length) {
+        for (let k = fence + 1; k < lines.length && !/^\s*```/.test(lines[k]); k += 1) {
+          if (/node\s+scripts\/verify-[\w.-]+\.mjs/.test(lines[k])) { idx = k; break; }
+        }
+      }
+      if (idx >= 0) lines.splice(idx, 1);
+      fs.writeFileSync(file, lines.join('\n'), 'utf8');
+      const r = runGuard();
+      const out = (r.stdout || '') + (r.stderr || '');
+      results.push({ name: '③ README 清单删一行', red: r.status !== 0 && out.includes('少列'), status: r.status });
+      fs.writeFileSync(file, original, 'utf8');
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log('== 变异自测：把文档改错，看条数/清单守卫会不会当场变红 ==');
+  let bad = 0;
+  for (const r of results) {
+    console.log(`  [${r.red ? '过' : '不过'}] ${r.name} —— 守卫退出码 ${r.status}`);
+    if (!r.red) bad += 1;
+  }
+  console.log('');
+  if (bad === 0) {
+    console.log(`变异自测：${results.length} 处改坏全部被抓住（每一处都当场变红）。`);
+    process.exit(0);
+  }
+  console.log(`变异自测：${bad}/${results.length} 处改坏没被抓住 —— 守卫漏了。`);
+  process.exit(1);
+}
 
 function main() {
   console.log('== verify-artifact-freshness：产物里的包判定表是不是最新的 ==');
@@ -1483,7 +1657,7 @@ function main() {
   //   设置页会安静地用旧产物。实测踩过一次：index.js 改了、client.js 没重建，
   //   自检全绿而 --check 报过期。
   {
-    const r = spawnSync(process.execPath, [path.join(HERE, 'build-settings-client.mjs'), '--check'], { encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [path.join(HERE, 'build-settings-client.mjs'), '--check'], { windowsHide: true, encoding: 'utf8' });
     if (r.status !== 0) {
       console.log('源码一致性：不过 —— 产物与当前源码不一致（build --check 退出码 ' + r.status + '）');
       const detail = ((r.stderr || '') + (r.stdout || '')).trim();
@@ -1499,7 +1673,7 @@ function main() {
   printDisk(disk);
   console.log('');
 
-  let stale = 0;        // 指纹不同（真过期）
+  let runtimeAhead = 0; // 判定表比产物新（运行期数据，只提示）
   let unverifiable = 0; // 有一边没指纹（没法核对，不是过期）
   let broken = 0;       // 检查本身跑不通
 
@@ -1516,16 +1690,17 @@ function main() {
       console.log('  产物判定表条数：（读不了）');
     }
     const verdict = printArtifact(meta, disk);
-    if (verdict.status === 'stale') stale += 1;
+    if (verdict.status === 'runtime-ahead') runtimeAhead += 1;
     else if (verdict.status === 'unverifiable') unverifiable += 1;
     else if (verdict.status === 'error') broken += 1;
     console.log('');
   }
 
-  if (stale > 0) {
-    console.log(`结论：不过 —— 产物里的包判定表已过期（${stale} 个产物对不上）`);
-    console.log(`修法：${FIX_COMMAND}`);
-    process.exit(1);
+  // ★ t36：判定表比产物新**不判红**（它会随宿主实时重扫而变）。产物过期由上面的「源码一致性」判定。
+  if (runtimeAhead > 0) {
+    console.log(`提示：有 ${runtimeAhead} 个产物的判定表比磁盘旧 —— **不是产物过期，不判红**`);
+    console.log('      判定表是宿主实时重扫出来的；页面运行时会用实时归属覆盖首帧。');
+    console.log(`      想顺手刷新：${FIX_COMMAND}`);
   }
   if (broken > 0) {
     console.log(`结论：不过 —— 检查本身跑不通（${broken} 处读不了），没法证明产物是新的`);
@@ -1537,71 +1712,152 @@ function main() {
     process.exit(0); // ★ 2026-12-08 用户拍板「改成自动数」：文档条数不一致只提醒，不判红
   }
   console.log(docGuard.ok
-    ? '结论：通过 —— 产物里的包判定表是最新的'
+    ? '结论：通过 —— 产物与当前源码一致（确定性判据）'
     : '结论：通过但提醒 —— 产物是最新的；文档里写的自检条数与实际不一致（见上面「文档条数守卫」）');
   process.exit(0); // ★ 2026-12-08 用户拍板「改成自动数」：文档条数不一致只提醒，不判红
 }
 
 /**
- * 自证「真的能报过期」。
+ * 自证「真的能报过期」—— **反向变异**：改一个编译输入而不重建 ⇒ 必须红。
  *
- * 把产物复制到临时目录、把复制件里的指纹改掉一个字符，
- * 用**同一套** decide() 跑：
- *   改坏的副本 → 必须判成 stale（也就是正式跑的时候 exit 非 0）
- *   真产物   → 必须判成不是 stale
- * 只动临时目录里的副本，真产物与磁盘上的判定表一个字都不写。
+ * ★ t36 改法：不再靠「改产物里的指纹」造过期（指纹不同已经不是过期了，
+ *   那是运行期数据新鲜度）。现在**真的改一个编译输入**：
+ *   在临时副本里往 lib/settings-page.js 加一行注释 ⇒ `build --check` 必须 exit 非 0；
+ *   还原后再跑 ⇒ 必须 exit 0。
+ *   只动临时目录里的副本，真仓一个字不改。
  */
 function selftest() {
-  console.log('== verify-artifact-freshness --selftest：证明它真的能报过期 ==');
-  const disk = readDisk();
-  const primary = ARTIFACTS[0].file;
-  const real = readArtifact(primary);
-
-  if (!real.fingerprint) {
-    console.log('产物里没有指纹，没法造「过期」这一档（先跑一次构建把指纹烘进去）');
-    process.exit(1);
-  }
-  if (!disk.fingerprint) {
-    console.log('磁盘上没有指纹，没法造「过期」这一档（先让宿主扫一次判定表）');
-    process.exit(1);
-  }
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-freshness-selftest-'));
-  const copy = path.join(tmpDir, 'client.js');
+  console.log('== verify-artifact-freshness --selftest：改一个编译输入而不重建 ⇒ 必须红 ==');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-freshness-selftest-'));
+  const runCheck = () => spawnSync(process.execPath, [path.join(tmp, 'scripts', 'build-settings-client.mjs'), '--check'], { windowsHide: true, encoding: 'utf8' });
   try {
-    const text = readText(primary);
-    const line = text.split('\n').find((l) => l.trim().startsWith('const __DT_VERDICTS_META__ ='));
-    const pre = '"fingerprint":"';
-    const at = line.indexOf(pre);
-    const brokenLine = line.slice(0, at + pre.length) + 'b' + line.slice(at + pre.length + 1);
-    fs.writeFileSync(copy, text.replace(line, brokenLine), 'utf8');
+    // ① 复制构建需要的输入与产物（不复制整仓：这几个就是全部输入）。
+    for (const rel of [
+      'lib/settings-page.js', 'lib/packages.js', 'lib/official-bundles.js', 'lib/policy.js',
+      'lib/client.js', 'locale/zh.json', 'locale/en.json', 'docs/settings-preview.html',
+      'scripts/build-settings-client.mjs', 'scripts/usage-raw.json',
+    ]) {
+      const from = path.join(ROOT, rel);
+      if (!fs.existsSync(from)) continue;
+      const to = path.join(tmp, rel);
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.copyFileSync(from, to);
+    }
 
-    const tampered = readArtifact(copy);
-    const staleVerdict = decide(disk, tampered);
-    const realVerdict = decide(disk, real);
+    const before = runCheck();
+    console.log('① 副本原样（未改任何输入）→ build --check 退出码 ' + before.status);
+    if (before.status !== 0) {
+      console.log('  说明：副本基线就不是绿的 —— 真实仓库的产物本身就过期了，先跑一次构建再来自证。');
+      console.log(((before.stderr || '') + (before.stdout || '')).trim().slice(0, 800));
+      process.exit(1);
+    }
 
-    console.log(`磁盘指纹：${disk.fingerprint}`);
-    console.log(`真产物指纹：${real.fingerprint}`);
-    console.log(`改坏的副本指纹：${tampered.fingerprint}`);
-    console.log(`改坏的副本判定：${staleVerdict.status}${staleVerdict.reason ? '（' + staleVerdict.reason + '）' : ''}`);
-    console.log(`真产物判定：${realVerdict.status}${realVerdict.reason ? '（' + realVerdict.reason + '）' : ''}`);
+    // ② 真改一个编译输入（加一行注释），不重建 ⇒ 必须红
+    const inputFile = path.join(tmp, 'lib', 'settings-page.js');
+    const original = fs.readFileSync(inputFile, 'utf8');
+    fs.writeFileSync(inputFile, original + '\n// t36 selftest：故意改一个编译输入，不重建\n', 'utf8');
+    const after = runCheck();
+    const afterText = ((after.stderr || '') + (after.stdout || '')).trim();
+    const flagged = after.status !== 0 && afterText.includes('产物过期');
+    console.log('② 改了 lib/settings-page.js 一行、不重建 → build --check 退出码 ' + after.status
+      + '；输出里点名「产物过期」：' + (afterText.includes('产物过期') ? '是' : '否'));
 
-    const ok = staleVerdict.status === 'stale' && realVerdict.status !== 'stale';
+    // ③ 还原 ⇒ 必须回到绿
+    fs.writeFileSync(inputFile, original, 'utf8');
+    const restored = runCheck();
+    console.log('③ 还原后 → build --check 退出码 ' + restored.status);
+
+    const ok = flagged && restored.status === 0;
     console.log(ok
-      ? '结论：通过 —— 改坏的副本被判成过期，真产物被判成不是过期（证明这套判定真的能报过期）'
-      : '结论：不过 —— 判定逻辑没按预期区分「过期」和「没过期」');
+      ? '结论：通过 —— 改一个编译输入不重建会被判成过期；还原后回到绿（判定既能报错、又不是永远绿）'
+      : '结论：不过 —— 判定没按预期区分「改了输入」和「没改」');
     process.exit(ok ? 0 : 1);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
 
-if (process.argv.includes('--doc-counts')) {
+/**
+ * 夹具：**宿主包数 168 vs 173**（真实踩到的那次）⇒ 不许红。
+ *
+ * 造两份 `tool-ownership.json`（verdicts 条数与指纹都不同），分别当「磁盘上的判定表」：
+ *   ① 直接喂给 decide()：两档都必须判成 runtime-ahead（**不许**是 stale / error）；
+ *   ② 端到端：把整份仓库复制到临时目录，用 DSH_HOME 指向夹具目录跑真实脚本 ⇒ 必须 exit 0。
+ * 只动临时目录，真仓与真磁盘一个字节都不碰。
+ */
+function fixtures() {
+  console.log('== verify-artifact-freshness --fixtures：宿主包数 168 vs 173 ⇒ 不许红 ==');
+  const real = readArtifact(ARTIFACTS[0].file);
+  if (!real.exists || real.broken || !real.fingerprint) {
+    console.log('产物不可用（不存在/读不了/没有指纹），没法做夹具 —— 先跑一次 node scripts/build-settings-client.mjs');
+    process.exit(1);
+  }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-freshness-fixtures-'));
+  let allOk = true;
+  try {
+    const cases = [
+      { label: '宿主包数 168', n: 168, fingerprint: 'fixture-fp-168' },
+      { label: '宿主包数 173', n: 173, fingerprint: 'fixture-fp-173' },
+    ];
+    for (const c of cases) {
+      const dir = path.join(tmp, 'home-' + c.n, 'storages', 'dsh-tool-visibility');
+      fs.mkdirSync(dir, { recursive: true });
+      const verdicts = {};
+      for (let i = 0; i < c.n; i += 1) verdicts['pkg_' + i] = i % 3 === 0 ? 'owner' : (i % 3 === 1 ? 'absent' : 'unknown');
+      const payload = { fingerprint: c.fingerprint, scannedAt: new Date().toISOString(), verdicts };
+      const file = path.join(dir, 'tool-ownership.json');
+      fs.writeFileSync(file, JSON.stringify(payload), 'utf8');
+
+      const disk = readDisk(file);
+      const verdict = decide(disk, real);
+      const notRed = verdict.status !== 'stale' && verdict.status !== 'error';
+      console.log(`  ${c.label}：磁盘指纹 ${disk.fingerprint} / 条数 ${disk.count} ⇒ 判定 ${verdict.status}（不判红：${notRed ? '是' : '否'}）`);
+      if (!notRed) allOk = false;
+
+      // 端到端：同一条结论在真实脚本上也必须成立（exit 0）
+      const repoCopy = path.join(tmp, 'repo-' + c.n);
+      fs.cpSync(ROOT, repoCopy, {
+        recursive: true,
+        filter: (src) => !['.git', '.agents', 'node_modules', '.agent-teams'].includes(path.basename(src)),
+      });
+      const r = spawnSync(process.execPath, [path.join(repoCopy, 'scripts', 'verify-artifact-freshness.mjs')], {
+        windowsHide: true, encoding: 'utf8',
+        env: { ...process.env, DSH_HOME: path.join(tmp, 'home-' + c.n) },
+      });
+      console.log(`    端到端（DSH_HOME 指向该夹具）：exit ${r.status}`);
+      if (r.status !== 0) {
+        allOk = false;
+        console.log('    ' + ((r.stdout || '') + (r.stderr || '')).trim().split('\n').slice(-6).join('\n    '));
+      }
+    }
+    console.log(allOk
+      ? '结论：通过 —— 宿主包数从 168 变到 173，这条检查不红（它不再拿宿主实时状态当判据）'
+      : '结论：不过 —— 宿主实时状态还在影响判定');
+    process.exit(allOk ? 0 : 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+if (process.argv.includes('--counts')) {
+  // ★ 只打印那一行（2026-12-13，t23）：文档里要引用的就是它 —— 条数以脚本输出为准。
+  const list = enumerateSelfChecks();
+  const mjs = list.filter((n) => n.endsWith('.mjs')).length;
+  const cjs = list.filter((n) => n.endsWith('.cjs')).length;
+  console.log(`自检条数：${list.length} 条（${mjs} 个 verify-*.mjs + ${cjs} 个 verify-client-load.cjs）`);
+  process.exit(0);
+} else if (process.argv.includes('--doc-mutate')) {
+  // ★ 变异自测（2026-12-13，t23）：证明「条数/清单」这两道守卫真的咬得住。
+  //   三种改坏方式都必须红；注入只在**临时副本**里做，真仓一个字不改。
+  docMutate();
+} else if (process.argv.includes('--doc-counts')) {
   // 只跑文档条数守卫（不碰产物新鲜度那套）。
   // 给「在临时副本上做正向证明」用：把仓库复制到临时目录、改坏副本里的数字，
   // 然后 `node <副本>/scripts/verify-artifact-freshness.mjs --doc-counts` 跑这一条。
   const result = checkDocCounts();
   process.exit(result.ok ? 0 : 1);
+} else if (process.argv.includes('--fixtures')) {
+  fixtures();
 } else if (process.argv.includes('--selftest')) {
   selftest();
 } else {

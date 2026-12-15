@@ -174,9 +174,23 @@ const MUTATIONS = [
   },
   {
     name: 'M2 形状诊断那一行（先判形状、再谈可见性）',
-    needle: '      const shapeBroken = OWN_TOOL_NAMES.has(name) && nestedTool.found;',
-    replacement: '      const shapeBroken = false && nestedTool.found;',
+    // ★ 2026-12-13（t46 / R43-1）：判据改成 `(nestedTool.found || envelopeUnwrapped)` ⇒ needle 同步。
+    needle: '      const shapeBroken = OWN_TOOL_NAMES.has(name) && (nestedTool.found || envelopeUnwrapped);',
+    replacement: '      const shapeBroken = false;',
     expect: '⑥ 形状诊断说清「真正的目标被埋在 arguments 里」 —— 期望 文案里含',
+  },
+  {
+    // ★★★ 2026-12-13（t46 / RC-2026-1213-07）：**这条变异是账本证据**。
+    //   把 `envelopeUnwrapped` 从判据里去掉（退回只看 nestedTool.found）⇒
+    //   「解过封、落点是元工具」那种真机事故形状就没人认了 ⇒ ⑥ 三条当场变红。
+    //   它证明「代理不许用来调元工具」这条判据是**承重件**，不是摆设。
+    name: 'M2b 把「解过封」从形状判据里去掉（RC-2026-1213-07）',
+    needle: '      const shapeBroken = OWN_TOOL_NAMES.has(name) && (nestedTool.found || envelopeUnwrapped);',
+    replacement: '      const shapeBroken = OWN_TOOL_NAMES.has(name) && nestedTool.found;',
+    expect: '⑥ 形状诊断说清「真正的目标被埋在 arguments 里」 —— 期望 文案里含',
+    // ★ 只许 ⑥ 那一族红：别的断言（① 代理闸门 / ⑦ 只读开关等）**不许**跟着红，
+    //   否则证明不了这条变异命中的是形状判据（写法照抄 t46 给 verify-proxy-channel 扩的 notExpect）。
+    notExpect: ['① 代理调用', '⑦ '],
   },
   {
     // ★★ 这条是「把代理闸门收敛成一条逻辑」那一步的**承重件**：
@@ -199,16 +213,21 @@ const MUTATIONS = [
     file: 'lib/packages.js',
     needle: '  return !sel.hiddenTools.has(name);',
     replacement: '  return true;',
-    expect: '可取消（用户存了别的名单 ⇒ 不再被强制常驻） —— 期望 isResident === false',
+    // ★ 2026-12-13（t46）：t35 把「存了别的名单」改成「写进收起名单」口径，断言文案变了 ⇒ expect 同步。
+    //   （旧 expect 匹配不到任何失败行 ⇒ 这条变异一直「抓不住」，等于假阴性。）
+    expect: '可取消（写进收起名单 ⇒ 不再常驻） —— 期望 isResident === false',
   },
   {
     // ★★ 读配置那一行（把存下来的收起名单读进判定）。
     //   改成「读进来就丢掉」⇒ 收起名单失效 ⇒ ④′ 里「收起名单里的工具不常驻」变红。
     name: 'M5 读收起名单那一行（把存下来的收起名单读进判定）',
     file: 'lib/packages.js',
-    needle: '    hiddenTools = toToolNameSet(stored);',
-    replacement: '    hiddenTools = new Set();',
-    expect: '收起名单（hiddenTools）里的工具不常驻 —— 期望 isResident === false',
+    // ★ 2026-12-13（t46）：t35 改写后真实那一行是 `const hiddenTools = toToolNameSet(cfg ? cfg.hiddenTools : undefined);`
+    //   （旧 needle 停留在更早的实现上 ⇒ 这条变异一直「找不到那一行」⇒ 假阴性）。
+    needle: '  const hiddenTools = toToolNameSet(cfg ? cfg.hiddenTools : undefined);',
+    replacement: '  const hiddenTools = new Set();',
+    // ★ 2026-12-13（t46）：同上，断言文案随 t35 改写 ⇒ expect 同步到现行说法。
+    expect: '可取消（写进收起名单 ⇒ 不再常驻） —— 期望 isResident === false',
   },
 ];
 
@@ -227,6 +246,11 @@ function runMutationSelfTest() {
     //   副本里只放 1 个脚本 ⇒ 「数文件」那类断言必然红 ⇒ 副本恒红 ⇒
     //   「抓住变异」这件事跟变异无关（恒红 ⇒ 恒过 = 假绿）。
     fs.cpSync(path.join(repo, 'scripts'), path.join(tmp, 'scripts'), { recursive: true });
+    // ★★ 2026-12-13（t46 / RC-2026-1213-07）：**locale/ 也得拷**。
+    //   `lib/settings-page.js` 会 import `../locale/zh.json`；t35 把文案抽成 locale 文件之后，
+    //   副本里没有这个目录 ⇒ 副本一启动就 ERR_MODULE_NOT_FOUND ⇒ **零变异对照恒红** ⇒
+    //   整轮变异自测变成「恒不过」，一条都证明不了（响亮点：它确实报红了，不是假绿）。
+    fs.cpSync(path.join(repo, 'locale'), path.join(tmp, 'locale'), { recursive: true });
     try {
       fs.cpSync(path.join(repo, 'package.json'), path.join(tmp, 'package.json'));
     } catch { /* 有没有都行（读版本号那步） */ }
@@ -247,7 +271,7 @@ function runMutationSelfTest() {
     const runCopy = () => spawnSync(
       process.execPath,
       [path.join(tmp, 'scripts', 'verify-lock-scope.mjs')],
-      { encoding: 'utf8', cwd: tmp, maxBuffer: 32 * 1024 * 1024 },
+      { windowsHide: true, encoding: 'utf8', cwd: tmp, maxBuffer: 32 * 1024 * 1024 },
     );
 
     /** 挑出失败行（不用正则 ⇒ 不用跟引号/转义较劲）。 */
@@ -283,7 +307,15 @@ function runMutationSelfTest() {
       const run = runCopy();
       const out = `${run.stdout ?? ''}${run.stderr ?? ''}`;
       const failLines = failLinesOf(out);
-      const red = run.status !== 0 && failLines.some((line) => line.includes(m.expect));
+      // ★ 2026-12-13（t46）：可选的 notExpect —— 「这些断言**不许**变红」。
+      //   为什么需要：有些变异会让一堆无关断言一起红，那就证明不了它命中的是目标那条。
+      const failText = failLines.join('\n');
+      const absentMissing = (m.notExpect || []).filter((tag) => failText.includes(tag));
+      const red = run.status !== 0 && failLines.some((line) => line.includes(m.expect))
+        && absentMissing.length === 0;
+      if (absentMissing.length) {
+        console.log(`      ✗ 这些断言本该**不变红**，却也红了：${absentMissing.join(' / ')}`);
+      }
       console.log(`  [${red ? '过' : '不过'}] ${m.name} —— 弄坏 ${rel} 那一行后，自检退出码 ${run.status}`);
       for (const line of failLines) console.log(`      ${line.trim()}`);
       if (!red) bad += 1;

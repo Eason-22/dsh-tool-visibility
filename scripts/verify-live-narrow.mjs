@@ -11,6 +11,16 @@
  *   （活文件只读一次），再用这份稳定副本做断言 —— 断言阶段不再碰活文件。
  *   归档用「最长的可解前缀」解码：宿主正写到半个帧上时，前半份照样能用。
  *
+ * ★★ 「收窄后的表」是**认**出来的，不是猜的（2026-12-13，t3）：
+ *   归档里既有「收窄后的表」，也有「收窄被撤销后的全量表」，而两者的工具数可能**巧合同数**
+ *   （真机读数：收窄后的 universe 117 与全量表 117 **不是同一个集合** ——
+ *   表多 send_message/subagent、表缺两个元工具）⇒ 靠「工具数 < 150」认表必然认错，
+ *   认错就误判成「元工具被收掉了」（假红，详见
+ *   docs/measurements/2026-12-13-元工具对照实验.md §4.4）。
+ *   ⇒ 本脚本改成**认表**：拿 runtime.json 的收窄指纹（protectBreakdown.visible / collectible），
+ *   「收窄生效的表里不含任何待收起的工具名」就是认表依据；认不到就**跳过并说明**
+ *   （不拿猜的表判红），理由原样打印出来。
+ *
  * 用法：node plugins/dsh-tool-visibility/scripts/verify-live-narrow.mjs [--quiet]
  */
 
@@ -24,6 +34,7 @@ import { fileURLToPath } from 'node:url';
 
 import { META_TOOLS, isMainAgent, mainAgentHiddenToolNames, plainConfig } from '../lib/index.js';
 import { normalizeConfig } from '../lib/policy.js';
+import { computeSourceFingerprint } from '../lib/diagnostics.js';
 
 const QUIET = process.argv.includes('--quiet');
 const say = (line = '') => { if (!QUIET) console.log(line); };
@@ -37,6 +48,61 @@ const check = (ok, label, detail) => {
 
 const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
 const DATA_DIR = process.env.DSH_TOOL_VISIBILITY_DIR || path.join(DSH_HOME, 'storages', 'dsh-tool-visibility');
+
+/* ══════════════════════════════════════════════════════════════════════
+ * ★★ 2026-12-13（t44）：**前置核对 —— 宿主跑的是不是当前这份字节**
+ *
+ * 为什么必须在最前面：profile 用 link: 指向源码，但插件模块是**进程启动时加载**的。
+ * 改完源码不重启 ⇒ 宿主还在跑旧模块 ⇒ 下面所有读数都是**旧字节**的证据，
+ * 而两边都不报错（t41 复审就这样发现 R41-2：宿主 08:11:46Z 加载、t40 提交 09:29Z）。
+ *
+ * 判据：插件**自己算**的当前指纹（lib/diagnostics.js: computeSourceFingerprint）
+ *       vs 宿主落盘的那份（boot.json / runtime.json 的 diagnose.sourceFingerprint）。
+ *   · 不一致       ⇒ **判红**，并说「宿主还在跑旧字节（落盘 X ≠ 当前 Y），请重启」
+ *   · 落盘没指纹   ⇒ 打印提醒后继续（本脚本同时是一条自检，跑在隔离 DSH_HOME 里
+ *                    永远没有宿主写入；在这里判红会把整条自检链带成恒红 ⇒ 判据作废）
+ * ══════════════════════════════════════════════════════════════════════ */
+const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+{
+  const currentFingerprint = computeSourceFingerprint(PLUGIN_ROOT);
+  const rows = [];
+  for (const name of ['boot.json', 'runtime.json']) {
+    const row = { name, exists: false, fingerprint: null, loadedAt: null, instanceId: null };
+    try {
+      const file = path.join(DATA_DIR, name);
+      if (fs.existsSync(file)) {
+        const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const diag = parsed?.diagnose && typeof parsed.diagnose === 'object' ? parsed.diagnose : {};
+        row.exists = true;
+        row.fingerprint = typeof diag.sourceFingerprint === 'string' ? diag.sourceFingerprint : null;
+        row.loadedAt = typeof diag.loadedAt === 'string' ? diag.loadedAt : null;
+        row.instanceId = typeof diag.instanceId === 'string' ? diag.instanceId : null;
+      }
+    } catch { /* 读不了就按「没有」处理，后面会说明 */ }
+    rows.push(row);
+  }
+  say(`当前源码指纹：${currentFingerprint}`);
+  for (const row of rows) {
+    const stateLabel = row.fingerprint
+      ? (row.fingerprint === currentFingerprint ? '（一致）' : '（**不一致**）')
+      : (row.exists ? '（没有 sourceFingerprint —— 宿主跑的是旧版本）' : '（文件不存在）');
+    const loaded = row.loadedAt ? '　加载于 ' + row.loadedAt : '';
+    const inst = row.instanceId ? '　实例 ' + row.instanceId : '';
+    say(`  ${row.name}：${row.fingerprint ?? '—'}${stateLabel}${loaded}${inst}`);
+  }
+  const mismatched = rows.filter((row) => row.fingerprint && row.fingerprint !== currentFingerprint);
+  if (mismatched.length) {
+    for (const row of mismatched) {
+      say(`【不过】宿主还在跑旧字节（落盘 ${row.fingerprint} ≠ 当前 ${currentFingerprint}），请重启`);
+    }
+    say('结论：不过 —— 字节身份对不上：下面的读数不能当作当前代码的证据。');
+    process.exit(1);
+  }
+  if (!rows.some((row) => row.fingerprint)) {
+    say('  （提醒：没有落盘指纹 —— 宿主还没重启过；下面的读数无法绑定到某一份字节）');
+  }
+  say();
+}
 
 /** 保护名单：从 lib/policy.js 的导出取，避免两份真相 */
 async function loadProtectNames() {
@@ -207,6 +273,13 @@ function collectHeaders(text) {
   //   宿主自己拒收的那几个名字（生产代码靠宿主报错认出来的）有时根本不出现在请求头里，
   //   那时不强求它们必须留下。
   const everSeen = new Set();
+  // ★ tables：**全部**候选工具表（带时间），供「认表」用（见 pickNarrowedTable）。
+  //   ★ 为什么不能只留「最后一条」：最后一条可能是**收窄被撤销后**的全量表 ——
+  //     拿它当「收窄后的表」去断言「元工具还在不在」⇒ 必然误判（真机踩过：
+  //     全量表 117 个与收窄后的 universe 117 个**巧合同数但不是同一个集合** ——
+  //     表多 send_message/subagent、表缺两个元工具）。
+  //     详见 docs/measurements/2026-12-13-元工具对照实验.md §4.4。
+  const tables = [];
   for (const line of text.split('\n')) {
     if (!line.includes('"request/header"')) continue;
     try {
@@ -218,11 +291,114 @@ function collectHeaders(text) {
       const names = tools.map((tool) => tool.name);
       for (const name of names) everSeen.add(name);
       latest = names;
+      tables.push({
+        time: typeof event.time === 'number' ? event.time : null,
+        reason: typeof event?.data?.reason === 'string' ? event.data.reason : null,
+        names,
+      });
       // 未收窄时的工具表通常有一两百个；用它当「原本存在哪些工具」的基准
       if (names.length > 150) baseline = names;
     } catch { /* 跳过坏行 */ }
   }
-  return { latest, baseline, everSeen: [...everSeen] };
+  return { latest, baseline, everSeen: [...everSeen], tables };
+}
+
+/**
+ * 从 runtime.json 的读数里算出「收窄指纹」——用来**认表**（不许猜表）。
+ *
+ * ★ 为什么必须有指纹：归档里的 request/header 既有「收窄后的表」，也有「收窄撤销后的全量表」。
+ *   两者的**工具数可能巧合地相等**（真机读数：universe 117 与全量表 117 不是同一个集合），
+ *   靠「工具数 < 150」这种间接判据认表必然认错 ⇒ 认错就误判成「元工具被收掉了」。
+ *   ⇒ 认表只认**名字**：收窄生效的表里**不该有**任何「待收起」的名字（collectible）。
+ *
+ * ★ 数据来源是插件自己写的读数（runtime.json → diagnose.protectBreakdown）——
+ *   不是另造口径：生产代码算的那份「谁该看得见、谁该被收起」就是判据。
+ *
+ * @param {object} diag runtime.json 的 diagnose
+ * @returns {{visible: string[], collectible: string[], visibleCount: number|null,
+ *            totalCount: number|null, at: string|null, hasFingerprint: boolean}}
+ */
+function narrowingFingerprint(diag) {
+  const pb = diag?.protectBreakdown ?? null;
+  const visible = Array.isArray(pb?.visible) ? pb.visible.filter((n) => typeof n === 'string') : [];
+  const collectible = Array.isArray(pb?.collectible) ? pb.collectible.filter((n) => typeof n === 'string') : [];
+  return {
+    visible,
+    collectible,
+    visibleCount: typeof diag?.keptCount === 'number' ? diag.keptCount : null,
+    totalCount: typeof pb?.total === 'number' ? pb.total : null,
+    at: typeof pb?.at === 'string' ? pb.at : null,
+    hasFingerprint: visible.length > 0 || collectible.length > 0,
+  };
+}
+
+/**
+ * 从候选表里挑出**与收窄状态匹配**的那一张（认表，不猜表）。
+ *
+ * ★ 判据（只认名字，不认数量）：
+ *   ① 收窄生效的表里**不该有**任何「待收起」的名字（fingerprint.collectible）——
+ *      这条直接认「这张表是收窄之后才产生的」；
+ *   ② 在满足 ① 的表里，优先挑**含全**插件算出来的可见名单（fingerprint.visible）的那张。
+ *
+ * ★ 拿不到就返回 null（调用方按「跳过并说明」处理）——
+ *   **不许**退回去拿「最后一条」：那正是把全量表当收窄表的误判来源。
+ *
+ * @param {Array<{time: number|null, names: string[]}>} candidates
+ * @param {object} fingerprint
+ * @returns {{table: object|null, reason: string|null}}
+ */
+function pickNarrowedTable(candidates, fingerprint) {
+  if (!Array.isArray(candidates) || candidates.length === 0) {
+    return { table: null, reason: '归档里没有候选工具表（没有 request/header）' };
+  }
+  if (!fingerprint?.hasFingerprint) {
+    return { table: null, reason: 'runtime.json 里没有收窄指纹（protectBreakdown 缺失 ⇒ 判定层没跑，无从认表）' };
+  }
+  const collectible = fingerprint.collectible ?? [];
+  const visible = fingerprint.visible ?? [];
+  const matching = [];
+  for (const cand of candidates) {
+    const set = new Set(cand.names ?? []);
+    // ★ ① 这张表里还有「待收起」的名字 ⇒ 它是**没收窄**（或收窄被撤销）的表 ⇒ 跳过。
+    if (collectible.length > 0 && collectible.some((name) => set.has(name))) continue;
+    matching.push(cand);
+  }
+  if (matching.length === 0) {
+    return {
+      table: null,
+      reason: `归档里 ${candidates.length} 张工具表没有一张与收窄状态匹配（每张都还带着待收起的工具）`,
+    };
+  }
+  // ★ ② 在认得出的表里挑**最新**且含全可见名单的那张；没有就挑最新的一张。
+  const full = [...matching].reverse()
+    .find((cand) => visible.every((name) => (cand.names ?? []).includes(name)));
+  return { table: full ?? matching[matching.length - 1], reason: null };
+}
+
+/**
+ * 拿「观测到的那张表」判一条断言（所有跟模型工具表有关的断言共用这一条口径）。
+ *
+ * ★ 三种情形，一个口径（不许一处判红、一处放过）：
+ *   ① 认到表 ⇒ 按表判：**缺了就红**；
+ *   ② 归档里连一张 request/header 都没有 ⇒ 红（读不到 ≠ 没问题）；
+ *   ③ 有表、但认不出哪张是「收窄后的」⇒ **跳过并说明**（不拿猜的表判红）。
+ *
+ * @param {string} label 断言名
+ * @param {string[]} missing 缺的那些名字
+ * @param {string} okDetail 全在时的说明
+ * @param {{matched: object|null, candidates: number, reason: string|null}} ctx
+ */
+function judgeObservedTable(label, missing, okDetail, ctx) {
+  if (ctx.matched) {
+    check(missing.length === 0, label,
+      missing.length === 0 ? okDetail : `少了 ${missing.length} 个：${missing.join('、')}`);
+    return;
+  }
+  if (!ctx.candidates) {
+    check(false, label, '归档里没有 request/header ⇒ 观测不到模型工具表（读不到 ≠ 没问题）');
+    return;
+  }
+  check(true, label, `（跳过：${ctx.reason} —— 认不到「收窄后的表」就不判红）`);
 }
 
 /**
@@ -421,6 +597,15 @@ if (sessionSnapshot?.truncated) {
 }
 const headers = picked.headers;
 const toolNames = headers?.latest ?? null;
+// ★ 认表（不猜表）：从**全部**候选表里挑出「与收窄状态匹配」的那张。
+//   ★ 为什么不能拿「最新一条」当「收窄后的表」：最新那条可能是**收窄被撤销后**的全量表
+//     （真机踩过：117 个的全量表与收窄后的 universe 117 个**巧合同数但不是同一个集合**
+//     ⇒ 表多 send_message/subagent、表缺两个元工具 ⇒ 拿它断言必然假红）。
+//     详见 docs/measurements/2026-12-13-元工具对照实验.md §4.4。
+const fingerprint = narrowingFingerprint(diag);
+const matched = pickNarrowedTable(headers?.tables ?? [], fingerprint);
+const matchedTable = matched.table;
+const matchReason = matched.reason;
 if (!toolNames) {
   check(false, '能读到最近的请求头工具表', picked.reason ?? (sessionFile ? '归档里没有 request/header' : '找不到会话归档'));
 } else {
@@ -428,7 +613,16 @@ if (!toolNames) {
   say(`  会话：${path.basename(path.dirname(sessionFile))}`
     + `（${picked.isMainAgent ? '主代理会话' : '非主代理会话'}；第 ${picked.scanned} 个候选里有请求头的；本机共 ${picked.total} 个会话归档）`);
   say(`  当前请求头工具数：${toolNames.length}${baselineNames ? `（收窄前同一会话是 ${baselineNames.length}）` : ''}`);
-  check(toolNames.length < 150, '工具表已被收窄（远小于未收窄时的一百多个）', `${toolNames.length} 个`);
+  say(`  与收窄状态匹配的工具表：${matchedTable ? `${matchedTable.names.length} 个（认表依据：表里不含任何「待收起」的工具名）` : `（没认到 —— ${matchReason}）`}`);
+  // ★ 「收窄后的表」只看**认出来的那张**（认不到就跳过并说明，不拿猜的表判红）。
+  //   ★ 判据用**相对量**（比收窄前的小 / 比 universe 小），不用「< 150」这种写死的数：
+  //   117 既是收窄后的数也是全量数（真机读数），写死的门槛会把全量表当收窄后的表。
+  const shrinkRef = baselineNames ? baselineNames.length : fingerprint.totalCount;
+  check(matchedTable ? (shrinkRef ? matchedTable.names.length < shrinkRef : matchedTable.names.length < 150) : true,
+    '工具表已被收窄（比收窄前的小）',
+    matchedTable
+      ? `${matchedTable.names.length} 个${shrinkRef ? `（收窄前是 ${shrinkRef} 个）` : ''}`
+      : `（跳过：${matchReason}）`);
 
   // ★ 方向一：主代理隐藏名单里的工具，对主代理就该看不见 ——
   //   「隐藏」是**另一种语义**（只对主代理收起、子代理保留），与「勾选决定常驻」无关。
@@ -458,6 +652,10 @@ if (!toolNames) {
   } else if (!picked.isMainAgent) {
     check(false, '主代理隐藏名单里的工具确实不在主代理表里',
       `只读开关开着，但挑到的不是主代理会话（${picked.reason ?? '没挑到主代理会话'}）⇒ 无法核实`);
+  } else if (!matchedTable) {
+    // ★ 认不到「收窄后的表」⇒ 无从核实 ⇒ 跳过并说明（不拿猜的表判红）。
+    check(true, '主代理隐藏名单里的工具确实不在主代理表里',
+      `（跳过：${matchReason}）`);
   } else if (!baselineNames) {
     check(true, '主代理隐藏名单检查', '（归档里找不到未收窄的基准表，此项跳过）');
   } else {
@@ -467,7 +665,7 @@ if (!toolNames) {
 
     // 主代理隐藏名单里的工具，对主代理就该看不见 —— 还在表里说明隐藏失效了
     const shouldHide = existedBefore.filter((name) => hiddenSet.has(name));
-    const stillVisible = shouldHide.filter((name) => toolNames.includes(name));
+    const stillVisible = shouldHide.filter((name) => matchedTable.names.includes(name));
     check(stillVisible.length === 0,
       '主代理隐藏名单里的工具确实不在主代理表里',
       stillVisible.length === 0
@@ -495,28 +693,54 @@ if (!toolNames) {
 //     本插件元工具取 lib/index.js 导出的 META_TOOLS，
 //     宿主拒收的那几个取 runtime.json 的读数；
 //     生产改了元工具的名字、或宿主换了保留名，这条自检自动跟上。
-//   ★ 这一段**故意放在 if/else 外面**：工具表读不到时也照样判
-//     （读不到 ≠ 没问题；旧口径在这里会「跳过」，等于放过）。
+//   ★ 这一段**故意放在 if/else 外面**：不管上面读到的是哪张会话的表，这里都判一次。
+//   ★★ 观测对象是「**与收窄状态匹配的那张表**」（见 pickNarrowedTable），
+//     **不是「最新一条」**：最新那条可能是收窄被撤销后的全量表 ⇒ 拿它判必然假红
+//     （真机踩过：117 个的全量表 vs 收窄后的 universe 117 个，巧合同数但集合不同）。
+//     ★ 认不到那张表时**跳过并说明**（不判红）：判据没放宽 ——
+//       我们只是不再因为「读错表」而红；理由会原样打印出来。
 const structuralNames = [...META_TOOLS];
 //   宿主自己拒收的那几个名字：宿主表里本来就没有它们 ⇒ 不强求
 //   （不能要求宿主造一个不存在的工具）。判据：这个会话的请求头里**出现过**它。
 const everSeen = new Set(headers?.everSeen ?? []);
 const hostRejected = Array.isArray(diag.restrictRejectedNames) ? diag.restrictRejectedNames : [];
 const mustStay = [...structuralNames, ...hostRejected.filter((name) => everSeen.has(name))];
-const observed = new Set(toolNames ?? []);
+// ★ 观测：**与收窄状态匹配**的那张表里有哪些工具名。
+let observedNames = [];
+if (matchedTable) {
+  // ★ 变异靶子（M3）：注释掉这一行 ⇒ 观测到的工具表变空 ⇒ 下面「元工具必须在模型工具表里」
+  //   与「结构上不可收的那几个」两条断言必须当场变红。
+  observedNames = matchedTable.names ?? [];
+}
+const observed = new Set(observedNames);
 const missingStructural = mustStay.filter((name) => !observed.has(name));
-check(missingStructural.length === 0,
-  '结构上不可收的那几个（本插件元工具 + 宿主自己拒收的）收窄后一个不少',
-  missingStructural.length === 0
-    ? `${mustStay.length} 个全在：${mustStay.join('、')}`
-    : `少了 ${missingStructural.length} 个：${missingStructural.join('、')}`);
+const candidateCount = (headers?.tables ?? []).length;
+judgeObservedTable('结构上不可收的那几个（本插件元工具 + 宿主自己拒收的）收窄后一个不少',
+  missingStructural,
+  `${mustStay.length} 个全在：${mustStay.join('、')}`,
+  { matched: matchedTable, candidates: candidateCount, reason: matchReason });
+
+// ★★★ 回归断言（2026-12-13，t3）：元工具必须在模型工具表里 ★★★
+//   ★ 为什么单列一条：元工具是「被收起工具的**唯一通路**」——模型看不见 read/pwsh 时，
+//     只能靠 tool_visibility_invoke 代理调用它们。元工具不在表里 ⇒ 模型连代理入口都没有
+//     ⇒ 整个会话没有任何通路（这是真机踩过的最严重形态）。
+//   ★ 期望集合从生产代码取（lib/index.js 导出的 META_TOOLS），不写死任何工具名。
+//   ★ 观测对象同上：认出来的那张「与收窄状态匹配」的表；认不到 ⇒ 跳过并说明。
+const missingMeta = META_TOOLS.filter((name) => !observed.has(name));
+judgeObservedTable('元工具必须在模型工具表里',
+  missingMeta,
+  `${META_TOOLS.length} 个全在：${META_TOOLS.join('、')}`,
+  { matched: matchedTable, candidates: candidateCount, reason: matchReason });
 
 //   保护名单里的宿主原生工具**被收走是正常的**（不勾就不保护）——
 //   这里只做记录，不判红（判红的是上面那条：结构上不可收的一个都不能少）。
-const collapsedHostTools = protectNames.filter((name) => !observed.has(name));
-if (collapsedHostTools.length) {
-  say(`  （信息）保护名单里的 ${collapsedHostTools.length} 个宿主原生工具没留在表里：`
-    + `${collapsedHostTools.join('、')} —— 新口径下这是**正常**的（不勾就不保护）`);
+//   ★ 只有**认到表**时才记（认不到时 observed 是空集 ⇒ 记出来会变成一句误导的话）。
+if (matchedTable) {
+  const collapsedHostTools = protectNames.filter((name) => !observed.has(name));
+  if (collapsedHostTools.length) {
+    say(`  （信息）保护名单里的 ${collapsedHostTools.length} 个宿主原生工具没留在表里：`
+      + `${collapsedHostTools.join('、')} —— 新口径下这是**正常**的（不勾就不保护）`);
+  }
 }
 say();
 
@@ -552,6 +776,15 @@ const MUTATIONS = [
     comment: '  /* 变异：这一行已删 */',
     expect: '主代理隐藏名单',
   },
+  {
+    // ★ 这条守的是「元工具真的在模型工具表里」：把观测那一行注释掉 ⇒ 观测到的表变空
+    //   ⇒ 「元工具必须在模型工具表里」当场变红（不许因为「没观测到」就当过）。
+    //   ★ 注释文本里**不许出现**被检查的标识符（本仓踩过两次的坑）。
+    name: 'M3 观测匹配表工具名那一行（元工具断言）',
+    needle: '  observedNames = matchedTable.names ?? [];',
+    comment: '  /* 变异：这一行已删 */',
+    expect: '元工具必须在模型工具表里',
+  },
 ];
 
 /**
@@ -584,7 +817,7 @@ async function runMutationSelfTest() {
         continue;
       }
       fs.writeFileSync(target, orig.slice(0, idx) + m.comment + orig.slice(idx + m.needle.length));
-      const run = spawnSync(process.execPath, [target], { encoding: 'utf8', cwd: repo });
+      const run = spawnSync(process.execPath, [target], { windowsHide: true, encoding: 'utf8', cwd: repo });
       const out = `${run.stdout ?? ''}${run.stderr ?? ''}`;
       const red = run.status !== 0 && out.includes('[不过]') && out.includes(m.expect);
       console.log(`  [${red ? '过' : '不过'}] ${m.name} —— 注释掉那一行后，自检退出码 ${run.status}`);

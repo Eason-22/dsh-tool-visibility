@@ -282,7 +282,7 @@ export function loadHostFacts() {
       '--out', mdPath,
       '--node-modules', path.join(profileDir(), 'node_modules'),
       '--dsh-home', dshHome(),
-    ], { stdio: 'ignore' });
+    ], { windowsHide: true, stdio: 'ignore' });
     raw = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

@@ -1,6 +1,6 @@
 {
   "name": "dsh-tool-visibility",
-  "version": "0.1.3",
+  "version": "0.1.6",
   "type": "module",
   "description": "DSH plugin that narrows the tool list your model sees down to the tools you tick in the settings page, cutting per-turn token cost while every hidden tool stays callable through the tool_visibility_invoke proxy.",
   "license": "MIT",
@@ -29,13 +29,14 @@
     "locale",
     "cordis.patch.yml",
     "README.md",
-    "CHANGELOG.md",
-    "docs"
+    "CHANGELOG.md"
   ],
   "scripts": {
     "test": "node scripts/run-all-checks.mjs",
     "build": "node scripts/build-settings-client.mjs",
-    "build:check": "node scripts/build-settings-client.mjs --check"
+    "build:check": "node scripts/build-settings-client.mjs --check",
+    "verify:phase-removal": "node scripts/verify-phase-removal.mjs",
+    "verify:artifact-freshness": "node scripts/verify-artifact-freshness.mjs"
   },
   "dsh": {
     "bundle": {
@@ -53,7 +54,7 @@
     }
   },
   "engines": {
-    "node": ">=22",
-    "dsh": ">=0.2.2-0 <0.3.0"
+    "node": ">=24.9.0",
+    "dsh": ">=0.2.2-0 <0.3.0 || >=0.2.3-0 <0.3.0 || >=0.3.0-0 <0.4.0"
   }
 }

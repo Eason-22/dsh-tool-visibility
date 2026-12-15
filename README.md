@@ -2,9 +2,9 @@
 
 [中文](docs/README.zh.md) | **English**
 
-Current version: 0.1.3
+Current version: 0.1.6
 
-Requires DeepSeek Harness 0.2.2 or newer. Before answering any web request the plugin asks the host one question — "is this request allowed through?" — and that admission gate only exists from 0.2.2. On an older host the routes refuse every request (refuse rather than let through). The declared range is 0.2.2 up to, but not including, 0.3.0 — the authoritative value is `engines.dsh` in `package.json`.
+Requires DeepSeek Harness 0.2.2 or newer. Two host lines are supported: on 0.2.x the plugin reads the tool table through `tools.view()`, on 0.3.x through the registry (`getAll()` / `get()`) — it picks the line from the interfaces that exist, never from a version number. Before answering any web request the plugin asks the host one question — "is this request allowed through?" — and that admission gate only exists from 0.2.2. On an older host the routes refuse every request (refuse rather than let through). The declared range is 0.2.2 up to, but not including, 0.4.0 — the authoritative value is `engines.dsh` in `package.json`. **0.1.4 is the last release verified against the 0.2.x line on a real machine; 0.1.5 onward supports 0.3.x only.**
 
 > In one sentence: **hide the tools you rarely use from the model's view to save tokens, and pull any of them back with a single call when you need it.**
 
@@ -116,6 +116,23 @@ node scripts/audit-tools.mjs --dry-run       # only show the table, do not write
 The output lands in `<DSH_HOME>/storages/dsh-tool-visibility/policy.json`, which the plugin reads at startup (**only for display**). **Re-run it every one or two weeks** — the statistics go stale after new tools are installed, and the statistics freshness shows up in `runtime.json`.
 
 > Why there is **no** profile subdirectory here: the host process has no reliable `DSH_PROFILE`, so the stats script and the plugin each built their own profile directory and could not read each other's files (this plugin hit exactly that in v0.1.0: the script wrote one path, the plugin read another). Both sides now use the same absolute path, so that kind of silent mismatch cannot happen.
+
+### The tool list is the host's **complete registry** (2026-12-14)
+
+The list the settings page shows is **the host's complete tool registry**, read across **every live session scope** — not just the one session the route happens to borrow:
+
+- The host keeps its tools in **layers**: a **global layer** (what your profile plugins register) plus a **session layer** (the host's own `read` / `pwsh` / `terminal_*` / `job_*` / `present` …, which **only that session has**).
+- Borrowing a **subagent** session therefore only ever shows the global layer. The host's session-layer tools were **missing from the page altogether** — you could not search for them, could not tick them, and the stats page even labelled them **"removed"**. Measured on this machine: **114** names on the page vs **147** in the host's registry ⇒ **33 tools invisible** (`pwsh`, `read`, `present`, `job_*`, `terminal_*`, `web_search`, …).
+- The page now reads **all live sessions' scopes** plus the global directory ⇒ the list **is** the host's complete registry, name for name.
+
+Two different things live in two different fields — they are never mixed:
+
+| What | Field | What it answers |
+| --- | --- | --- |
+| **Complete registry** — everything the host has registered right now | `ownership.hostToolNames` | "Does the host still have this tool?" ⇒ the **"removed"** badge |
+| **Visible set** — what the host still hands out after narrowing | `ownership.visibleToolNames` | "Can the model see it right now?" |
+
+**Hidden is not removed.** A tool the host still has is never labelled "removed", whether or not you narrowed it away. `scripts/verify-settings-route.mjs` pins both halves: the list must contain everything in the registry (including tools that only exist in another session's scope), and the "removed" badge must be judged by the registry — the mutation self-test (`node scripts/verify-settings-route.mjs --mutate`) breaks each half on purpose and has to go red.
 
 ## Where the tools and packages come from (stop guessing, and stop building mapping tables)
 
@@ -235,7 +252,7 @@ Apart from these three, every other tool is yours to tick or untick freely.
 
 ## Self-checks
 
-There are now **52** self-checks under `scripts/` (51 `verify-*.mjs` + 1 `verify-client-load.cjs`), and one command runs them all:
+All self-checks under `scripts/` run with one command — **the count comes from the script itself** (`node scripts/verify-artifact-freshness.mjs --counts`), never from a number written here:
 
 ```bash
 node scripts/run-all-checks.mjs            # run them all, report pass/fail per script, print the total at the end
@@ -244,7 +261,7 @@ node scripts/run-all-checks.mjs --verbose  # also print each script's output
 
 Any script with a non-zero exit code means it did not pass. **The rule: when `verify-host-link` does not pass, you may not claim "the change took effect"** — that means the host is running a different copy.
 
-To run one on its own (the 52 below are the real contents of `ls scripts/verify-*`, one for one with the files in the repository):
+To run one on its own (the list below is the real contents of `ls scripts/verify-*`, one for one with the files in the repository — a guard checks that name by name):
 
 ```bash
 node scripts/verify-artifact-freshness.mjs        # the package verdict table baked into the artifact lib/client.js must be detected when stale
@@ -254,6 +271,8 @@ node scripts/verify-ci-failure-summary.mjs        # when CI fails, the failure t
 node scripts/verify-client-load.cjs               # the browser-side artifact lib/client.js loads
 node scripts/verify-config-schema.mjs             # guards the trap "the plugin must declare a Config to the host"
 node scripts/verify-default-all-resident.mjs      # the factory default must be "all tools resident", and the narrow list must be discoverable
+node scripts/verify-diagnostics-contract.mjs     # diagnostics-field contract: every key a reader touches must be in the contract; no silent defaults (?? 0); reading the wrong source section goes red
+node scripts/verify-display-order.mjs            # the settings page's display-order snapshot: opening reads the persisted copy (never recomputes, never writes); "Statistics"/"Save" recompute + persist; a data refresh never reorders
 node scripts/verify-host-link.mjs                 # the host loads a symlink and that copy's hash matches the repo (precondition for "changes take effect")
 node scripts/verify-host-restrict-report.mjs      # the "host refuses to narrow" path and the legacy-field read-time migration: one name that cannot be narrowed must not drag down the whole narrowing
 node scripts/verify-host-table-epoch.mjs          # the host tool table "epoch rule" (never take a sub-agent's narrow table as authoritative)
@@ -264,6 +283,7 @@ node scripts/verify-live-narrow.mjs               # real-machine narrowing evide
 node scripts/verify-lock-ask-user-question.mjs     # "ask_user_question is locked": the lock beats the user's list, the settings page greys it out
 node scripts/verify-lock-scope.mjs                # "lock scope": the lock is exactly 3 (the two meta tools + ask_user_question); edit / write / todo_write / skill are not locked
 node scripts/verify-main-agent-default.mjs         # "main agent read-only" is off by default: the main agent sees edit / write directly, and the toggle is still there
+node scripts/verify-no-local-paths.mjs           # no local absolute paths / usernames / ports / profile names in the repo scripts (this plugin ships to a market)
 node scripts/verify-narrow.mjs                    # narrowing self-check: verified on the path that actually takes effect
 node scripts/verify-ownership-live.mjs            # "dead mapping" self-check (guards against a stale mapping table)
 node scripts/verify-ownership-scope.mjs           # the ownership table must use the host's full tool table (reading rule)
@@ -279,16 +299,22 @@ node scripts/verify-protect-list.mjs              # no dead names in the protect
 node scripts/verify-protect.mjs                   # self-check for the protect list's diagnostics breakdown
 node scripts/verify-proxy-channel.mjs             # the "proxy channel" regression guard (the proxy must not lock itself out)
 node scripts/verify-realtime-restrict.mjs         # when the plugin is enabled/disabled at runtime, the narrowing criterion keeps up
+node scripts/verify-rename-inference.mjs          # rename inference: same package 1-out-1-in counts as a rename (the new name inherits the old state); anything ambiguous is never guessed
+node scripts/verify-resident-consistency.mjs      # the settings page and the judgement layer agree tool-by-tool (0 divergence)
 node scripts/verify-removed-tools.mjs             # deleted tools (tool_search / tool_visibility_search / tool_visibility_inspect) really are not registered
 node scripts/verify-route-admit.mjs               # the host admission gate: a request with no session is refused and nothing is written; no gate at all means 503; removing the gate turns these red
 node scripts/verify-route-guard.mjs              # the host-side route's "tool name validation" self-check
+node scripts/verify-root-cause-ledger.mjs         # root-cause ledger: every RC-id cited in the code must exist in the ledger, and its evidence file must exist
 node scripts/verify-save-fallback.mjs             # the local fallback config.json can be saved and read back
 node scripts/verify-save-guard.mjs                # save guard self-check
 node scripts/verify-save-reason.mjs               # when saving fails, the reason says which link broke
+node scripts/verify-selftest-isolation.mjs        # self-check isolation: after every self-check runs, the production directory is byte-for-byte unchanged
+node scripts/verify-settings-newtool-ui.mjs       # settings page: "new tools default" switch (resident by default), attribution-missing note only on the solo group, "possibly renamed" badge only when ambiguous is non-empty
 node scripts/verify-settings-count.mjs            # settings page "counts": is the tool count on a package row correct
 node scripts/verify-settings-groups.mjs           # settings page groups by prefix, groups expand for per-tool untick, list comes from the host tool table
-node scripts/verify-settings-route.mjs            # the host-side settings route really registers with webServer
+node scripts/verify-settings-route.mjs            # the host-side settings route really registers with webServer; the tool list is the host's COMPLETE registry (all live session scopes) and the narrowed visible set is a separate field
 node scripts/verify-stats-filter-ui.mjs            # leaderboard: the "removed" badge + the all-tools / current-tools filter
+node scripts/verify-source-identity.mjs           # the host must be running the bytes we are verifying (plugin self-computes sha256 of its own sources; mismatch ⇒ "restart first")
 node scripts/verify-stats-source.mjs               # the stats must come from the on-disk snapshot (not the one baked into the artifact); results persist and are readable on reopen
 node scripts/verify-stats-daily.mjs                # per-day detail (10 days) + bookmark-style incremental scan: rescanning the same session must not double-count
 node scripts/verify-stats-daily-ui.mjs             # settings page per-day stats: the day dropdown is usable again, "N days" means "N whole days counting back from yesterday", today is not counted, and yesterday's numbers are never faked as today's
@@ -304,6 +330,32 @@ node scripts/verify-volatile-form.mjs             # validate this plugin's decla
 - **There is a settings page**, under "Tool Visibility" in the host's settings, with two tabs, "Call Stats" / "Resident Selection" (see "How to use the settings page" above). The reading file `runtime.json` on disk is still the only authority on runtime readings (see "Where to look when something goes wrong").
 - **The statistics measure "call count in the last N days"** — the per-day window counts back from **yesterday** and **does not include the current day** (a day is only counted after midnight), so a tool not being used this week does not mean it will never be used, which is exactly why a hidden tool can still be pulled back with a single call. Statistics are for display only and take no part in the decision.
 - **The narrowing state follows the session**: a new session applies the **current selection** once; after a restart it is re-decided from the **current selection**. This is deliberate — not writing the "narrowing result" to disk means there is never a state like "installing the plugin permanently changed the tool set" that is hard to roll back.
+### "Only one snapshot per data directory" — what that means when two instances share one (2026-12-14)
+
+The first-paint snapshot the settings page reads (`settings-snapshot.json`) exists **once per data
+directory** (decided by the user: no per-instance slots, no "keep the last N"). That implies one
+constraint worth knowing:
+
+- When **two instances share one data directory** (e.g. the desktop host and a local `dsh web` on the
+  same machine), both write the **same file**. The rule is "do not overwrite a snapshot written by
+  **another process** while it is still fresh" ⇒ two **different processes** never overwrite each
+  other ⇒ the snapshot is not rewritten on every settings-page open.
+- The cost (stated plainly; it only applies to another process): the file belongs to whichever
+  **other process** wrote it first ⇒ while that process is still running, this instance rebuilds on
+  every open (the slow path: compute it live, then answer) and never hits that snapshot; it takes the
+  file over once that process is gone (the snapshot has gone stale).
+- The rule reads the instance id (shape: `<pid>@<started-at>#<seq>`):
+  · **Same pid** ⇒ same process (another route instance in this process, or the previous module
+    instance left behind when the host swapped the plugin) ⇒ it **may take over immediately**,
+    regardless of the start time or the snapshot's age (within one process both sides read the same
+    tool table, so taking it over keeps the same data);
+  · **Different pid** ⇒ decided by the snapshot's **age**: still fresh (≤ 5 minutes) ⇒ treat that
+    process as alive ⇒ do not overwrite; stale ⇒ treat it as gone ⇒ take over.
+  In one sentence: **"do not overwrite" only ever applies to another process; within the same
+  process it is always a takeover.**
+- The snapshot stores **only the tool table**; configuration values are always asked live from the host
+  ⇒ reopening never shows stale values.
+
 ### One class of tools the plugin **cannot see** (the approach decided by the user)
 
 Some plugins (typically `dsh-ops`) build their tool names at **runtime** by concatenating a prefix and a name, so the source contains no whole-string literal such as
@@ -373,7 +425,9 @@ If you ever see a number here that you cannot trace to a file in that directory,
 | What was verified | Conclusion | Record |
 |---|---|---|
 | The settings route rejects requests that carry no host session, and still serves requests that do | **Passed** on a real host (`0.2.2-rc.5`). **Not verified on a real 0.2.3 host** — that version line is covered only by source reading + a simulated host | [2026-12-10-网页接口鉴权门锁](./docs/measurements/2026-12-10-网页接口鉴权门锁.md) |
+| Diagnostics contract split into boot/runtime snapshots, "requires a local host" checks skipped with a reason instead of faked red, self-check count read from disk instead of hard-coded in docs -- release 0.1.6 (no behaviour change) | **Passed** (code-level checks) | [2026-12-13-0.1.6-交付验证](./docs/measurements/2026-12-13-0.1.6-交付验证.md) |
+| Settings page, stats page, narrowing and proxy channel on the desktop app (DSH 0.3.0-rc.1) and on a hosted web instance (0.2.2-rc.2), release 0.1.5 | **Passed** | [2026-12-13-桌面0.3验证](./docs/measurements/2026-12-13-桌面0.3验证.md) · [2026-12-13-web验证](./docs/measurements/2026-12-13-web验证.md) |
 | Settings page on the desktop app and on a hosted web instance, release 0.1.0 | **Passed** | [2026-12-09-发版前真机实测桌面与web](./docs/measurements/2026-12-09-发版前真机实测桌面与web.md) |
 
-Figures and raw output live in those records; this section does not repeat them. Each record ends with a **limitations** section saying what was *not* covered — read that before trusting a conclusion.
+Figures and raw output live in those records; this section does not repeat them. Measurement records live in the git repository and are not included in the npm package. Each record ends with a **limitations** section saying what was *not* covered — read that before trusting a conclusion.
 

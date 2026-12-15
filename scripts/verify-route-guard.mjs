@@ -25,9 +25,26 @@
 
 import { registerSettingsRoute } from '../lib/settings-route.js';
 import { setRuntimeOwnership } from '../lib/packages.js';
+// ★ 2026-12-13（t34）：路由生命周期那组断言住在 test/route-lifecycle.test.mjs
+//   （单独可跑：`node test/route-lifecycle.test.mjs`），这里**调它** ⇒
+//   CI（scripts/run-all-checks.mjs 只跑 scripts/verify-*.mjs）真的会跑到它。
+import { runRouteLifecycleTests } from '../test/route-lifecycle.test.mjs';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+/**
+ * 自检用的**临时数据目录**（诊断读数落这儿，退出前删掉）。
+ *
+ * ★★ 2026-12-13（t10 审查 F1）：没有它，注册路由时的诊断读数会按默认口径
+ *   写到**生产目录**（~/.dsh/storages/dsh-tool-visibility）⇒ 把真机那份诊断
+ *   覆盖成自检的假读数 ⇒ 真机排查时看到的是假数据（比没有诊断更坏）。
+ */
+const SELF_CHECK_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-route-guard-'));
+process.on('exit', () => {
+  try { fs.rmSync(SELF_CHECK_DATA_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
+});
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -131,6 +148,10 @@ function mount(host, extra = {}) {
     ctx: host.ctx,
     current: { hiddenTools: [], hiddenTools: [] },
     packageName: 'dsh-tool-visibility',
+    // ★★ 2026-12-13（t10 审查 F1）：自检一律给**临时目录** ——
+    //   注册路由会往 <dataDir>/settings-route-diag.json 落诊断读数；
+    //   不给就会按默认口径写到**生产目录**，把真机那份诊断覆盖成假读数。
+    dataDir: SELF_CHECK_DATA_DIR,
     ...extra,
   });
   return host.registered[0].handler;
@@ -150,31 +171,47 @@ async function post(handler, changes) {
 
 setRuntimeOwnership(null);
 
-/* ═══════════════ ① 提交了不存在的工具名 ⇒ 拒绝写入，配置一个字不变 ═══════════════ */
+/* ═══════════════ ① 提交了不存在的工具名 ⇒ **原样保存** + 只提示 ═══════════════ */
 
 console.log('');
-console.log('① 提交不存在的工具名：拒绝写入，一个字都不许写出去');
+console.log('① 提交当前不在宿主工具表里的名字：原样保存，并如实提示（t35）');
 
+// ★ 2026-12-13（t35，**用户裁决**）：口径**从「整份拒绝」改成「原样保存 + 只提示」** ——
+//   t27 真机事故：配置里攒下 151 条 hiddenTools，其中一大批是「这轮没加载」的名字
+//   （没装/没加载的插件留下的）⇒ 整份拒绝把用户在设置页的保存**卡死**（400 unknown-tool）。
+//   中间试过「剔除」⇒ **也不对**：那些名字代表**用户的隐藏偏好**，
+//   删掉 ⇒ 以后那个插件再加载时偏好就丢了。
+//   ⇒ 现在：**原样写回**，只把「当前不在宿主工具表里」的那几个**报出来**。
 const ghostHost = makeHost({ toolNames: ['ops_bash', 'dsh_codekg_query'] });
 const ghostHandler = mount(ghostHost);
 const ghostRes = await post(ghostHandler, { hiddenTools: ['ops_bash', 'ghost_tool_xyz'] });
 const ghostBody = ghostRes.json();
 
-check('①.1 拒绝写入（4xx）', ghostRes.statusCode >= 400 && ghostRes.statusCode < 500,
+check('①.1 ★ 保存**成功**（200，不再被这些名字卡住）',
+  ghostRes.statusCode === 200 && ghostBody.ok === true,
   `${ghostRes.statusCode} ${ghostRes.body}`);
-check('①.2 错误码是 unknown-tool', ghostBody.error === 'unknown-tool', ghostRes.body);
-check('①.3 响应里有中文说明', /[一-龥]/.test(String(ghostBody.detail)), String(ghostBody.detail));
-check('①.4 说明里点名了那个不存在的工具名',
-  String(ghostBody.detail).includes('ghost_tool_xyz'), String(ghostBody.detail));
-check('①.5 响应里把那批对不上的名字摆出来',
-  Array.isArray(ghostBody.unknown) && ghostBody.unknown.includes('ghost_tool_xyz'),
-  JSON.stringify(ghostBody.unknown));
-check('①.6 ★ 一个字都没写出去（configEditor.edit 一次都没被调）',
-  ghostHost.editCalls.length === 0, `${ghostHost.editCalls.length} 次`);
-check('①.7 ★ 配置一个字没变（hiddenTools 还是原来那份）',
+check('①.2 ★ 响应里如实提示了几个（当前不在宿主工具表里）',
+  ghostBody.notInHostTableCount === 1, JSON.stringify(ghostBody.notInHostTableCount));
+check('①.3 ★ 响应里把那批名字摆出来',
+  Array.isArray(ghostBody.notInHostTable) && ghostBody.notInHostTable.includes('ghost_tool_xyz'),
+  JSON.stringify(ghostBody.notInHostTable));
+check('①.4 ★★ **一个都没删**：写进配置的就是提交的那两条（原样、顺序也不变）',
+  ghostHost.editCalls.length === 1
+  && JSON.stringify(ghostHost.editCalls[0].next.hiddenTools) === JSON.stringify(['ops_bash', 'ghost_tool_xyz']),
+  JSON.stringify(ghostHost.editCalls[0]?.next?.hiddenTools));
+check('①.5 ★★ 当前不在表里的那个名字**仍然写进了配置**（隐藏偏好不许被悄悄改掉）',
   Array.isArray(ghostHost.entry.options.config.hiddenTools)
-  && ghostHost.entry.options.config.hiddenTools.length === 0,
+  && ghostHost.entry.options.config.hiddenTools.includes('ghost_tool_xyz'),
   JSON.stringify(ghostHost.entry.options.config.hiddenTools));
+check('①.6 ★ 配置真的写下去了（configEditor.edit 被调了一次）',
+  ghostHost.editCalls.length === 1, `${ghostHost.editCalls.length} 次`);
+check('①.7 ★ 提示名单也进了诊断（不许静默丢弃）',
+  (() => {
+    const diag = JSON.parse(fs.readFileSync(path.join(SELF_CHECK_DATA_DIR, 'settings-route-diag.json'), 'utf8'));
+    return diag.notInHostTableCount === 1
+      && Array.isArray(diag.notInHostTable) && diag.notInHostTable.includes('ghost_tool_xyz');
+  })(),
+  '诊断文件里没有提示名单');
 
 /* ═══════════════ ② 提交的工具名确实存在 ⇒ 正常写入 ═══════════════════════════ */
 
@@ -213,18 +250,23 @@ const brokenHandler = mount(brokenHost);
 const brokenRes = await post(brokenHandler, { hiddenTools: ['ops_bash'] });
 const brokenBody = brokenRes.json();
 
-check('③.1 拒绝写入（非 2xx）',
-  brokenRes.statusCode < 200 || brokenRes.statusCode >= 300,
+// ★ 2026-12-13（t35，**用户裁决**）：读不到宿主工具表 ⇒ **不提示、也不拦**
+//   （老口径是「503 拒绝写入」—— 那正是把用户卡死的那条：核对只是**提示**的来源，
+//   核对不了就不提示；保存照常）。
+check('③.1 ★ 保存**成功**（读不到表 ⇒ 不拦）',
+  brokenRes.statusCode === 200 && brokenBody.ok === true,
   `${brokenRes.statusCode} ${brokenRes.body}`);
-check('③.2 错误码是 no-live-tool-table', brokenBody.error === 'no-live-tool-table', brokenRes.body);
-check('③.3 说明是中文且说清「读不到」',
-  /[一-龥]/.test(String(brokenBody.detail)) && String(brokenBody.detail).includes('读不到'),
-  String(brokenBody.detail));
-check('③.4 ★ 一个字都没写出去', brokenHost.editCalls.length === 0,
+check('③.2 ★ 这一轮**没核对**（不是「0 个」）——响应明说没核对过',
+  brokenBody.notInHostTableChecked === false && brokenBody.notInHostTableCount === 0,
+  JSON.stringify([brokenBody.notInHostTableChecked, brokenBody.notInHostTableCount]));
+check('③.3 ★ 提示名单是空的（没核对 ⇒ 没有可说的事）',
+  Array.isArray(brokenBody.notInHostTable) && brokenBody.notInHostTable.length === 0,
+  JSON.stringify(brokenBody.notInHostTable));
+check('③.4 ★ 配置**照写**了（读不到表不拦保存）', brokenHost.editCalls.length === 1,
   `${brokenHost.editCalls.length} 次`);
-check('③.5 ★ 配置一个字没变',
+check('③.5 ★ 写进去的就是提交的那一条（一个都没删）',
   Array.isArray(brokenHost.entry.options.config.hiddenTools)
-  && brokenHost.entry.options.config.hiddenTools.length === 0,
+  && brokenHost.entry.options.config.hiddenTools.includes('ops_bash'),
   JSON.stringify(brokenHost.entry.options.config.hiddenTools));
 
 /* ═══════════════ ④ 校验用的表是**实时来源**，不是产物里烘的那份 ═══════════════ */
@@ -252,8 +294,13 @@ const slotOk = await post(slotHandler, { hiddenTools: ['slot_tool'] });
 check('④.2 运行时归属表（hostToolNames）里的名字 ⇒ 放行',
   slotOk.statusCode === 200, `${slotOk.statusCode} ${slotOk.body}`);
 const slotGhost = await post(slotHandler, { hiddenTools: ['not_in_slot_tool'] });
-check('④.3 不在实时表里的名字 ⇒ 照样拒绝（表读到了就不许放行）',
-  slotGhost.statusCode === 400 && slotGhost.json().error === 'unknown-tool',
+// ★ 2026-12-13（t35，**用户裁决**）：表读到了 ⇒ **照存**（一个都不删），
+//   只提示「当前不在表里」（老口径是「照样拒绝」—— 那正是把用户卡死的那条）。
+check('④.3 当前不在实时表里的名字 ⇒ 照存，并如实提示（t35）',
+  slotGhost.statusCode === 200
+  && slotGhost.json().notInHostTableCount === 1
+  && (slotGhost.json().notInHostTable || []).includes('not_in_slot_tool')
+  && slotGhost.json().value?.hiddenTools?.includes('not_in_slot_tool'),
   `${slotGhost.statusCode} ${slotGhost.body}`);
 setRuntimeOwnership(null);
 
@@ -289,12 +336,22 @@ check('⑤.3 ★ 真宿主必然有 ctx.tools（插件声明了 inject = [\'tool
   /export const inject = \['tools'\]/.test(indexSrc),
   "lib/index.js 里没找到 export const inject = ['tools']");
 
+/* ══════════════════════════════════════════════════════════════════════════════
+ * ⑥ 路由生命周期（2026-12-13，t34）
+ * ══════════════════════════════════════════════════════════════════════════════ */
+
+console.log('');
+console.log('⑥ 路由生命周期：释放即如实记录 / 可达性不恒真 / 陈旧快照认得出来 / 不自己重装');
+// ★ 断言住在 test/route-lifecycle.test.mjs（那边能单独跑、也带自己的变异自测）；
+//   这里调它并把没过的条数并进本脚本的失败计数 ⇒ CI 跑得到。
+failures += runRouteLifecycleTests();
+
 /* ── 收尾：把运行时归属表的槽位还原，不留残留 ─────────────────────────────── */
 
 setRuntimeOwnership(null);
 
 console.log('');
 console.log(failures === 0
-  ? '结论：PASS（不存在的名字被拒 / 真实的名字放行 / 读不到表被拒，三种情形全对）'
+  ? '结论：PASS（当前不在表里的名字原样保存并如实提示 / 真实的名字原样放行 / 读不到表照存不提示，三种情形全对）'
   : `结论：FAIL（${failures} 条断言没过）`);
 process.exit(failures === 0 ? 0 : 1);

@@ -36,8 +36,21 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+/**
+ * 自检用的**临时数据目录**（诊断读数落这儿，退出前删掉）。
+ *
+ * ★★ 2026-12-13（t10 审查 F1）：注册路由时的诊断读数若按默认口径落盘，
+ *   会写到**生产目录**（~/.dsh/storages/dsh-tool-visibility）⇒ 把真机那份诊断
+ *   覆盖成自检的假读数 ⇒ 真机排查时看到的是假数据（比没有诊断更坏）。
+ */
+const SELF_CHECK_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-settings-groups-'));
+process.on('exit', () => {
+  try { fs.rmSync(SELF_CHECK_DATA_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
+});
 
 import {
   PAGE_COPY,
@@ -45,19 +58,21 @@ import {
   buildRows,
   buildViewModel,
   computeDisplayOrder,
-  displayOrderOf,
+  computePageDisplayOrder,
   fetchLiveOwnership,
   filterGroups,
   getHostRestrictableNames,
+  getHostUnrestrictableNames,
   groupToolNames,
-  invalidateDisplayOrder,
   renderToHtml,
   selectionToConfig,
   setHostRestrictableNames,
+  setHostUnrestrictableNames,
   toggleSelection,
   loadLiveRows,
   getOwnershipSource,
   ownerOfTool,
+  materializeSelection,
   LOCKED_GROUP_ID,
   SELF_META_TOOLS,
   SELF_TOOL_PREFIX,
@@ -93,8 +108,8 @@ const MUTATIONS = [
     //   （它上面那行注释是「这个工具从点名单里摘掉…」），
     //   不是「没有前缀的独立工具」那一支（8 空格缩进、上面是「没有前缀（独立工具）：直接点名。」）。
     //   indexOf 取的是**第一处** ⇒ needle 指错地方 = 变异与断言不对应（白测）。
-    needle: '      // 这个工具从点名单里摘掉 ⇒ 它不再常驻（同组其余不受影响）。\n      next.tools.delete(name);',
-    comment: '      /* 变异：这一行已删 */',
+    needle: '    else cancelled.add(name);',
+    comment: '    else { /* 变异：这一行已删 */ }',
     expect: '取消 alpha_two：alpha_two 不在常驻工具名单里了 —— 期望 不含 alpha_two，实际',
   },
   {
@@ -112,8 +127,8 @@ const MUTATIONS = [
     //   不是「独立工具组」那一支（8 空格缩进、else 分支）—— alpha_ 有前缀，走的是前者。
     //   （2026-12-05：task-46 把这一支从「一行式 for」改成了「带花括号的多行 for」，
     //     needle 跟着实现一起更新 —— 找不到这一行时脚本会当场报 [FAIL]、不会假装绿。）
-    needle: '        for (const name of groupNames) {\n          next.tools.delete(name);',
-    comment: '        for (const name of groupNames) {\n          /* 变异：这一行已删 */',
+    needle: '        cancelled.add(name);',
+    comment: '        /* 变异：这一行已删 */',
     expect: '取消整组 fa-pkg-alpha：两个工具都被摘掉 —— 期望 两个都不在，实际',
   },
   {
@@ -132,19 +147,24 @@ const MUTATIONS = [
   //   ★ 每一处都必须**当场变红** —— 否则这三件事就只是「代码里写了」，没有守卫。
   {
     name: 'M6 🟡「收不掉」那一行强制勾上（buildViewModel 的 groupToolRow）',
-    needle: '        checked: unrestrictable || toolIsResident(name, selection, rows),',
+    needle: '        checked: locked || unrestrictable ? true : (configPending ? false : toolIsResident(name, selection, rows)),',
     comment: '        /* 变异：这一行已删 */',
     // ★ expect 用**失败行独有的整句**（`标签 —— 期望 E，实际 A`；只写标签 ⇒ 恒真 ⇒ 假绿）。
     //   needle 改的是「那一行勾上不上」⇒ 这条钉的是 ⑨.4（🟡 那一行必须是勾上态）。
     expect: '⑨.4 🟡 那一行的勾选框是勾上态（收不掉 = 常驻，用户 2026-12-06 拍板） —— 期望 标签里带 checked，实际',
   },
   {
-    name: 'M7 统计把 🟡「收不掉」算进常驻（buildViewModel 的 residentNames）',
-    needle: '      if (unrestrictableSet.has(name) || toolIsResident(name, selection, rows)) residentNames.add(name);',
-    comment: '      /* 变异：这一行已删 */',
+    name: 'M7 组头「已勾 n」把 🟡「收不掉」算进去（buildViewModel 的 groupRow residentCount）',
+    needle: '    const residentCount = names.filter((name) => unrestrictableSet.has(name) || toolIsResident(name, selection, rows)).length;',
+    comment: '    const residentCount = names.filter((name) => toolIsResident(name, selection, rows)).length; // 变异：🟡 不算进「已勾 n」',
     // ★ expect 用**失败行独有的整句**。
-    //   needle 改的是「哪些算常驻」⇒ 这条钉的是 ⑨.6（常驻工具数必须是 5）。
-    expect: '⑨.6 常驻工具数必须把🟡「收不掉」的那两个也算进去（3 个常驻 + 2 个🟡 = 5） —— 期望 5，实际',
+    //   ★★★ 2026-12-14（t6）：靶子换成了**组头「已勾 n」**那一行 ——
+    //     以前瞄的是 buildViewModel 里那份 residentNames（它**喂不到**统计条：
+    //     统计条走 summarizeGroups → toolIsResident，而那一路认的是收起名单）
+    //     ⇒ 老变异是**空转**的（删了它自检照样全绿 = 假绿）。
+    //   ★ 现在钉的是真在实现「🟡 算进常驻」的那半句（组头「已勾 n」的口径），
+    //     配 ⑨.11 那个夹具（🟡 在收起名单里）⇒ 删掉它 ⑨.11 当场变红。
+    expect: '⑨.11 组头「已勾 n」把**藏在收起名单里**的🟡也算进去（不可取消组是 2，不是 1） —— 期望 2，实际',
   },
   {
     name: 'M8 整组都是🟡时组头也灰掉（buildViewModel 的 groupIsAllUnrestrictable）',
@@ -156,6 +176,14 @@ const MUTATIONS = [
     //     （group.unremovable），不再依赖 groupIsAllUnrestrictable。
     expect: '⑨.8 整组都是🟡时组头底下写清了原因 —— 期望 页面里有那句话，实际',
   },
+  // ★★★ 2026-12-14（t10，F3）：组头两段文字之间的分隔符。
+  //   注释掉它 ⇒ 「已勾 n」与「共 N 个」连成一句 ⇒ ⑨.12 当场变红。
+  {
+    name: 'M10 组头里「已勾 n」与「共 N 个」之间的分隔符',
+    needle: "            unremovable ? el('span', {}, '·') : null,\n",
+    comment: '            /* 变异：这一行已删 */\n',
+    expect: '⑨.12 组头里「已勾 n」与「共 N 个」之间**有分隔符**（不然连成「次调用共 3 个」一句） —— 期望 组头第二行里有「·共 N 个」，实际',
+  },
   {
     name: 'M9 搜索时又排一遍（把「套快照」换成「按筛过的组重算」）',
     // ★ 2026-12-09（t10 / F2，验收人指出）：这条变异就是「搜索时会重排」那个 bug 本身 ——
@@ -165,6 +193,19 @@ const MUTATIONS = [
     needle: '  const sortedGroups = applyDisplayOrder(filteredGroups, displayOrder);',
     comment: '  const sortedGroups = applyDisplayOrder(filteredGroups, computeDisplayOrder(filteredGroups.map((group) => ({ ...group, allNames: group.names })), rows, selection, { unrestrictable: unrestrictableSet }));',
     expect: '⑪.7 搜索只筛不重排：搜索后的组顺序必须是未搜索顺序的**子序列**（且确实筛到了 ≥2 组） —— 期望',
+  },
+  // ★★★ 2026-12-14（t26，复核 t23-F1）：**前缀组不进 `packages`**（t16 引入的那条规则）。
+  //   ★ 这条变异就是复核者实测的那个洞：删掉这一行，`materializeSelection` 的 `packages`
+  //     从 `[]` 变成 `['canvas_', 'web_']`（凭空编出不存在的包名）。
+  //   ★ 在补 ⑳.8 之前，删掉这一行**本脚本 118 条照样全绿**（规则没有守卫）。
+  //     现在删掉它 ⇒ ⑳.8 当场变红 ⇒ 这条规则被钉住了。
+  //   ★ expect 用**失败行独有的整句**（标签 + 「 —— 期望 …」）：只写标签的话，
+  //     `[过]` 那行里也有标签 ⇒ out.includes(expect) 恒真 ⇒ 假绿。
+  {
+    name: 'M11 前缀组也能进 `packages`（t16 那条规则被改回去）',
+    needle: '    if (group.byPrefix) continue;',
+    comment: '    /* 变异：这一行已删 */',
+    expect: '⑳.8 前缀组**不进 materializeSelection 的 packages**（那份是包名清单，把 `web_` 塞进去就是编了一个不存在的包） —— 期望 [](空数组)，实际',
   },
 ];
 
@@ -331,9 +372,15 @@ function allToolNames(rows) {
   return names;
 }
 
-/** 非 solo 的组（**包组** —— 组 id / 组名 = 包名）。 */
+/** 非 solo 的组（**包组** —— 组 id / 组名 = 包名）。
+ *  ★ 2026-12-14（t16）：按前缀归并出来的那一组**不算包组**（它的组名是前缀，不是包名）。 */
 function prefixGroups(groups) {
-  return (groups || []).filter((g) => !g.solo);
+  return (groups || []).filter((g) => !g.solo && !g.byPrefix);
+}
+
+/** 「按前缀归并」出来的组（组名 = **前缀原文**，绝不冒充包名）。 */
+function byPrefixGroups(groups) {
+  return (groups || []).filter((g) => g.byPrefix);
 }
 
 /** solo 组（「独立工具」组 —— 认不出归属的那些工具全归到这一组）。 */
@@ -382,6 +429,26 @@ function inputTag(html, kind, id) {
     if (tag.includes(`data-kind="${kind}"`) && tag.includes(`data-id="${id}"`)) return tag;
   }
   return null;
+}
+
+/**
+ * 某个**组**的组头「已勾 n」里那个数（取不到 ⇒ null）。
+ *
+ * ★ 为什么单独写一个：组头那一行是扁平的 HTML 串 ⇒ 光看全文分不清
+ *   「已勾 2」是哪个组的（一个页面里有好几个组）⇒ 必须**从那个组的 input 往后找**。
+ */
+function groupMetaAfterInput(html, groupId) {
+  const tag = inputTag(html, 'group', groupId);
+  if (!tag) return '';
+  const at = String(html).indexOf(tag) + tag.length;
+  const after = String(html).slice(at, at + 4000);
+  const meta = after.match(/<div class="row-meta">([\s\S]*?)<\/div>/);
+  return meta ? meta[1].replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim() : '';
+}
+
+function groupCheckedCount(html, groupId) {
+  const m = groupMetaAfterInput(html, groupId).match(/已勾 (\d+)/);
+  return m ? Number(m[1]) : null;
 }
 
 /* ═══════════════ 假数据集（答案写死在断言里） ═══════════════ */
@@ -520,9 +587,14 @@ check(
 // ★ 第二参数是**归属来源**（按包分组必需）：不给就全都落「独立工具」组。
 for (const [tag, rows, groups] of [['A', ROWS_A, groupsA], ['B', ROWS_B, groupsB]]) {
   const expected = groupToolNames(allToolNames(rows), rowsOwnerOf(rows));
+  // ★ 2026-12-14（t16）：groupToolNames 现在多给两样（prefixGroups / lone）——
+  //   前缀归并是**展示层**的细分，必须与包组、独立工具组一起逐项对账，
+  //   否则「前缀归并接走了谁」这件事没有任何断言盯着（改坏了不会红）。
   const actual = {
     groups: prefixGroups(groups).map((g) => ({ prefix: g.prefix, names: g.names })),
     solo: soloGroup(groups)?.names || [],
+    prefixGroups: byPrefixGroups(groups).map((g) => ({ prefix: g.prefix, names: g.names })),
+    lone: [...(soloGroup(groups)?.names || [])].sort(),
   };
   check(
     `数据集 ${tag}：分组结果与 groupToolNames 现算的结果逐项一致`,
@@ -1328,11 +1400,19 @@ check(
 /* ═══════════════ ⑨ 🟡「收不掉」那一类（2026-12-06 单 4 收尾） ═══════════════ */
 
 console.log('');
-console.log('⑨ 🟡「收不掉」：宿主给的「可被收」名单 → 页面灰掉 + 强制勾上 + 算进常驻 + 组头也灰掉');
+console.log('⑨ 🟡「收不掉」：**判定层**给的那份名单 → 页面灰掉 + 强制勾上 + 算进常驻 + 组头也灰掉');
 
-// ★ 宿主夹具：tools.view(scope).restrictableNames = 只有 alpha_ 这一族能被收。
-//   beta_one / beta_two 不在里面 ⇒ 宿主不让收 ⇒ 🟡「收不掉」。
+/*
+ * ★★★ 2026-12-13（t28）：判据换了 —— 不再由页面拿两份名单相减。
+ *   以前：页面算「(页面列出的工具 ∩ 宿主本轮工具表) − 宿主说可收的」
+ *     ⇒ 两份名单**不同源** ⇒ 真机上 12 个工具被误标成「DSH 不让藏」。
+ *   现在：**判定层**（lib/index.js 的 judgedUnrestrictableNames）算的那份逐名名单，
+ *     与可收名单**同一次计算、同一个作用域** ⇒ 页面只负责显示。
+ *   ⇒ 下面的夹具分两份：可收的那份（宿主给的）与判定层那份（**故意不同源**）。
+ */
 const HOST_RESTRICTABLE = ['alpha_one', 'alpha_two', 'alpha_three', 'alpha_four'];
+// ★ 判定层给的那份：只有 beta_one / beta_two 是「宿主不让收」的。
+const JUDGED_UNRESTRICTABLE = ['beta_one', 'beta_two'];
 
 // 数据集 F：3 个用户勾的（🟢）+ 1 个用户没勾的（🔵）+ 2 个宿主不让收的（🟡）。
 const ROWS_F = {
@@ -1362,12 +1442,29 @@ const SELECTION_F = { hiddenTools: ['alpha_four'] };
 const fakeRouteCtx = {
   webServer: { register: () => {} },
   connection: { requestRejection: () => undefined },
+  // ★★ 2026-12-13（t29）：**名单只有一份** —— 路由的主名单 = 宿主此刻的工具表。
+  //   夹具必须给出这张表（注册表线最小的形状），否则路由会判「快照不可用」，
+  //   可收/不可收两份名单都会被过滤成空（那是**对的**，夹具得跟上）。
+  tools: {
+    getAll: () => ['alpha_one', 'alpha_two', 'alpha_three', 'alpha_four', 'beta_one', 'beta_two']
+      .map((name) => ({ name })),
+    get: (name) => ['alpha_one', 'alpha_two', 'alpha_three', 'alpha_four', 'beta_one', 'beta_two']
+      .map((n2) => ({ name: n2 })).find((d) => d.name === name),
+  },
 };
 const fakeRoute = registerSettingsRoute({
   ctx: fakeRouteCtx,
   current: { hiddenTools: [] },
+  // ★★ 2026-12-13（t10 审查 F1）：自检一律给**临时目录** ——
+  //   注册路由会往 <dataDir>/settings-route-diag.json 落诊断读数；
+  //   不给就会按默认口径写到**生产目录**，把真机那份诊断覆盖成假读数。
+  dataDir: SELF_CHECK_DATA_DIR,
   // ★ 这一份就是 lib/index.js 每轮从 tools.view(scope) 取来的那份（接线的那一头）。
   getRestrictableNames: () => HOST_RESTRICTABLE,
+  // ★★ 2026-12-13（t28）：**判定层**给的那份「宿主不让收」的逐名名单
+  //   （与上面那份**故意不同源** —— 正是当年误标的形状）。
+  //   页面**不再自己相减** ⇒ 页面标的「不让藏」就是这一份。
+  getUnrestrictableNames: () => JUDGED_UNRESTRICTABLE,
 });
 
 /** 调一次那条 GET 路由，把响应体抓出来。 */
@@ -1400,16 +1497,26 @@ check(
 // ── 设置页真的拿得到它（fetch → 模块级槽位）──
 // ★ 这一步走的是页面**真正**的那条路（fetchLiveOwnership）：路由回什么，页面就收什么。
 setHostRestrictableNames(null);
+setHostUnrestrictableNames(null);
 await fetchLiveOwnership({
   fetch: async () => ({ status: 200, json: async () => settingsBody }),
 });
 const gotNames = getHostRestrictableNames();
+const gotJudged = getHostUnrestrictableNames();
 check(
   '⑨.2 设置页真的拿到了宿主那份「可被收」名单（fetch → 槽位）',
   Array.isArray(gotNames) && gotNames.length === 4 && gotNames.includes('alpha_one')
     && !gotNames.includes('beta_one'),
   JSON.stringify(HOST_RESTRICTABLE),
   JSON.stringify(gotNames),
+);
+check(
+  '⑨.2b 设置页也拿到了**判定层**那份「不让收」名单（fetch → 槽位；逐名一致）',
+  Array.isArray(gotJudged)
+    && gotJudged.length === JUDGED_UNRESTRICTABLE.length
+    && JUDGED_UNRESTRICTABLE.every((n) => gotJudged.includes(n)),
+  JSON.stringify(JUDGED_UNRESTRICTABLE),
+  JSON.stringify(gotJudged),
 );
 
 // ── 页面：拿这份名单渲染（**不**在 state 里直接传 ⇒ 走的是槽位那条真路）──
@@ -1498,6 +1605,38 @@ check(
   '勾上 + 没灰',
   String(greenRowF),
 );
+
+// ── ⑨.11（t6 补闸）：🟡「收不掉」的工具**即使被写进收起名单**，组头「已勾 n」也要算上它 ──
+//   ★ 为什么要有这一条（老守卫是软的）：老夹具里 beta_one / beta_two **压根不在收起名单里**
+//     ⇒「把🟡算进常驻」那半句实现（unrestrictableSet.has(name) || …）在老夹具下是**空转**的
+//     ⇒ 变异把它删掉，自检照样全绿（**假绿**：守卫存在但不咬人）。
+//   ★ 这一条让它**可观察**：把 beta_one 写进收起名单 ⇒ 组头仍必须说「已勾 2」。
+//   ★ 这场景**本来不该发生**（判定层不会把🟡写进收起名单）—— 正是「不该发生」才要有守卫。
+const SELECTION_F2 = { hiddenTools: ['alpha_four', 'beta_one'] };
+const vmF2 = buildViewModel({
+  rows: { ...ROWS_F, groups: groupsF, balance: null, hasStats: true },
+  selection: SELECTION_F2,
+});
+const htmlF2 = renderToHtml(vmF2);
+setRuntimeOwnership(null);   // 还原：不留残留给后面的断言
+const lockedCheckedF2 = groupCheckedCount(htmlF2, LOCKED_GROUP_ID);
+check(
+  '⑨.11 组头「已勾 n」把**藏在收起名单里**的🟡也算进去（不可取消组是 2，不是 1）',
+  lockedCheckedF2 === 2,
+  2,
+  String(lockedCheckedF2),
+);
+// ── ⑨.12（t10，F3）：组头里两段文字之间**必须有分隔符** ──
+//   ★ 症状：真机渲染成「已勾合计 2,052 次调用共 3 个：…」—— 「次调用」与「共 3 个」连成一句，
+//     读不出来那半句说的是什么。
+//   ★ 判据：「不可取消」那一组的组头第二行里，「共 N 个」前面**必须有** '·'。
+const lockedMetaF = groupMetaAfterInput(htmlF, LOCKED_GROUP_ID);
+check(
+  '⑨.12 组头里「已勾 n」与「共 N 个」之间**有分隔符**（不然连成「次调用共 3 个」一句）',
+  /·共 \d+ 个/.test(lockedMetaF) && !/已勾 \d+共/.test(lockedMetaF),
+  '组头第二行里有「·共 N 个」',
+  lockedMetaF || '（没读到组头第二行）',
+);
 check(
   '⑨.11 🔵 那一行没被误伤：没勾、没灰（用户仍能勾上）',
   !!blueRowF && !isFullyChecked(blueRowF) && !blueRowF.includes('disabled='),
@@ -1562,15 +1701,23 @@ setRuntimeOwnership({
 const htmlG = renderToHtml(buildViewModel({
   rows: { ...ROWS_G, groups: groupsG, balance: null, hasStats: true },
   selection: { hiddenTools: [] },
-  // ★ 宿主说「可被收」的只有 plain_tool ⇒ 其余四个都收不掉。
-  restrictableNames: [REASON_PLAIN],
+  // ★ 2026-12-13（t28）：**判定层**给的那份（页面不再相减）。
+  //   host_only_tool 是「DSH 不让藏」的那个；其余三个是锁名单（self/self2/dependency）。
+  unrestrictableNames: [REASON_HOST],
 }));
-// ★ 拿不到宿主工具表（known=false）⇒ 组里只剩静态锁名单那 3 个。
+// ★ 判定层说「0 个」⇒ 组里只剩静态锁名单那 3 个（构成照算：host 那一段是 0）。
 setRuntimeOwnership({ tools: {}, hostToolNames: [] });
 const htmlGNoTable = renderToHtml(buildViewModel({
   rows: { ...ROWS_G, groups: groupsG, balance: null, hasStats: true },
   selection: { hiddenTools: [] },
-  restrictableNames: [REASON_PLAIN],
+  unrestrictableNames: [],
+}));
+// ★ 判定层那份名单**没拿到**（null）⇒ 组里同样只剩锁名单那 3 个，
+//   但组头那一段显示「未知」（**不是**假的 0 个 —— 那会被读成「DSH 没有不让藏的工具」）。
+const htmlGUnknown = renderToHtml(buildViewModel({
+  rows: { ...ROWS_G, groups: groupsG, balance: null, hasStats: true },
+  selection: { hiddenTools: [] },
+  unrestrictableNames: null,
 }));
 setRuntimeOwnership(null);   // 还原：不留残留给后面的断言
 
@@ -1642,13 +1789,24 @@ check(
   `本插件必需：${selfRow.note || '（没有）'}｜其他功能依赖：${depRow.note || '（没有）'}｜DSH：${hostRow.note || '（没有）'}`,
 );
 check(
-  '⑩.7 拿不到宿主工具表时，组头仍**只有锁名单那 3 个**（构成照算）',
+  '⑩.7 判定层说「0 个」时，组头仍**只有锁名单那 3 个**（构成照算）',
   compositionGNoTable.includes('共 3 个')
     && compositionGNoTable.includes('2 个本插件必需')
     && compositionGNoTable.includes('1 个其他功能依赖')
     && compositionGNoTable.includes('0 个 DSH 不让藏'),
   '共 3 个：2 个本插件必需 · 1 个其他功能依赖 · 0 个 DSH 不让藏',
   compositionGNoTable || '（组头没有这句）',
+);
+check(
+  '⑩.7b ★ 判定层那份名单**没拿到** ⇒ 组头那一段显示「未知」（不许显示假的 0 个）',
+  (() => {
+    const text = (htmlGUnknown.match(/class="group-composition">([^<]*)</) || [])[1] || '';
+    return text.includes('共 3 个')
+      && text.includes('数量未知')
+      && !text.includes('0 个 DSH 不让藏');
+  })(),
+  '共 3 个：2 个本插件必需 · 1 个其他功能依赖 · 数量未知',
+  (htmlGUnknown.match(/class="group-composition">([^<]*)</) || [])[1] || '（组头没有这句）',
 );
 check(
   '⑩.8 「不可取消」**仍然是一组**（没被拆成三组）',
@@ -1659,11 +1817,12 @@ check(
 
 // 还原：不给后面的人留残留。
 setHostRestrictableNames(null);
+setHostUnrestrictableNames(null);
 
-/* ═══════════ ⑪ 显示顺序：按调用次数排、且**只在打开时算一次**（2026-12-09 t8） ═══════════ */
+/* ═══════════ ⑪ 显示顺序：按**「统计」那份**的调用次数排（2026-12-14 t6，用户拍板 F1） ═══════════ */
 
 console.log('');
-console.log('⑪ 显示顺序：包三段按调用次数、包内两段按调用次数，且**只在打开时算一次**（勾选不重排）');
+console.log('⑪ 显示顺序：包三段按调用次数、包内两段按调用次数；快照是**输入**（勾选/数据刷新都不重算）');
 
 // 夹具：五个包，调用数故意拉开 —— pkg-a 的**全部**之和最大（2100），但**已勾选**之和很小（100）。
 const ROWS_ORDER = {
@@ -1690,7 +1849,7 @@ const SEL_ORDER = { hiddenTools: ['a2', 'a3', 'c1', 'e0', 'e1', 'e2', 'z0', 'z9'
 const SEL_ALL_OFF = { hiddenTools: ['a1', 'a2', 'a3', 'b1', 'b2', 'c1', 'e0', 'e1', 'e2', 'z0', 'z9'] };
 
 const groupsOrder = buildGroups(ROWS_ORDER);
-const order1 = computeDisplayOrder(groupsOrder, ROWS_ORDER, SEL_ORDER);
+const order1 = computeDisplayOrder(groupsOrder, ROWS_ORDER.toolCalls, SEL_ORDER, { rows: ROWS_ORDER });
 
 check(
   '⑪.1 包三段：有勾选的包在前（按已勾选之和降序），一个都没勾的在后（按全部之和降序）',
@@ -1724,35 +1883,39 @@ const groupHeaderOrder = (html) => {
   return out;
 };
 
-const vmOrderA = buildViewModel({ rows: ROWS_ORDER, selection: SEL_ORDER, query: '' });
+// ★★★ 2026-12-14（t1，用户拍板）：顺序快照 = **整页一份**，由**调用方给**（state.displayOrder）。
+//   这一段验的是「**用**」那一半：给了就用、没给就不重排、换了数据也不重算。
+//   「**算**」那一半（打开时的兜底 / 点「统计」「保存」后的重算 + 落盘）
+//   在 scripts/verify-display-order.mjs 里（那边还有变异自测）。
+const vmOrderA = buildViewModel({ rows: ROWS_ORDER, selection: SEL_ORDER, query: '', displayOrder: order1 });
 const htmlOrderA = renderToHtml(vmOrderA);
 const orderRenderedA = groupHeaderOrder(htmlOrderA);
 check(
-  '⑪.4 渲染出来的组顺序 = 排序快照（pkg-b 在最前，pkg-z 沉底）',
+  '⑪.4 渲染出来的组顺序 = 传入的排序快照（pkg-b 在最前，pkg-z 沉底）',
   JSON.stringify(orderRenderedA) === JSON.stringify(['pkg-b', 'pkg-a', 'pkg-c', 'pkg-e', 'pkg-z']),
   '与快照逐项一致',
   JSON.stringify(orderRenderedA),
 );
 
 // ★ 关键：模拟一次勾选（把 a1 也收起）⇒ 顺序**一个都不许动**（这是用户最在意的「不要跳」）。
-const vmOrderB = buildViewModel({ rows: ROWS_ORDER, selection: { hiddenTools: [...SEL_ORDER.hiddenTools, 'a1'] }, query: '' });
+const vmOrderB = buildViewModel({ rows: ROWS_ORDER, selection: { hiddenTools: [...SEL_ORDER.hiddenTools, 'a1'] }, query: '', displayOrder: order1 });
 const orderRenderedB = groupHeaderOrder(renderToHtml(vmOrderB));
 check(
-  '⑪.5 勾选变化后顺序**完全没动**（快照只在打开时算一次，列表不许跳来跳去）',
+  '⑪.5 勾选变化后顺序**完全没动**（快照是**输入**，勾选不触发重算）',
   JSON.stringify(orderRenderedB) === JSON.stringify(orderRenderedA),
   '与勾选前完全一致',
   JSON.stringify(orderRenderedB),
 );
 
-// ★ 重新打开（invalidate）⇒ 按**当前**勾选状态重算：全不勾时按全部之和 ⇒ pkg-a（2100）回到第一。
-invalidateDisplayOrder(ROWS_ORDER);
-const vmOrderC = buildViewModel({ rows: ROWS_ORDER, selection: SEL_ALL_OFF, query: '' });
-const orderRenderedC = groupHeaderOrder(renderToHtml(vmOrderC));
+// ★ 没有快照 ⇒ **不重排**（原样渲染）—— 这一页**不许**自己现算
+//   （现算 = 打开就重算 = 用户明确不要的「会拖慢打开」）。
+const vmOrderNoSnapshot = buildViewModel({ rows: ROWS_ORDER, selection: SEL_ORDER, query: '' });
+const orderRenderedNoSnapshot = groupHeaderOrder(renderToHtml(vmOrderNoSnapshot));
 check(
-  '⑪.6 重新打开后按新的勾选状态重算（全不勾 ⇒ 按全部之和：pkg-a 2100 排第一）',
-  JSON.stringify(orderRenderedC) === JSON.stringify(['pkg-a', 'pkg-b', 'pkg-c', 'pkg-e', 'pkg-z']),
-  '["pkg-a","pkg-b","pkg-c","pkg-e","pkg-z"]',
-  JSON.stringify(orderRenderedC),
+  '⑪.6 没有快照时**不重排**（原样渲染；页面不许在渲染时现算顺序）',
+  JSON.stringify(orderRenderedNoSnapshot) === JSON.stringify(['pkg-a', 'pkg-b', 'pkg-c', 'pkg-e', 'pkg-z']),
+  '["pkg-a","pkg-b","pkg-c","pkg-e","pkg-z"]（原始顺序，未重排）',
+  JSON.stringify(orderRenderedNoSnapshot),
 );
 
 // ★★ F2（2026-12-09，验收人指出）：旧写法把「搜索后的组顺序」写死成一份具体数组 ——
@@ -1785,14 +1948,14 @@ const isSubsequence = (subset, full) => {
 };
 
 const groupsSearch = buildGroups(ROWS_SEARCH);
-invalidateDisplayOrder(ROWS_SEARCH);
+// ★ 快照 = **输入**（2026-12-14 t1）：这一段先算一份快照，两次渲染都用**同一份**。
+const orderSearch = computeDisplayOrder(groupsSearch, ROWS_SEARCH.toolCalls, SEL_SEARCH, { rows: ROWS_SEARCH });
 const orderNoSearch = groupHeaderOrder(renderToHtml(
-  buildViewModel({ rows: ROWS_SEARCH, selection: SEL_SEARCH, query: '' }),
+  buildViewModel({ rows: ROWS_SEARCH, selection: SEL_SEARCH, query: '', displayOrder: orderSearch }),
 ));
-invalidateDisplayOrder(ROWS_SEARCH);
 // 搜 'n'：只命中 a_hidden / b_hidden_pick（pkg-a、pkg-b 各留 1 个工具；pkg-c 整组不出现）。
 const orderSearched = groupHeaderOrder(renderToHtml(
-  buildViewModel({ rows: ROWS_SEARCH, selection: SEL_SEARCH, query: 'n' }),
+  buildViewModel({ rows: ROWS_SEARCH, selection: SEL_SEARCH, query: 'n', displayOrder: orderSearch }),
 ));
 check(
   '⑪.7 搜索只筛不重排：搜索后的组顺序必须是未搜索顺序的**子序列**（且确实筛到了 ≥2 组）',
@@ -1808,7 +1971,7 @@ check(
 //   ★ 「搜索时又排一遍」在实现里的写法 = 拿**筛过的组**重算；而筛过的组只剩「看得见的」
 //     那几个工具（allNames 也只剩它们）⇒ 部分勾选的包会被算成「一个都没勾」，段位就变了。
 const narrowedVisible = filterGroups(groupsSearch, 'n').map((g) => ({ ...g, allNames: g.names }));
-const wrongSearchedOrder = computeDisplayOrder(narrowedVisible, ROWS_SEARCH, SEL_SEARCH);
+const wrongSearchedOrder = computeDisplayOrder(narrowedVisible, ROWS_SEARCH.toolCalls, SEL_SEARCH, { rows: ROWS_SEARCH });
 check(
   '⑪.7b 反向验证：搜索时若又排一遍（按筛过的组重算），顺序就不再是子序列 —— 这条判据咬得住',
   wrongSearchedOrder.packages.length >= 2
@@ -1833,7 +1996,7 @@ const groupsLocked = [
     calls: 11, toolCount: 3, locked: false,
   },
 ];
-const orderLocked = computeDisplayOrder(groupsLocked, rowsLockedCalls, SEL_ORDER);
+const orderLocked = computeDisplayOrder(groupsLocked, rowsLockedCalls.toolCalls, SEL_ORDER, { rows: rowsLockedCalls });
 check(
   '⑪.8 「不可取消」固定第一，组内也按调用数降序（lk2 9 次 > lk1 2 次 > lk3 0 次）',
   orderLocked.packages[0] === LOCKED_GROUP_ID
@@ -1842,23 +2005,150 @@ check(
   `第一=${orderLocked.packages[0]} / 组内=${JSON.stringify(orderLocked.tools[LOCKED_GROUP_ID])}`,
 );
 
-// ★ 快照机制本身：同一份 rows 只算一次；invalidate 之后才重算。
-const memoRows = { ...ROWS_ORDER };
-const firstOrder = displayOrderOf(memoRows, () => computeDisplayOrder(groupsOrder, memoRows, SEL_ORDER));
-const sameOrder = displayOrderOf(memoRows, () => computeDisplayOrder(groupsOrder, memoRows, SEL_ALL_OFF));
+// ★★★ 2026-12-14（t1，用户拍板）：「**数据后到顺序不变**」的判据（这一条是本轮的核心）。
+//   以前快照挂在**数据对象**上 ⇒ 宿主换了一份 rows（数据刷新 / 数据后到）就重算一次
+//   ⇒ 顺序在数据到达那一刻变一次（正是「数据后到 ⇒ 顺序停在全 0 次 = 按名字排」的根因）。
+//   ⇒ 现在快照是**输入**：数据换了、快照没换 ⇒ 渲染顺序**一个字都不许动**。
+const refreshedRows = {
+  ...ROWS_ORDER,
+  toolCalls: { ...ROWS_ORDER.toolCalls, a1: 99999, b1: 88888, c1: 77777 },
+};
+const orderAfterDataRefresh = groupHeaderOrder(renderToHtml(
+  buildViewModel({ rows: refreshedRows, selection: SEL_ORDER, query: '', displayOrder: order1 }),
+));
 check(
-  '⑪.9 同一份 rows 上快照只算一次（第二次就算给不同的勾选也返回同一份 ⇒ 勾选不会触发重排）',
-  firstOrder === sameOrder && JSON.stringify(firstOrder.packages) === JSON.stringify(order1.packages),
-  '同一个对象、顺序不变',
-  `${firstOrder === sameOrder ? '同一个对象' : '换了新对象'} / ${JSON.stringify(firstOrder.packages)}`,
+  '⑪.9 **数据后到顺序不变**（换了数据也不许重算 —— 快照是输入，不是挂在数据对象上的）',
+  JSON.stringify(orderAfterDataRefresh) === JSON.stringify(orderRenderedA),
+  '与数据刷新前完全一致',
+  JSON.stringify(orderAfterDataRefresh),
 );
-invalidateDisplayOrder(memoRows);
-const refreshedOrder = displayOrderOf(memoRows, () => computeDisplayOrder(groupsOrder, memoRows, SEL_ALL_OFF));
+
+// ★ 反向验证（证明这条判据不是空转）：如果**按新数据重算**，顺序就会变
+//   （pkg-a 的 a1 从 100 涨到 99999 ⇒ 已勾选之和 100 → 99999 ⇒ 排到第一）。
+const orderIfRecomputed = computeDisplayOrder(buildGroups(refreshedRows), refreshedRows.toolCalls, SEL_ORDER, { rows: refreshedRows });
 check(
-  '⑪.10 重新打开（invalidate）之后才重算（全不勾 ⇒ pkg-a 第一，且换了新对象）',
-  refreshedOrder !== firstOrder && refreshedOrder.packages[0] === 'pkg-a',
-  '新对象 + pkg-a 第一',
-  `${refreshedOrder !== firstOrder ? '新对象' : '旧对象'} / ${refreshedOrder.packages[0]}`,
+  '⑪.9b 反向验证：若在数据刷新时重算，顺序**就会变**（pkg-a 变成第一）—— 这条判据咬得住',
+  orderIfRecomputed.packages[0] === 'pkg-a' && JSON.stringify(orderIfRecomputed.packages) !== JSON.stringify(order1.packages),
+  `重算后 [${[...orderIfRecomputed.packages].join(',')}] ≠ 快照 [${[...order1.packages].join(',')}]`,
+  `重算=[${[...orderIfRecomputed.packages].join(',')}] / 快照=[${[...order1.packages].join(',')}]`,
 );
+
+// ★ computePageDisplayOrder = 「按当前数据算一份」（纯函数）。
+//   ★ 它**只**在三个时机被调：打开时的兜底（不落盘）、点「统计」成功后、点「保存」成功后。
+//   ★ 这一条钉住「它算出来的就是按次数倒序」—— 「统计/保存」那两条在
+//   scripts/verify-display-order.mjs 里（那边还有变异自测 + 落盘读回）。
+// ★ 2026-12-14（t6，用户拍板 F1）：排序的次数**只认「统计」那份** ⇒ 这里给一份统计结果。
+const ORDER_STATS = { top: Object.entries(ROWS_ORDER.toolCalls).map(([name, calls]) => ({ name, calls })) };
+const pageOrder = computePageDisplayOrder({ rows: ROWS_ORDER, selection: SEL_ORDER, statsResult: ORDER_STATS });
+check(
+  '⑪.10 computePageDisplayOrder 算出来的就是「按次数倒序」那份（pkg-b 505 在 pkg-a 100 前）',
+  JSON.stringify(pageOrder.packages) === JSON.stringify(order1.packages)
+    && JSON.stringify(pageOrder.tools['pkg-a']) === JSON.stringify(['a1', 'a2', 'a3']),
+  '与 computeDisplayOrder 同一份口径',
+  `${JSON.stringify(pageOrder.packages)} / pkg-a=${JSON.stringify(pageOrder.tools['pkg-a'])}`,
+);
+
+/* ── ⑳ 前缀归并兜底（2026-12-14，t16；用户报的「分组错乱」第 3 条）────────────
+ * 症状：`web_search` / `web_fetch` 这种**明显是一族**的工具，认不出包时
+ *   和真正孤立的工具（`skill`）一起堆在「独立工具」组里 —— 看不出是一族。
+ * 口径（三条，彼此独立，改坏任何一条这里就红）：
+ *   ① 同前缀 **≥2 个**才成组（1 个不成组：组名没有信息量，只会把列表打散）；
+ *   ② 组名 = **前缀原文**（`canvas_`），`package` 留空 ⇒ **绝不冒充包名**；
+ *   ③ 锁死的工具**不参与**前缀归并（它们走「不可取消」那一组），
+ *      被滤下来的名字一个都不能丢（回到「独立工具」）。
+ * ★ 变红自测：把 splitSoloByPrefix 的 PREFIX_GROUP_MIN 改回 1，或者
+ *   把 buildGroups 里那段 byPrefix 的 push 删掉 ⇒ 本段必红。
+ */
+setRuntimeOwnership({ tools: {}, hostPackageTools: {} });
+const T16_ROWS_PREFIX = {
+  packages: [],
+  // ★ 全部**没有归属**（这就是「兜底」的场景），交给前缀归并去细分。
+  tools: ['canvas_alpha', 'canvas_beta', 'lonely_tool', 'skill', 'web_fetch', 'web_search']
+    .map((id) => ({ kind: 'tool', id, title: id, sub: '', tools: [id], calls: 0, locked: false })),
+  anomalies: [],
+  toolCalls: {},
+};
+const t16GroupsPrefix = buildGroups(T16_ROWS_PREFIX);
+const t16Pg = byPrefixGroups(t16GroupsPrefix);
+check(
+  '⑳.1 同前缀 ≥2 个 ⇒ 单独成组（canvas_ / web_ 各一组）',
+  JSON.stringify(t16Pg.map((g) => g.prefix)) === JSON.stringify(['canvas_', 'web_'])
+    && JSON.stringify(t16Pg.map((g) => g.names))
+      === JSON.stringify([['canvas_alpha', 'canvas_beta'], ['web_fetch', 'web_search']]),
+  '[canvas_(2), web_(2)]',
+  JSON.stringify(t16Pg.map((g) => [g.prefix, g.names])),
+);
+check(
+  '⑳.2 前缀组的**组名就是前缀原文**，且 package 留空 —— 绝不冒充包名',
+  t16Pg.every((g) => g.label === g.prefix && g.package === '' && g.solo !== true)
+    && t16Pg.every((g) => g.id.startsWith('__prefix__:')),
+  'label===prefix 且 package===""',
+  JSON.stringify(t16Pg.map((g) => ({ id: g.id, label: g.label, package: g.package }))),
+);
+check(
+  '⑳.3 前缀组里的工具**不再**落在「独立工具」组（一个工具只能在一处）',
+  t16Pg.every((g) => g.names.every((n) => !(soloGroup(t16GroupsPrefix)?.names || []).includes(n))),
+  '前缀组的成员不在独立工具组里',
+  JSON.stringify(soloGroup(t16GroupsPrefix)?.names || []),
+);
+check(
+  '⑳.4 无前缀的单名（skill）与「不足 2 个」的族（lonely_）仍落「独立工具」',
+  JSON.stringify(soloGroup(t16GroupsPrefix)?.names) === JSON.stringify(['lonely_tool', 'skill']),
+  '["lonely_tool","skill"]',
+  JSON.stringify(soloGroup(t16GroupsPrefix)?.names),
+);
+check(
+  '⑳.5 工具一个都不许丢（组内合计 === 输入个数）',
+  t16GroupsPrefix.reduce((n, g) => n + (g.names || []).length, 0) === T16_ROWS_PREFIX.tools.length,
+  String(T16_ROWS_PREFIX.tools.length),
+  String(t16GroupsPrefix.reduce((n, g) => n + (g.names || []).length, 0)),
+);
+// ★ 锁死的工具不参与前缀归并：本插件自己的 tool_visibility_* 不能造出 `tool_` 组。
+const T16_LOCKED_PAIR = (SELF_META_TOOLS || []).slice(0, 2);
+check(
+  '⑳.6 夹具立住：本插件自己的元工具 ≥2 个（不然下一条是空转）',
+  T16_LOCKED_PAIR.length === 2,
+  '2',
+  String(T16_LOCKED_PAIR.length),
+);
+const t16GroupsLocked = buildGroups({
+  packages: [],
+  tools: T16_LOCKED_PAIR.map((id) => ({ kind: 'tool', id, title: id, sub: '', tools: [id], calls: 0, locked: false })),
+  anomalies: [],
+  toolCalls: {},
+});
+check(
+  '⑳.7 锁死的工具**不**按前缀自成一组（不许造出 `tool_` 这种组名），也一个都不丢',
+  byPrefixGroups(t16GroupsLocked).length === 0
+    && JSON.stringify((soloGroup(t16GroupsLocked)?.names || []).slice().sort())
+      === JSON.stringify([...T16_LOCKED_PAIR].sort()),
+  '没有前缀组 + 两个都在独立工具组里',
+  JSON.stringify({ byPrefix: byPrefixGroups(t16GroupsLocked).map((g) => g.prefix), solo: soloGroup(t16GroupsLocked)?.names }),
+);
+
+// ★★★ ⑳.8（2026-12-14，t26；复核 t23-F1 的 medium）：**前缀组不进 `packages`**。
+//   这是 t16 那条规则（lib/settings-page.js 里 `if (group.byPrefix) continue;`）的守卫。
+//   复核实测（t23-F1）：删掉那一行，本脚本**118 条照样全绿** —— 也就是说那条规则
+//   当时只写在代码里、没有任何东西拦着它被改回去。按 AGENTS.md §13（每条新机制必须带
+//   「故意改坏 ⇒ 必红」的用例），这里补上。
+//   ★ 洞是什么：`materializeSelection` 返回的 `packages` 是「**整组常驻的包名**」，
+//     而前缀组的组名是**前缀原文**（`web_`）不是包名 ⇒ 一旦漏进 `packages`，
+//     就等于凭空编了一个叫 `web_` 的包（目前无用户可见损害 —— 写回配置只写 hiddenTools，
+//     但口径已经错了，下游谁把 packages 当包名用就会踩到）。
+//   ★ 判据（不依赖任何手写清单）：`packages` 里**既不许有前缀名**，**也不许有 `__prefix__:` 开头项**。
+//   ★ 变异 M11 把那一行换成注释 ⇒ 本断言当场变红（已接进上面的变异框架，不是手工跑一次）。
+{
+  const t16PrefixSelection = materializeSelection({ groups: t16GroupsPrefix }, { hiddenTools: [] });
+  const t16PrefixPkgList = Array.isArray(t16PrefixSelection?.packages) ? t16PrefixSelection.packages : [];
+  const t16PrefixNames = t16Pg.map((g) => g.prefix);
+  const t16Leaked = t16PrefixPkgList.filter((pkg) => t16PrefixNames.includes(pkg)
+    || String(pkg).startsWith('__prefix__:'));
+  check(
+    '⑳.8 前缀组**不进 materializeSelection 的 packages**（那份是包名清单，把 `web_` 塞进去就是编了一个不存在的包）',
+    t16Leaked.length === 0 && t16PrefixPkgList.length === 0,
+    '[](空数组)',
+    JSON.stringify(t16PrefixPkgList),
+  );
+}
 
 finish('verify-settings-groups');

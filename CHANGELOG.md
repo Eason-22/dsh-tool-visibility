@@ -6,6 +6,124 @@
 
 本版新节的写法是硬规矩：**先写完整中文段落，再写完整英文段落**（不要一句中文一句英文混排），两段说同一件事、数字一致。
 
+## 0.1.6 - 2026-12-13
+
+### 中文
+
+**这一版不改变插件的行为：修的是「插件自己的诊断自检会报假错」和「仓库的检查换台机器就假红」这两件会让人看错的事。装上之后功能与 0.1.5 一致。**
+
+**设置页不再把「收不掉的工具」标错。** 页面原来自己用「总数减去另外两类」算出「DSH 不让藏」有多少个——那个减法把工具名字一起丢了，于是名单里可能出现一行没有名字的「不可取消」，而真正收不掉的工具反倒被算进别的类。现在这一步直接用判定层给出的**逐个名单**（与诊断里的 `protectBreakdown.unrestrictableNames` 同源），页面不再自己做减法；判定层这一轮没给出名单时，页面照实写「未知」，不硬算出 0、也不退回相减。组头那三段数字同样改成同源，加起来一定等于总数。
+
+**诊断契约分成两张快照。** 0.1.5 把「开机那一刻就该有的字段」和「收窄跑过之后才产生的字段」当成同一份来核对，于是真机 `boot.json` 一开机就报「缺两个字段」——而那两个字段本来就不会在那时候出现。现在契约里每个字段声明自己属于哪张快照：开机写的那份只核对开机字段，每轮重写的那份核对全部。真机上这份结论从「缺两个字段」变成空数组，排障时看到的第一个读数不再自相矛盾。
+
+**仓库的检查不再因为「换台机器」而红。** 有几条自检比的是「宿主此刻加载的是不是这份源码」，在没有装本机 profile 的环境里（CI 机器、别人的机器）结构性做不到。以前它把「做不到」显示成「不通过」，看的人会以为代码坏了。现在这类检查单独归成「需要本机宿主」一组：跑的时候明确跳过并计数，理由写在输出里；判据一个字没放宽，真正的失败照样红。
+
+**自检条数不再写死在文档里。** 以前每加一条自检就要手工改十来处文档里的数字，漏一处就红，而且这些数字迟早会对不上。现在条数由脚本从磁盘数出来，文档里只放「以某条命令的输出为准」的指针。同时这道守卫升级成**逐名核对**：README 与架构评审里的自检清单必须与磁盘上的文件一一对应，缺一个、多一个、名字写错都红——比只比个数更难糊弄过去。
+
+**修了一条「失败也不影响退出码」的自检。** 诊断契约校验脚本里的断言失败原本只打印、不改变退出码，于是它会显示「全部通过」而实际有断言没过——这正是最该被抓到的一类假绿。现在两个失败通道都算。
+
+**设置页的排序现在跟数字对得上，也不会一打开就重排。** 排序改为只用「调用统计」那一份结果（你选的天数）；没有统计结果时按名字排，不再拿采集用的全量数据凑数。组头同时显示「全组调用次数」和排序真正用的「已勾合计」。打开页面只读上次保存的顺序（从没点过统计/保存就按名字），不计算、不写盘；只有点「统计」或「保存」成功后才会重算并保存顺序；切页签、改勾选都不重排。
+
+**设置页现在列出宿主里的全部工具。** 之前页面只拿到收窄后的名单，漏了 29 个工具（`pwsh`、`read`、`grep`、`glob` 等）——它们搜不到、勾不上，统计页还把其中被收起的一批误标成「已移除」。现在「工具全集」改用宿主完整注册表；「已移除」只对真正不在宿主里的工具标。被收起不等于被移除。
+
+**分组识别的修正。** 认不出归属的工具不再全塞进「独立工具」：同前缀的归成一组，组名原样显示前缀（如 `web_`）并标注「按前缀归并」；能用已认出的同族工具唯一反推出所属插件的，就归回那个包。归属一律来自扫描结果，不写死工具名。
+
+**卸载/停用的插件不再留残影。** 以前插件停用或卸载后，它的工具会一直留在设置页、统计页也不标「已移除」。现在只要它所属的包不在当前已安装清单里（或已停用），就从名单里剪掉；宿主自带包的工具永不剪（哪怕扫描失败或名单为空），无归属的工具一律不剪。
+
+**快照只保留一份。** 设置页数据快照从「按实例多槽、保留最近 8 份」改回只留当前这一份；旧结构直接删掉重建。
+
+**「常驻勾选」只显示现在存在的工具；「调用统计」保留历史，已移除的照旧标「已移除」。** 两页不再互相借用名单，且各有守卫钉住。
+
+**给模型的「被收起工具」清单：说明都来自工具自己的定义。** 不再有手写说明（原来一个包里的多个工具共用第一句描述、没有描述时兜底一句空话）。整份目录有 2000 token 预算，超了整组折叠（整组展开 / 只给名字 / 只给数量 / 整组省略 四选一，绝不展开一半）；被省略的组会在末尾点名。
+
+### English
+
+**This release does not change the plugin's behaviour. It fixes two things that made people misread the state of the world: the plugin's own diagnostic self-check reported a false error, and the repository's checks went red when run on a different machine. Behaviour is identical to 0.1.5.**
+
+**The settings page no longer mislabels tools that cannot be hidden.** The page used to derive the "DSH will not let you hide this" bucket by subtracting the other two buckets from the total -- a subtraction that also dropped the tool names, so the list could show an unnamed "not hideable" row while tools that genuinely cannot be hidden were folded into some other bucket. That step now uses the per-name list produced by the classification layer (the same source as `protectBreakdown.unrestrictableNames` in the diagnostics) and does no arithmetic of its own; when that layer has no list for the current round, the page says "unknown" instead of inventing a zero or falling back to subtraction. The three numbers in the group header come from the same source, so they always add up to the total.
+
+**The diagnostics contract now has two snapshots.** 0.1.5 checked fields that exist the moment the plugin boots together with fields that only appear after narrowing has run, so on a real machine `boot.json` reported two missing fields right after startup -- fields that by design cannot exist yet. Each field in the contract now declares which snapshot it belongs to: the boot snapshot is checked against boot fields only, and the per-round snapshot is checked against everything. On a real machine that verdict went from two missing fields to an empty array, so the first reading you see while troubleshooting no longer contradicts itself.
+
+**Repository checks no longer fail just because they run on another machine.** Several self-checks compare "is the copy the host loaded the same file as this source tree", which is structurally impossible where no local profile is installed (CI runners, someone else's machine). They used to present "cannot be done here" as "failed", which reads as broken code. They are now grouped as "requires a local host": explicitly skipped and counted at run time with the reason printed. No criterion was relaxed -- real failures still go red.
+
+**The number of self-checks is no longer hard-coded in the docs.** Adding one self-check used to mean editing a dozen numbers across the documentation, and missing one turned the guard red; those numbers were also bound to drift eventually. The count is now produced by a script from what is actually on disk, and the docs only carry a pointer saying "trust the output of this command". The guard itself got stricter: the self-check lists in the README and in the architecture review must match the files on disk one for one -- a missing entry, an extra entry, or a misspelled name all go red, which is harder to game than comparing counts.
+
+**Fixed a self-check whose failures did not affect its exit code.** Assertion failures in the diagnostics-contract checker used to print only, leaving the exit code at zero, so it announced "all assertions passed" while some had actually failed -- exactly the kind of false green worth catching. Both failure paths now count.
+
+**Settings sorting now matches the numbers, and no longer re-sorts on open.** Sorting uses only the result of the last "Usage stats" run (the window you chose); with no stats it sorts by name, never falling back to the collected day-table data. Each group header shows both the whole-group calls and the checked-tools total that the order is based on. Opening the page only reads the saved order (no saved order -> by name): no computation, no write. Only a successful "Stats" or "Save" recomputes and saves the order; switching tabs or toggling checkboxes does not reorder.
+
+**The settings page now lists every tool in the host.** The page used to see only the narrowed list and missed 29 tools (`pwsh`, `read`, `grep`, `glob`, ...): they could not be searched or checked, and the stats page mistakenly flagged some of them as removed. The universe now comes from the host's complete registry; "removed" is only shown for tools that really are not registered. Hidden is not removed.
+
+**Grouping fixed.** Tools with no known package are no longer all dumped into "Standalone tools": tools sharing a prefix are grouped under the prefix as-is (e.g. `web_`) and labelled "grouped by prefix"; when a unique same-family owner can be inferred from tools already recognised, the tool goes back to that package. Ownership always comes from scanning results, never from hard-coded names.
+
+**Disabled or uninstalled plugins no longer leave ghosts behind.** Previously a plugin's tools stayed on the settings page forever after it was disabled or uninstalled, and the stats page did not mark them removed. Now a tool is pruned when its package is no longer in the current installed list (or is disabled). Host-bundled tools are never pruned (even if a scan fails or the list is empty), and tools with no known owner are never pruned.
+
+**One snapshot only.** The settings data snapshot went back from "one slot per instance, keep 8" to a single current one; the old structure is deleted and rebuilt.
+
+**"Resident tools" lists only existing tools; "Usage stats" keeps history and marks removed ones.** The two pages no longer borrow each other's lists, and both rules have guards.
+
+**The hidden-tools catalog shown to the model now takes every description from the tool's own definition.** No hand-written descriptions remain (previously several tools in a package shared the first tool's sentence, and missing descriptions fell back to a stock phrase). The whole catalog has a 2,000-token budget; over budget, whole groups fold (expand all / names only / count only / omit -- never half a group), and omitted groups are named at the end.
+
+## 0.1.5 - 2026-12-13
+
+### 中文
+
+**这一版修的是 0.1.4 在 0.3.0 上「收窄生效了、但设置页和统计页全是空的」那批问题；顺带把诊断字段补全，并让仓库内部的自检与门禁不再污染真机证据（内部改动，不改变插件行为）。**
+
+**① 设置页与统计页恢复。** 0.1.4 在 0.3.0 上会把浏览器的正常请求判成「未准入」，`/settings` 与 `/stats` 两条路由回 403，于是「常驻工具」一条都没有、「统计」点不开。根因是插件在宿主**已经准入之后**又问了一遍门，而 0.3.0 的准入判断在插件作用域里会直接抛错、再按「失败即拒绝」处理。现在改成「宿主已准入（请求带着宿主递来的身份）就不再问第二遍」：两条路由在真机上返回 200，两页都有数据。
+
+**② 页面不再整页空白。** 归属数据拿不到时，工具按「未知归属」照常列出，并标注数据来源与新鲜度（是否来自上一次扫描的快照）；统计页不再依赖归属数据。
+
+**③ 诊断补齐。** `runtime.json` 新增 `hostLine`（0.2.x 读 `view`、0.3.x 读 `registry`），排障时一眼看出走的是哪条宿主线；另修了一处恒为 0 的死读数（宿主包数量读错字段）。
+
+**④ 内部质量手段（不改变插件行为）。** 自检一律在隔离数据目录里跑、跑完生产目录零增删；新增「生产目录零变化」元自检、诊断字段契约校验、根因账本（每条结论必须带证据文件与复现命令）、以及禁用字样/产物新鲜度/本机路径几条仓级门禁。这些只影响仓库自身的验证方式，不出现在功能列表里。
+
+**⑤ 宿主线声明不变。** 0.2.x 与 0.3.x 双线继续支持；按 0.1.4 的声明，0.2.x 线不再新增真机验证（本版在托管 web 的 0.2.2-rc.2 实例上做了一次回归，确认未被本版改坏）。
+
+### English
+
+**This release fixes what 0.1.4 left broken on 0.3.0: narrowing took effect, but the settings and stats pages were completely empty. It also fills in a missing diagnostic field, and makes the repository's own self-checks and gates stop polluting real-machine evidence (internal only, no behaviour change).**
+
+**1. Settings and stats pages restored.** On 0.3.0, 0.1.4 judged ordinary browser requests as "not admitted", so `/settings` and `/stats` answered 403 — the resident-tools page listed nothing and stats could not be opened. The cause: the plugin asked the host's admission gate a second time *after* the host had already admitted the request, and on 0.3.0 that second call throws inside the plugin's own scope and is treated as a refusal. It now skips the second gate when the request already carries the host-provided identity; both routes return 200 on a real machine, and both pages have data.
+
+**2. No more blank pages.** When ownership data is unavailable, tools are still listed under "unknown owner" with data provenance and freshness (whether the mapping came from an older scan); the stats page no longer depends on ownership data.
+
+**3. Diagnostics filled in.** `runtime.json` now reports `hostLine` (`view` on 0.2.x, `registry` on 0.3.x) so the active host line is visible at a glance; a dead reading that was always 0 (host package count read from a field that does not exist) is fixed.
+
+**4. Internal quality tooling (no behaviour change).** Self-checks now run in isolated data directories and leave the production directory untouched; the repository gains a "production directory unchanged" meta-check, a diagnostics-field contract, a root-cause ledger (every conclusion must cite an evidence file and a reproduction command), and repo-level gates for forbidden terms, artifact freshness and machine-local paths. These affect only how the repository verifies itself and are not user-facing features.
+
+**5. Host line support unchanged.** Both 0.2.x and 0.3.x remain supported; per the 0.1.4 announcement, the 0.2.x line receives no new real-machine verification (this release was regression-checked on a hosted web instance running 0.2.2-rc.2 to confirm nothing was broken).
+
+## 0.1.4 - 2026-12-13
+
+### 中文
+
+**这一版修的是宿主升级带来的断档：宿主 0.3.0 删掉了工具表的老接口，本插件在 0.3.0 上「收窄」完全没生效（等于没开）；现在两条宿主线都支持，而且这一版是最后一次在真机验证 0.2.x 线。**
+
+**① 收窄恢复。** 宿主 0.2.x 的工具表接口是 `tools.view() / schemas() / executable()`；0.3.0 把它们**全部删除**，换成 `getAll() / get()`（`restrict()` 保留，且现在接受任何名字）。插件原来只认老接口，于是在 0.3.0 上每一步都走降级分支、一个工具都没收掉，能力目录也是空的。现在改成**按接口在不在自动选线**（有 `view` 走老线，没有 `view` 有 `getAll` 走注册表线），不再靠版本号猜。
+
+**② 双线兼容。** 0.2.x 走老线（`view` + `schemas` 退避），0.3.x 走注册表线（`getAll(agent)` 取该会话可见、无参 `getAll()` 取全量目录与定义、`get(name)` 补定义）。两条线输出同一份口径（可见 / 可收 / 全量 / 定义），下游判定、清单、代理、设置页都不用分叉。
+
+**③ 能力目录在 0.3.x 上也能用。** `tool_visibility_list` 与系统提示里的「被收起的工具」段，在 0.3.x 上不再依赖已删除的 `schemas()`：被收起工具的描述与参数来自注册表目录（`getAll()`），所以清单里照样能看到「这个工具是干什么的、要传什么参数」。
+
+**④ 声明跟着改。** `engines.dsh` 从 `>=0.2.2-0 <0.3.0` 改为 `>=0.2.2-0 <0.4.0`（同时接受 0.2.2 线与 0.3.x；旧值按 semver 是**拒绝** 0.3.0-rc.1 的）；`engines.node` 从 `>=22` 抬到 `>=24.9.0`（宿主 0.2.1 起要求 Node 24.9，0.3.0 要求 24.22.3）。
+
+**⑤ 0.2.x 线的最后一次真机验证。** 0.1.4 是**最后一次**在真机验证 0.2.x 线（托管 web 实例的旧宿主）；0.1.5 起只支持 0.3.x。旧线在这版里行为逐字节不变，但之后不再随宿主升级维护。
+
+### English
+
+**This release fixes the breakage caused by the host upgrade: DSH 0.3.0 removed the old tool-table interfaces, and on 0.3.0 this plugin's narrowing did not take effect at all (equivalent to leaving it off). Both host lines are supported now, and this release is the last one verified on the 0.2.x line on a real machine.**
+
+**1. Narrowing works again.** On 0.2.x the host exposes the tool table through `tools.view() / schemas() / executable()`. 0.3.0 deletes all three and replaces them with `getAll() / get()`, keeping `restrict()` (which now accepts any name). The plugin only knew the old interfaces, so on 0.3.0 every step took the degraded branch, no tool was ever hidden, and the capability catalog was empty. The plugin now selects the line from the interfaces that exist -- `view` means the old line, otherwise `getAll` means the registry line -- instead of guessing from a version number.
+
+**2. Both lines are supported.** 0.2.x uses the old line (`view`, with a `schemas` fallback); 0.3.x uses the registry line (`getAll(agent)` for what the session currently sees, argument-less `getAll()` for the full catalog and definitions, `get(name)` to fill gaps). Both lines produce the same shape (visible / restrictable / known / definitions), so narrowing, listing, proxying, and the settings page need no branches.
+
+**3. The capability catalog works on 0.3.x.** `tool_visibility_list` and the "hidden tools" section of the system prompt no longer depend on the removed `schemas()`: descriptions and parameters come from the registry catalog (`getAll()`), so the list still tells the model what a hidden tool does and which arguments it takes.
+
+**4. The declaration follows.** `engines.dsh` changes from `>=0.2.2-0 <0.3.0` to `>=0.2.2-0 <0.4.0` (accepting both the 0.2.2 line and 0.3.x; the old range rejects 0.3.0-rc.1 under semver), and `engines.node` moves from `>=22` to `>=24.9.0` (the host requires Node 24.9 since 0.2.1 and 24.22.3 on 0.3.0).
+
+**5. The last real-machine verification of the 0.2.x line.** 0.1.4 is the last release verified against the 0.2.x line on a real machine (the old host of the hosted web instance); 0.1.5 onward supports 0.3.x only. Behaviour on the old line is byte-for-byte unchanged in this release, but it is no longer maintained with host upgrades.
+
 ## 0.1.3 - 2026-12-12
 
 ### 中文

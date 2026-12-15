@@ -24,11 +24,59 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { readHostToolRegistry, scanPackageToolNames } from '../lib/tool-scan.js';
-import { computeOwnership, KNOWN_RUNTIME_PUBLISHERS } from '../lib/tool-ownership.js';
+import { computeOwnership, detectRuntimePublishers, KNOWN_RUNTIME_PUBLISHERS, locateProfileDir } from '../lib/tool-ownership.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const NM = 'C:/Users/Administrator/.dsh/profiles/desktop/node_modules';
+
+/**
+ * DSH 根目录：环境变量优先，否则「当前用户的家目录/.dsh」。
+ * ★ 不写死本机路径（插件要发市场，别人装上必须照样能跑）。
+ */
+function dshHome() {
+  const fromEnv = (process.env.DSH_HOME || '').trim();
+  return fromEnv || path.join(os.homedir(), '.dsh');
+}
+
+/**
+ * 读真会话存档用的根目录：环境变量指的那个 home 下面**有 sessions** 才用它；
+ * 没有就退回家目录下的 .dsh（真机存档就在那儿）——
+ * 这样「换个临时 DSH_HOME 跑」也不会因为没带存档而误判。
+ */
+function sessionHome() {
+  const fromEnv = (process.env.DSH_HOME || '').trim();
+  const fallback = path.join(os.homedir(), '.dsh');
+  if (fromEnv && fs.existsSync(path.join(fromEnv, 'sessions'))) return fromEnv;
+  if (fs.existsSync(path.join(fallback, 'sessions'))) return fallback;
+  return fromEnv || fallback;
+}
+
+/**
+ * 装着那几个包的 profile 的 node_modules 在哪儿。
+ * 依次试：lib/tool-ownership.js 的 locateProfileDir()（它已经会按
+ * DSH_PROFILE/DSH_HOME/软链去找）→ DSH_HOME 下的 profile → 家目录下的 profile。
+ * ★ 同样不写死「哪台机器的哪个 profile」。
+ * ★ 判据是「那几个包都在那儿」而不是「目录存在」——
+ *   （一台机器上有好几个 profile，只有一个装着这几个包。）
+ */
+function nodeModulesDir() {
+  const profile = (process.env.DSH_PROFILE || '').trim() || 'desktop';
+  const candidates = [];
+  const located = locateProfileDir();
+  if (located && located.nodeModules) candidates.push(located.nodeModules);
+  candidates.push(path.join(dshHome(), 'profiles', profile, 'node_modules'));
+  candidates.push(path.join(os.homedir(), '.dsh', 'profiles', profile, 'node_modules'));
+  let fallback = candidates[0];
+  for (const candidate of candidates) {
+    try { if (!fs.existsSync(candidate)) continue; } catch { continue; }
+    if (!fallback) fallback = candidate;
+    const hasAll = PKGS.every((name) => fs.existsSync(path.join(candidate, name, 'package.json')));
+    if (hasAll) return candidate;
+  }
+  return fallback;
+}
+
 const PKGS = ['dsh-goal-contract', 'dsh-ops', 'dsh-autorestart', 'dsh-mnemon'];
+const NM = nodeModulesDir();
 
 let pass = 0;
 let fail = 0;
@@ -36,6 +84,11 @@ const check = (ok, label, detail) => {
   console.log((ok ? '  [过] ' : '  [不过] ') + label + (detail ? ' —— ' + detail : ''));
   if (ok) pass += 1; else fail += 1;
 };
+
+// ★ 这两个路径都是**推出来的**（环境变量 / 家目录 / lib 里的定位器），
+//   不写死本机路径 ⇒ 换台机器、换个 profile 同样成立。
+console.log('  [信息] profile 的 node_modules：' + NM);
+console.log('  [信息] 读真会话存档用的 DSH 根目录：' + sessionHome());
 
 // ---------------------------------------------------------------- 造假存档
 let seq = 0;
@@ -166,7 +219,7 @@ for (const tc of [
 // 真机会话存档 + 四个包：归属集合必须 == 「候选 ∩ 宿主权威表」
 {
   console.log('\n【真机】读真会话存档 + 四个真包');
-  const r = readRegistry('C:/Users/Administrator/.dsh');
+  const r = readRegistry(sessionHome());
   console.log('  权威表 =', r.authority ? r.authority.count : '(无)', '| 主代理会话 =', r.mainSessions,
     '| 子代理会话 =', r.subSessions, '| 纪元数 =', r.epochCount, '| globalMax =', r.globalMax);
   check(r.authority !== null && r.authority.count > 0, '从真存档里挑出了权威表');
@@ -185,9 +238,15 @@ for (const tc of [
       //   宿主权威表里本来就没有它们。所以「没凭空造」的口径放宽成：
       //   要么在权威表里，**要么在 KNOWN_RUNTIME_PUBLISHERS 里登记过来源**。
       //   没登记的照样抓——这条断言依然是「不许乱造」的闸，只是承认已知例外。
-      const knownRuntime = new Set(
-        Object.values(KNOWN_RUNTIME_PUBLISHERS).flatMap((spec) => spec.tools || []),
-      );
+      // ★ 「已知运行时发布者」用 **detectRuntimePublishers(packages)** 现算：
+      //   它读的是**每个包自己的源码**（包目录我们已经自己定位好了），
+      //   不依赖「从 DSH_HOME 里再找一遍 profile」⇒ 换个临时 DSH_HOME 跑也认得出 dsh-ops。
+      //   KNOWN_RUNTIME_PUBLISHERS 那份是按 profile 反查的（profile 找不到就空）⇒ 只当兜底。
+      const detected = detectRuntimePublishers(packages);
+      const knownRuntime = new Set([
+        ...[...detected.values()].flatMap((spec) => spec.tools || []),
+        ...Object.values(KNOWN_RUNTIME_PUBLISHERS).flatMap((spec) => spec.tools || []),
+      ]);
       const allInHost = [...attributed].every((n) => r.names.has(n) || knownRuntime.has(n));
       check(allInHost, pkg.name + ' 的兜底工具全都在宿主权威表里、或在已登记的运行时发布者清单里（没凭空造）',
         '归属 ' + attributed.size + ' 个');
@@ -205,12 +264,25 @@ for (const tc of [
 
 // ---------------------------------------------------------------- 工具
 function fakePackages() {
-  return PKGS.map((p) => ({
-    name: p,
-    dir: path.join(NM, p),
-    version: JSON.parse(fs.readFileSync(path.join(NM, p, 'package.json'), 'utf8')).version,
-    enabled: true,
-  }));
+  return PKGS.map((p) => {
+    const dir = path.join(NM, p);
+    const pkgFile = path.join(dir, 'package.json');
+    if (!fs.existsSync(pkgFile)) {
+      // ★ 找不到就说清楚是「哪个路径下没有哪个包」——不许抛一堆 ENOENT 让人猜。
+      throw new Error(
+        '找不到包 ' + p + '（期望在 ' + dir + '）\n'
+        + '  ⇒ 本机 profile 的 node_modules 不在这儿。\n'
+        + '  ⇒ 装本插件的 profile 由 DSH_PROFILE / DSH_HOME 决定（没设就用家目录下的 .dsh/profiles）。\n'
+        + '  ⇒ 请在装了本插件的那个 profile 里跑这条自检，或先把 DSH_HOME/DSH_PROFILE 指过去。',
+      );
+    }
+    return {
+      name: p,
+      dir,
+      version: JSON.parse(fs.readFileSync(pkgFile, 'utf8')).version,
+      enabled: true,
+    };
+  });
 }
 
 console.log('\n结论：' + (fail === 0 ? 'PASS（' + pass + ' 条断言全过）' : 'FAIL（' + fail + ' 条不过 / 共 ' + (pass + fail) + ' 条）'));

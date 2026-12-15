@@ -122,8 +122,11 @@ if (typeof prune === 'function') {
 
   if (listSrc) {
     check(
-      'tool_visibility_list 的 4 个 return 都过 pruneNulls',
-      countWrapped(listSrc) === 4,
+      // ★ 2026-12-13（t40）：判据从**写死 4** 改成「**至少**那 4 条已知拒绝路径还在」。
+      //   代理工具新增了拒绝路径（参数类型不对 / 字符串不是合法 JSON）⇒ 写死数字会误伤；
+      //   真正要守的是「没有一个裸的对象字面量 return」（下面那条断言）＋「已知路径不许少」。
+      'tool_visibility_list 的 4 个已知 return 都过 pruneNulls',
+      countWrapped(listSrc) >= 4,
       `实际 ${countWrapped(listSrc)} 处`,
     );
     check(
@@ -137,8 +140,10 @@ if (typeof prune === 'function') {
       // ★ 2026-12-05（task-52）：第 4 个 return 是「受保护的底线工具不许走代理」那条拒绝路径
       //   （edit / write / todo_write / ask_user_question / skill —— 代理调用不产生
       //   宿主会话事件里的 tool/call ⇒ 下游插件核验同意会永远失败 ⇒ 必须原生调用）。
-      'tool_visibility_invoke 的 4 个 return 都过 pruneNulls',
-      countWrapped(invokeSrc) === 4,
+      // ★ 2026-12-13（t40）：同上 —— 新增的拒绝路径（参数类型检查）也必须过 pruneNulls，
+      //   所以「条数」只会增不会减；写死 4 会把合法新增判成红。
+      'tool_visibility_invoke 的 4 个已知 return 都过 pruneNulls',
+      countWrapped(invokeSrc) >= 4,
       `实际 ${countWrapped(invokeSrc)} 处`,
     );
     check(

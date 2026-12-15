@@ -101,7 +101,7 @@ function countBeforeSection10() {
 }
 function headBaselineCount() {
   try {
-    const src = execFileSync('git', ['show', 'HEAD:' + SELF_REL], { cwd: REPO_ROOT, encoding: 'utf8' });
+    const src = execFileSync('git', ['show', 'HEAD:' + SELF_REL], { windowsHide: true, cwd: REPO_ROOT, encoding: 'utf8' });
     return String((src.match(/\n\s*check\(/g) || []).length);
   } catch {
     return '取不到（git 不可用或没有基线）';

@@ -150,7 +150,7 @@ function runMutationSelfTest() {
     const runCopy = () => spawnSync(
       process.execPath,
       [path.join(tmp, 'scripts', SCRIPT_NAME)],
-      { encoding: 'utf8', cwd: tmp, maxBuffer: 32 * 1024 * 1024 },
+      { windowsHide: true, encoding: 'utf8', cwd: tmp, maxBuffer: 32 * 1024 * 1024 },
     );
 
     /** 数一条输出里有几行 [FAIL]（不用正则 ⇒ 不用跟引号/转义较劲）。 */

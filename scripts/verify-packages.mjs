@@ -373,7 +373,7 @@ eq(
 let oldMod = null;
 try {
   const oldSrc = execFileSync('git', ['show', 'HEAD:lib/official-bundles.js'], {
-    cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+          windowsHide: true,cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
   });
   // ★ 用 data: URL 载入 —— 不落临时文件（这条自检不写任何文件）。
   oldMod = await import('data:text/javascript;base64,' + Buffer.from(oldSrc, 'utf8').toString('base64'));

@@ -2,9 +2,9 @@
 
 **中文** | [English](../README.md)
 
-当前版本：0.1.3
+当前版本：0.1.6
 
-需要 DeepSeek Harness 0.2.2 或更新版本。插件每次处理网页请求之前，都要先问宿主一句「这道请求允不允许过」，而那道准入闸是 0.2.2 才有的；装在更老的宿主上，接口会一律拒绝（宁可拒绝，不可放行）。声明的范围是 0.2.2 起、不到 0.3.0 —— 权威值是 `package.json` 里的 `engines.dsh`。
+需要 DeepSeek Harness 0.2.2 或更新版本。两条宿主线都支持：0.2.x 上插件通过 `tools.view()` 读工具表，0.3.x 上通过注册表（`getAll()` / `get()`）读——**按接口在不在自动选线，不看版本号**。插件每次处理网页请求之前，都要先问宿主一句「这道请求允不允许过」，而那道准入闸是 0.2.2 才有的；装在更老的宿主上，接口会一律拒绝（宁可拒绝，不可放行）。声明的范围是 0.2.2 起、不到 0.4.0 —— 权威值是 `package.json` 里的 `engines.dsh`。**0.1.4 是最后一次在真机验证 0.2.x 线的版本；0.1.5 起只支持 0.3.x。**
 
 > 一句话：**把不常用的工具从模型眼前收起来省 token，需要时一句话就能取回来。**
 
@@ -116,6 +116,23 @@ node scripts/audit-tools.mjs --dry-run       # 只看表，不写文件
 产物落在 `<DSH_HOME>/storages/dsh-tool-visibility/policy.json`，插件启动时读它（**只为了显示**）。**建议每隔一两周重跑一次**——插件装新工具后统计会过期，`runtime.json` 里的统计新鲜度会显示出来。
 
 > 为什么这里**不带** profile 子目录：宿主进程里没有可靠的 `DSH_PROFILE`，统计脚本和插件各拼一份 profile 目录就会互相读不到（本插件 v0.1.0 就踩过这个坑：脚本写了一份、插件读的是另一份）。两边统一用同一个绝对路径，这类静默失配就不存在了。
+
+### 设置页列出的「工具全集」= 宿主**完整注册表**（2026-12-14）
+
+设置页列出的名单 = 宿主**此刻的完整工具注册表**，而且是**把所有在线会话的作用域都读一遍**得来的 —— 不再只借**一个**会话：
+
+- 宿主把工具**分层**放：**全局层**（profile 插件注册的那批）+ **会话层**（宿主自己的 `read` / `pwsh` / `terminal_*` / `job_*` / `present` …，**只有那个会话有**）。
+- 只借一个**子代理**会话 ⇒ 只能看见全局层那一批。宿主会话层的那批工具在页面上**一条都没有** —— 搜不到、勾不了，统计页还把它们标成「**已移除**」。真机读数：页面 **114** 条 vs 宿主注册表 **147** 条 ⇒ **33 个工具看不见**（`pwsh`、`read`、`present`、`job_*`、`terminal_*`、`web_search` …）。
+- 现在把所有在线会话的作用域 ∪ 全局目录一起读 ⇒ 名单**就是**完整注册表，逐名对得上。
+
+两个概念、两个字段，**不许混用**：
+
+| 是什么 | 字段 | 回答什么问题 |
+| --- | --- | --- |
+| **完整注册表**（宿主此刻注册着的全部工具） | `ownership.hostToolNames` | 「宿主**还注册着**它吗？」⇒ 「**已移除**」徽标 |
+| **收窄后可见集**（收窄生效后宿主还看得见的那批） | `ownership.visibleToolNames` | 「模型**此刻看得见**吗？」 |
+
+**收起 ≠ 已移除。** 宿主还注册着的工具，无论你收没收它，都不会标「已移除」。`scripts/verify-settings-route.mjs` 把两半都钉住：名单必须包含注册表里的每个名字（包括只在别的会话作用域里才有的那些），「已移除」的判据必须是完整注册表 —— 变异自测（`node scripts/verify-settings-route.mjs --mutate`）会把两半**分别**改坏，两处都必须当场变红。
 
 ## 工具和包是从哪拿到的（别再猜，也别再建映射表）
 
@@ -229,7 +246,7 @@ tool_visibility_invoke({ tool: "cua_driver_native__click", arguments: { x: 100, 
 
 ## 自检
 
-`scripts/` 下现在有 **52 条**自检（51 个 `verify-*.mjs` + 1 个 `verify-client-load.cjs`），一条命令跑完：
+`scripts/` 下的自检用一条命令跑完 —— **条数以脚本输出为准**（`node scripts/verify-artifact-freshness.mjs --counts`），不在这里写死数字：
 
 ```bash
 node scripts/run-all-checks.mjs            # 跑全部，逐条报过/挂，末尾给总数
@@ -238,7 +255,7 @@ node scripts/run-all-checks.mjs --verbose  # 顺带把每条的输出也打出�
 
 任一脚本退出码非 0 即未通过。**规矩：`verify-host-link` 不通过时不许声称「改完生效了」**——那说明宿主跑的是另一份副本。
 
-要单跑某一条（下面 52 条是 `ls scripts/verify-*` 的真实清单，与仓库里实际存在的文件一一对应）：
+要单跑某一条（下面的清单是 `ls scripts/verify-*` 的真实内容，与仓库里实际存在的文件逐名一一对应 —— 有守卫在核对）：
 
 ```bash
 node scripts/verify-artifact-freshness.mjs        # 产物 lib/client.js 里烘的包判定表过期了要能被发现
@@ -248,6 +265,8 @@ node scripts/verify-ci-failure-summary.mjs        # CI 失败时，失败原文 
 node scripts/verify-client-load.cjs               # 浏览器半侧产物 lib/client.js 能加载
 node scripts/verify-config-schema.mjs             # 守住「插件必须向宿主声明 Config」这个坑
 node scripts/verify-default-all-resident.mjs      # 出厂默认必须是「全部工具都常驻」，并能自动发现窄名单
+node scripts/verify-diagnostics-contract.mjs     # 诊断字段契约：读的键必须在契约里、不许静默默认（?? 0）、读错来源段当场判红
+node scripts/verify-display-order.mjs            # 设置页的显示顺序快照：打开只读落盘那份（不重算、不写盘）；点「统计」「保存」才重算并落盘；数据刷新不重排
 node scripts/verify-host-link.mjs                 # 宿主加载的是软链、且那份与仓库哈希一致（改完生效的前提）
 node scripts/verify-host-restrict-report.mjs      # 「宿主拒绝收窄」那条路 + 老字段读时迁移：一个名字收不掉不许拖垮全部收窄
 node scripts/verify-host-table-epoch.mjs          # 宿主工具表「纪元口径」（不拿子代理的窄表当权威）
@@ -258,6 +277,7 @@ node scripts/verify-live-narrow.mjs               # 真机收窄证据（只读�
 node scripts/verify-lock-ask-user-question.mjs     # 「ask_user_question 进锁」：锁赢过用户名单，设置页里灰掉
 node scripts/verify-lock-scope.mjs                # 「锁死范围」：锁正好 3 个（两个元工具 + ask_user_question），edit/write/todo_write/skill 都不锁
 node scripts/verify-main-agent-default.mjs         # 「主代理只读」默认关着：主代理直接看得见 edit/write，开关本身还留着
+node scripts/verify-no-local-paths.mjs           # 仓内脚本禁本机绝对路径 / 用户名 / 端口 / profile 名（这个插件要发市场）
 node scripts/verify-narrow.mjs                    # 收窄自检：在真正生效的那条路上验
 node scripts/verify-ownership-live.mjs            # 「映射死链」自检（防映射表过期）
 node scripts/verify-ownership-scope.mjs           # 归属表必须用「宿主全量工具表」（取数口径）
@@ -278,14 +298,17 @@ node scripts/verify-rename-inference.mjs          # 改名沿用旧状态：同�
 node scripts/verify-resident-consistency.mjs      # 设置页与判定层逐工具对齐（0 分歧）
 node scripts/verify-route-admit.mjs               # 宿主准入层（门锁）：没会话的请求被拒且一个字都不写；拿不到闸回 503；删掉门锁必红
 node scripts/verify-route-guard.mjs              # 宿主侧路由的「工具名单校验」自检
+node scripts/verify-root-cause-ledger.mjs         # 根因账本：代码注释里引用的 RC-id 必须能在账本里找到，证据文件真实存在
 node scripts/verify-save-fallback.mjs             # 本地退路 config.json 能存也能读回来
 node scripts/verify-save-guard.mjs                # 保存闸自检
 node scripts/verify-save-reason.mjs               # 保存失败时 reason 说清断在哪一环
+node scripts/verify-selftest-isolation.mjs        # 自检隔离：全部自检跑完后生产目录逐文件哈希不变
 node scripts/verify-settings-count.mjs            # 设置页「计数」：包行显示的工具数对不对
 node scripts/verify-settings-groups.mjs           # 设置页按前缀分组、组可展开逐个取消、名单来自宿主工具表
 node scripts/verify-settings-newtool-ui.mjs       # 设置页：「新工具默认」开关（默认常驻）、归属缺失提示只在独立组出现、「可能改过名」徽标只在 ambiguous 非空时出现
-node scripts/verify-settings-route.mjs            # 宿主侧设置路由真注册到 webServer
+node scripts/verify-settings-route.mjs            # 宿主侧设置路由真注册到 webServer；工具全集 = 宿主完整注册表（并所有在线会话的作用域），收窄后可见集是另一个字段
 node scripts/verify-stats-filter-ui.mjs            # 排行榜：「已移除」徽标 + 「所有工具 / 当前生效工具」筛选
+node scripts/verify-source-identity.mjs           # 宿主跑的是不是当前这份字节（插件自己算自身源文件 sha256；对不上 ⇒ 先重启再复测）
 node scripts/verify-stats-source.mjs               # 统计必须来自磁盘上那份快照（不是产物里烘死的旧快照）；结果落盘后重开能读回
 node scripts/verify-stats-daily.mjs                # 按天明细（存 10 天）+ 书签式增量：同一个会话扫两次不许重复计数
 node scripts/verify-stats-daily-ui.mjs             # 设置页按天统计：天数下拉框恢复可用、选几天就是从昨天往前数几个整天、当天数据不算、昨天的数也不冒充今天
@@ -301,6 +324,25 @@ node scripts/verify-volatile-form.mjs             # 用宿主真实的 volatileF
 - **有设置页**，在宿主设置里的「工具可见性」一栏，标签页分「调用统计」/「常驻勾选」两块（详见上面「设置页怎么用」）。磁盘读数文件 `runtime.json` 仍然是运行读数的唯一权威（见「出问题时先看哪儿」）。
 - **统计口径是「最近 N 天的调用次数」**，按天窗口是**从昨天往前数几个整天**、**当天数据不计入**（每天 0 点后才统计前一天），某个工具这周没用不等于永远不用——这也正是它被收起来后还能一句话取回的原因。统计只用来显示，不参与判定。
 - **收窄状态跟着会话走**：新会话创建时按**当前勾选**应用一次；重启后按**当前勾选**重新判定。这是有意的——不把「收窄结果」写进磁盘，就不会出现「装了插件永久改变工具集」那种难以回退的状态。
+### 「快照只允许一份」⇒ 两个实例共用同一个数据目录时怎么算（2026-12-14）
+
+设置页首屏读的那份快照（`settings-snapshot.json`）**一个数据目录里只有一份**（用户拍板：
+不按实例分槽、不留最近 N 份）。由此有一条**约束**，用之前请知道：
+
+- **同一个数据目录被两个实例共用时**（例如本机同时跑「桌面宿主」和「本机 `dsh web`」），
+  两边写的是**同一个文件**。规矩是「**别的进程**写的那份还新鲜，就不覆盖它」
+  ⇒ 两个**不同进程**不会来回盖，也就不会「每次打开设置页都重写一次快照」。
+- **代价（明说，只对别的进程成立）**：那份文件归先写的那个**别的进程** ⇒ 那个进程还在跑时，
+  本实例每次打开都走现场重建（慢路径：现场算一遍再回），**不会**命中它的快照；
+  等它退出（那份快照过期）后才轮到本实例接手。
+- 判定口径看实例标识（形状是 `<pid>@<启动时刻>#<序号>`）：
+  · **同一个 pid** ⇒ 同一个进程里的另一条路由实例（宿主那边把插件换掉后的上一代模块实例也算）
+    ⇒ **可以直接接手**，与启动时刻、与那份快照的年龄都无关（同进程读的是同一份工具表，接手只是同一份数据）；
+  · **别的 pid** ⇒ **按那份快照的年龄**判：还新鲜（≤ 5 分钟）就当那个进程还活着 ⇒ 不覆盖；
+    过期了 ⇒ 当它已经退出 ⇒ 接手。
+  ⇒ 一句话：**「不覆盖」只对别的进程成立；同一个进程里永远是接手。**
+- 快照里**只存工具表那一份**，配置值一律现问宿主 ⇒ 重开不会看到旧值。
+
 ### 有一类工具，插件**看不见**（用户拍板后的处理方式）
 
 有些插件（典型是 `dsh-ops`）的工具名是 `前缀 + 名字` **运行时拼**出来的，源码里没有
@@ -371,6 +413,8 @@ node scripts/verify-volatile-form.mjs             # 用宿主真实的 volatileF
 | 验了什么 | 结论 | 记录 |
 |---|---|---|
 | 设置接口对「没有宿主会话」的请求是否拒绝，对「有会话」的请求是否照常服务 | **通过**（真机 `0.2.2-rc.5`）。**0.2.3 线没有真机验证过** —— 那条线只有源码比对 + 假宿主模拟 | [2026-12-10-网页接口鉴权门锁](./measurements/2026-12-10-网页接口鉴权门锁.md) |
+| 诊断契约分成「开机」「每轮」两张快照；需要本机宿主的检查明确跳过并计数（不冒充失败）；自检条数由脚本从磁盘数出、文档只放指针 —— 0.1.6（本版不改行为） | **通过**（代码级校验） | [2026-12-13-0.1.6-交付验证](./measurements/2026-12-13-0.1.6-交付验证.md) |
+| 桌面端与托管 web 端的设置页 / 统计页 / 收窄 / 代理通道，0.1.5 | **通过** | [2026-12-13-桌面0.3验证](./measurements/2026-12-13-桌面0.3验证.md) |
 | 桌面端与托管 web 端的设置页，0.1.0 发版前 | **通过** | [2026-12-09-发版前真机实测桌面与web](./measurements/2026-12-09-发版前真机实测桌面与web.md) |
 
 数字与原始读数在那两份记录里，本节不复述。每份记录最后都有一段「限制」，写明**这次没覆盖什么** —— 信结论之前先读那一段。

@@ -78,7 +78,7 @@ if (!ids.includes(PLUGIN_ID)) fail('覆盖层里没有 ' + PLUGIN_ID + ' 条目'
 // ── 改之前先跑一次守卫（基线）──────────────────────────────────────────
 function runGuard(extra = []) {
   const script = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), 'verify-profile-overlay.mjs');
-  const r = spawnSync(process.execPath, [script, '--profile', profileDir, ...extra], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [script, '--profile', profileDir, ...extra], { windowsHide: true, encoding: 'utf8' });
   return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
 }
 

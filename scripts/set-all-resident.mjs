@@ -81,7 +81,7 @@ for (const need of ['agent-default-model', PLUGIN_ID]) {
 const here = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 function runGuard(extra = []) {
   const r = spawnSync(process.execPath, [path.join(here, 'verify-profile-overlay.mjs'), '--profile', profileDir, ...extra], {
-    encoding: 'utf8',
+          windowsHide: true,encoding: 'utf8',
   });
   return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
 }

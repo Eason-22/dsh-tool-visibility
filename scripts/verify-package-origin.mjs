@@ -228,33 +228,67 @@ check(
 console.log('');
 console.log('③ 改造前后对比（拿已存的基线与本轮扫描结果比；新增不设上限，每一条都列出并给依据）');
 
+/**
+ * 读**当下**这台机器的宿主工具表快照（宿主自己写下的那份归属快照）。
+ *
+ * ★ 为什么需要它（2026-12-13，t18）：基线是**某个时刻**的快照，宿主工具表会变
+ *   （插件升级 / 停用 ⇒ 工具名换一批）。拿「基线那份宿主表」算本轮归属、
+ *   再要求「一条都不许消失」＝要求**跨代也不许变** ⇒ 插件一升级就假红。
+ *   ⇒ 两边都取「当下」这一代 ⇒ 比较才在同一个时代里发生。
+ *
+ * @returns {{hostToolNames: string[], hostPackageTools: object}|null}
+ */
+function readCurrentHostSnapshot() {
+  const file = path.join(
+    process.env.DSH_HOME?.trim() || path.join(os.homedir(), '.dsh'),
+    'storages', 'dsh-tool-visibility', 'tool-ownership.json',
+  );
+  try {
+    const cur = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Array.isArray(cur?.hostToolNames)) return null;
+    return {
+      hostToolNames: cur.hostToolNames,
+      hostPackageTools: (cur.hostPackageTools && typeof cur.hostPackageTools === 'object') ? cur.hostPackageTools : {},
+    };
+  } catch { return null; }
+}
+
+const currentSnapshot = readCurrentHostSnapshot();
+
 if (!fs.existsSync(BASELINE_FILE)) {
   console.log(`  [过] ③ 基线快照不存在（${BASELINE_FILE}）⇒ 前后对比跳过`);
+} else if (!currentSnapshot) {
+  // ★ 跨代比较**不可评价** ⇒ 跳过并说明（**不判红**，也不能当成通过）。
+  console.log('  [跳过] ③ 读不到当下的宿主工具表快照 ⇒ 跨代比较不可评价 ⇒ 本轮不比（不是通过）');
 } else {
   const baseline = JSON.parse(fs.readFileSync(BASELINE_FILE, 'utf8'));
   const baseTools = baseline.tools && typeof baseline.tools === 'object' ? baseline.tools : {};
 
-  // ★ 用**同一套输入**重算一遍归属：已装的包 + 基线里的宿主工具表 + 基线里的宿主包工具。
-  //   （宿主的包工具表是从宿主 app.asar 读的 —— 这里用基线里那份，免得环境漂移影响对比。）
+  // ★ 用**同一套输入**重算一遍归属：已装的包 + **当下**的宿主工具表 + 当下的宿主包工具。
+  //   （两边都取「当下」这一代 ⇒ 比较在同一个时代里发生。）
   const { computeOwnership, resolveInstalledPackages } = await import('../lib/tool-ownership.js');
   const { extractCandidatesFromSource, collectSources, isProductionPath } = await import('../lib/tool-scan.js');
   const installed = resolveInstalledPackages({ nodeModules: NODE_MODULES });
-  const hostPackageTools = baseline.hostPackageTools && typeof baseline.hostPackageTools === 'object'
-    ? baseline.hostPackageTools
-    : {};
+  const hostPackageTools = currentSnapshot.hostPackageTools;
   const computed = computeOwnership({
     packages: installed.packages,
-    hostTools: baseline.hostToolNames || [],
+    hostTools: currentSnapshot.hostToolNames,
     hostPackageTools,
     hostPackageNames: Object.keys(hostPackageTools),
   });
   const nowTools = computed.tools && typeof computed.tools === 'object' ? computed.tools : {};
 
-  const baseKeys = Object.keys(baseTools);
-  const nowKeys = Object.keys(nowTools);
+  // ★ 比较范围 = 「宿主今天还在提供的工具」⇒ 两边都只在这批工具上比。
+  const hostSet = new Set(currentSnapshot.hostToolNames);
+  const baseKeys = Object.keys(baseTools).filter((n) => hostSet.has(n));
+  const nowKeys = Object.keys(nowTools).filter((n) => hostSet.has(n));
   const added = nowKeys.filter((n) => !baseTools[n]);
   const removed = baseKeys.filter((n) => !nowTools[n]);
   const changed = nowKeys.filter((n) => baseTools[n] && nowTools[n] !== baseTools[n]);
+  // ★ 宿主已经不再提供的旧名（基线里有、今天的宿主表里没有）—— 如实报出来，不判红。
+  const retired = Object.keys(baseTools).filter((n) => !hostSet.has(n));
+  console.log(`      · 比较范围：宿主今天还在提供的 ${hostSet.size} 个工具里，基线认出来的 ${baseKeys.length} 条 / 本轮认出来的 ${nowKeys.length} 条`);
+  console.log(`      · 宿主已经不再提供、因此不参与本轮判定的旧名：${retired.length} 个`);
 
   // ★ 每一条新增/消失/变更都要能说清「它凭哪条证据归到了那个包」⇒
   //   这里现算：把那个包的源码再扫一遍，看这个工具名是靠哪条证据被认出来的。
@@ -296,9 +330,13 @@ if (!fs.existsSync(BASELINE_FILE)) {
   //   站得住 = ① 它是宿主工具表里**真实存在**的工具（不是编出来的）
   //            ② 它的归属指着一个**真实存在的包**
   //            ③ 它有可复述的判定依据（证据类型 + 文件）
-  const hostSet = new Set(baseline.hostToolNames || []);
   const addedReal = added.filter((n) => hostSet.has(n));
-  const addedWithPkg = added.filter((n) => typeof nowTools[n] === 'string' && nowTools[n].includes('/'));
+  // ★ 「指着真实的包」= 包名在**本机真装着的包**里（2026-12-13，t18）。
+  //   旧判据用「包名里带斜杠」当代理（`includes('/')`）—— 那是**带 scope 的包**的特征，
+  //   而**不带 scope 的包**（dsh-goal-contract 这种）压根没有斜杠 ⇒ 被判成「没指着包」⇒ 假红。
+  //   ⇒ 改成拿真装的包名当集合来比（运行时枚举，不写死任何包名）。
+  const installedPackageNames = new Set(installed.packages.map((p) => p.name));
+  const addedWithPkg = added.filter((n) => installedPackageNames.has(nowTools[n]));
   const addedWithEvidence = added.filter((n) => !evidenceFor(n, nowTools[n]).startsWith('（没扫到证据）'));
 
   check(
@@ -332,14 +370,20 @@ if (!fs.existsSync(BASELINE_FILE)) {
     `${changed.length} 条：${changed.map((n) => `${n}（${baseTools[n]} → ${nowTools[n]}）`).join('、') || '（无）'}`,
   );
 
-  // ★ 证明对比**没有过滤**：三类条数加起来 = 两边集合的对称差（一个都没跳过）。
-  const unionSize = new Set([...baseKeys, ...nowKeys]).size;
-  const symmetricDiff = unionSize - new Set([...baseKeys, ...nowKeys.filter((n) => baseTools[n])]).size;
+  // ★ 证明对比**没有过滤**：三类条数加起来 = 两边集合的**真正对称差**。
+  //   ★ 公式要对：|A Δ B| = |A| + |B| − 2|A ∩ B|；
+  //     旧写法算出来的是「|B \ A|」（只有新的一边）⇒ 恒等于 added ⇒ 这条断言其实是
+  //     「removed + changed 必须为 0」的重复，压根没在证明「没有过滤」。
+  //     （2026-12-13，t18：旧公式在本机算出「对称差 1」，而三類合计 65 ⇒ 判红 ⇒ 假红。）
+  //   ★ 变更类在对称差里算**两次**（同一个键，两边值不同）⇒ 恒等式是
+  //     新增 + 消失 + 2×变更 = 对称差。
+  const intersection = baseKeys.filter((n) => nowTools[n] !== undefined).length;
+  const symmetricDiff = baseKeys.length + nowKeys.length - 2 * intersection;
   check(
-    '③-e 前后对比**没有过滤**：新增 + 消失 + 变更 = 两边集合的对称差（一条都没跳过、没排除）',
-    added.length + removed.length + changed.length === symmetricDiff,
-    `三類合计 ${added.length + removed.length + changed.length} = 对称差 ${symmetricDiff}`,
-    `三類合计 ${added.length + removed.length + changed.length}｜对称差 ${symmetricDiff}`,
+    '③-e 前后对比**没有过滤**：新增 + 消失 + 2×变更 = 两边集合的对称差（一条都没跳过、没排除）',
+    added.length + removed.length + 2 * changed.length === symmetricDiff,
+    `三類合计 ${added.length + removed.length + 2 * changed.length} = 对称差 ${symmetricDiff}`,
+    `三類合计 ${added.length + removed.length + 2 * changed.length}｜对称差 ${symmetricDiff}`,
   );
 
   check(
@@ -387,7 +431,7 @@ try {
     const res = await import('node:child_process').then(({ spawnSync }) => spawnSync(
       process.execPath,
       [probe],
-      { encoding: 'utf8', cwd: tmpRoot, maxBuffer: 8 * 1024 * 1024 },
+      { windowsHide: true, encoding: 'utf8', cwd: tmpRoot, maxBuffer: 8 * 1024 * 1024 },
     ));
     const out = `${res.stdout || ''}${res.stderr || ''}`;
     if (res.status !== 0) return { names: [], error: out.trim().slice(0, 200) };
@@ -452,7 +496,7 @@ const { detectRuntimePublisherTools, detectRuntimePublishers } = await import('.
 // ── 改前那份写死的清单：从 **git HEAD 的旧文件**里抽出来（这里**不再抄一份**） ──
 function readBeforeHardcodedList() {
   try {
-    const old = execFileSync('git', ['show', 'HEAD:lib/tool-ownership.js'], { cwd: REPO, encoding: 'utf8' });
+    const old = execFileSync('git', ['show', 'HEAD:lib/tool-ownership.js'], { windowsHide: true, cwd: REPO, encoding: 'utf8' });
     const m = /KNOWN_RUNTIME_PUBLISHERS\s*=\s*Object\.freeze\(\{[\s\S]*?tools:\s*Object\.freeze\(\[([\s\S]*?)\]\)/.exec(old);
     if (!m) return null;
     const names = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
@@ -617,6 +661,137 @@ try {
   );
 } finally {
   fs.rmSync(fakeRoot, { recursive: true, force: true });
+}
+
+/* ── ⑳ 归属识别：前缀证据 + 唯一映射推断（2026-12-14，t16）──────────────────
+ * 用户报的「分组错乱」第 3 条：`timeline_tasks` 这种**字面量名字、注册点隔一层**的工具
+ * 认不出归属 ⇒ 设置页落进「独立工具」，和真正孤立的工具混在一起。
+ * 两条机制，各自独立变红：
+ *   ① 前缀证据从 1 条放宽成 2 条（`tools.register(` + `defineTool(`）——
+ *      定义与注册分居两个文件的宿主包，前缀不再丢；
+ *   ② 唯一映射推断 —— 拿「已认领的同族工具」反推前缀归属，**只认唯一映射**。
+ */
+{
+  const { extractNamePrefixes } = await import('../lib/tool-scan.js');
+  const { computeOwnership, toolNamePrefix } = await import('../lib/tool-ownership.js');
+
+  // ① 前缀证据：只在 `defineTool(` 里声明的模板串，以前**一个前缀都读不到**。
+  const DEFINE_ONLY_SRC = [
+    'const tool = defineTool({',
+    '  name: `zzfam_${kind}`,',
+    '  description: "x",',
+    '})',
+  ].join('\n');
+  const REGISTER_ONLY_SRC = [
+    'ctx.tools.register(defineTool({',
+    '  name: `zzreg_${kind}`,',
+    '}))',
+  ].join('\n');
+  const NO_EVIDENCE_SRC = 'const label = `zznone_${kind}`\n';
+  check(
+    '⑳.1 前缀证据认 `defineTool(`：只在 defineTool 里声明的模板串算前缀（放宽前读不到）',
+    JSON.stringify(extractNamePrefixes(DEFINE_ONLY_SRC)) === JSON.stringify(['zzfam_']),
+    '["zzfam_"]',
+    JSON.stringify(extractNamePrefixes(DEFINE_ONLY_SRC)),
+  );
+  check(
+    '⑳.2 原来的 `tools.register(` 证据照旧算数（放宽不是替换）',
+    JSON.stringify(extractNamePrefixes(REGISTER_ONLY_SRC)) === JSON.stringify(['zzreg_']),
+    '["zzreg_"]',
+    JSON.stringify(extractNamePrefixes(REGISTER_ONLY_SRC)),
+  );
+  check(
+    '⑳.3 两种证据都没有的文件 ⇒ 一个前缀都不认（放宽没有变成「随便认」）',
+    JSON.stringify(extractNamePrefixes(NO_EVIDENCE_SRC)) === JSON.stringify([]),
+    '[]',
+    JSON.stringify(extractNamePrefixes(NO_EVIDENCE_SRC)),
+  );
+
+  // ② 唯一映射推断：夹具里全是**合成名字**（不碰任何真工具名 / 真包名）。
+  //    · zzuni_* 同族三个，只有两个认得出 ⇒ 第三个按唯一映射补上；
+  //    · zzamb_* 被两个包用过 ⇒ 歧义 ⇒ 一个都不补；
+  //    · zzalone 没有前缀 ⇒ 不动。
+  const hostTools = new Set(['zzuni_a', 'zzuni_b', 'zzuni_c', 'zzamb_a', 'zzamb_b', 'zzamb_c', 'zzalone']);
+  const hostPackageTools = {
+    zzuni_a: 'zz-pkg-one',
+    zzuni_b: 'zz-pkg-one',
+    zzamb_a: 'zz-pkg-one',
+    zzamb_b: 'zz-pkg-two',
+  };
+  const inferred = computeOwnership({
+    packages: [],
+    hostTools,
+    hostPackageTools,
+    hostPackagePrefixes: new Map([['zz-pkg-one', []], ['zz-pkg-two', []]]),
+  });
+  check(
+    '⑳.4 唯一映射 ⇒ 同族落单的那个补上归属（zzuni_c → zz-pkg-one）',
+    inferred.hostPackageTools.zzuni_c === 'zz-pkg-one',
+    'zz-pkg-one',
+    String(inferred.hostPackageTools.zzuni_c),
+  );
+  check(
+    '⑳.5 ★★★ 歧义（同一前缀被两个包用过）⇒ **一个都不补**（唯一映射是硬规矩，不许放宽成多数映射）',
+    inferred.hostPackageTools.zzamb_c === undefined,
+    '不推测（undefined）',
+    String(inferred.hostPackageTools.zzamb_c),
+  );
+  check(
+    '⑳.6 已经有归属的工具**一个都不动**（推断不覆盖字面量 / 已有映射）',
+    inferred.hostPackageTools.zzuni_a === 'zz-pkg-one'
+      && inferred.hostPackageTools.zzamb_a === 'zz-pkg-one'
+      && inferred.hostPackageTools.zzamb_b === 'zz-pkg-two',
+    '三条原样不变',
+    JSON.stringify({
+      zzuni_a: inferred.hostPackageTools.zzuni_a,
+      zzamb_a: inferred.hostPackageTools.zzamb_a,
+      zzamb_b: inferred.hostPackageTools.zzamb_b,
+    }),
+  );
+  check(
+    '⑳.7 没有前缀的孤立名字**不推断**（zzalone 仍然没有归属）',
+    inferred.hostPackageTools.zzalone === undefined,
+    '不推测（undefined）',
+    String(inferred.hostPackageTools.zzalone),
+  );
+  check(
+    '⑳.8 前缀取「最后一个 `_` 之前」（同族要够近才算一家，不然 list_ 会认掉 list_agents）',
+    toolNamePrefix('zzuni_c') === 'zzuni_'
+      && toolNamePrefix('list_subagent_models') === 'list_subagent_'
+      && toolNamePrefix('zzalone') === null,
+    'zzuni_ / list_subagent_ / null',
+    JSON.stringify([toolNamePrefix('zzuni_c'), toolNamePrefix('list_subagent_models'), toolNamePrefix('zzalone')]),
+  );
+  // ⑳.9 / ⑳.10：直接喂夹具验「保留名不盖」与「歧义不补」这两条硬规矩
+  //   （生产路径上很难造出这两种状态 ⇒ 直接调那个函数，不用整条 computeOwnership）。
+  const { applyUniquePrefixInference } = await import('../lib/tool-ownership.js');
+  const mkState = () => ({
+    tools: Object.create(null),
+    toolOwner: new Map(),
+    packageTools: Object.create(null),
+    verdicts: Object.create(null),
+    diagnostics: [],
+    hostTools: new Set(['zzres_one', 'zzres_two', 'zzres_three']),
+    hostPackageTools: { zzres_one: 'zz-pkg-one', zzres_two: 'zz-pkg-one' },
+    hostPrefixes: new Map([['zz-pkg-one', []]]),
+  });
+  const stReserved = mkState();
+  // zzres_three 是「运行时发布者自己声明的」硬证据 ⇒ 推断**不许**盖掉它。
+  const resOut = applyUniquePrefixInference({ ...stReserved, reservedTools: new Set(['zzres_three']) });
+  check(
+    '⑳.9 ★★ 已知运行时发布者的工具名 ⇒ 唯一映射**也不许**推断盖掉（硬证据优先于推断）',
+    stReserved.hostPackageTools.zzres_three === undefined && resOut.claimed === 0,
+    '不补（claimed=0）',
+    `claimed=${resOut.claimed} / zzres_three=${String(stReserved.hostPackageTools.zzres_three)}`,
+  );
+  const stFree = mkState();
+  const freeOut = applyUniquePrefixInference({ ...stFree, reservedTools: new Set() });
+  check(
+    '⑳.10 反向对照：同一个夹具、去掉保留名 ⇒ 它**就会**被补上（证明⑳.9 不是空转）',
+    stFree.hostPackageTools.zzres_three === 'zz-pkg-one' && freeOut.claimed === 1,
+    'zz-pkg-one（claimed=1）',
+    `${String(stFree.hostPackageTools.zzres_three)}（claimed=${freeOut.claimed}）`,
+  );
 }
 
 finish('verify-package-origin');
