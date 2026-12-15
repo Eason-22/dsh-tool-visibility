@@ -1,0 +1,42 @@
+{
+  "bad": {
+    "badShape": {
+      "status": 400,
+      "ok": false,
+      "error": "bad-value",
+      "detail": "hiddenTools must be a list of strings"
+    },
+    "unknownKeyOnly": {
+      "status": 400,
+      "ok": false,
+      "error": "no-writable-key",
+      "detail": null
+    },
+    "wrongContentType": {
+      "status": 415,
+      "ok": false,
+      "error": "json-required",
+      "detail": null
+    }
+  },
+  "afterRestoreToggle": {
+    "releaseChecked": true,
+    "groupOpen": true,
+    "summary": "常驻覆盖 100.0% 调用 | 约 69 个工具/轮 | 隐藏 0 个 | i",
+    "toolsTab": "常驻勾选·已选 69 个工具",
+    "statusLines": [
+      "已保存，下一轮对话就生效 (宿主表单已接受，且已写进持久配置（插件快照已刷新）)"
+    ],
+    "errorText": false
+  },
+  "afterSave": {
+    "releaseChecked": true,
+    "groupOpen": true,
+    "summary": "常驻覆盖 100.0% 调用 | 约 69 个工具/轮 | 隐藏 0 个 | i",
+    "toolsTab": "常驻勾选·已选 69 个工具",
+    "statusLines": [
+      "已保存，下一轮对话就生效 (宿主表单已接受，且已写进持久配置（插件快照已刷新）)"
+    ],
+    "errorText": false
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "badMethod": {
+    "status": 405,
+    "ok": false,
+    "error": "method-not-allowed",
+    "allow": "GET, POST"
+  },
+  "statsTab": {
+    "found": true,
+    "text": "调用统计"
+  },
+  "statsPane": {
+    "paneOpen": true,
+    "hasTitle": true,
+    "bodyHead": "统计范围 | 1 天 | 2 天 | 3 天 | 4 天 | 5 天 | 6 天 | 7 天 | 8 天 | 9 天 | 10 天 | 统计 | 上次统计：5 天 / 1,080 次调用 / 31 个工具 |  | 每天 0 点后才会统计前一天的数据，不含当天数据。你选几天，就显示从昨天往前数几天的数据。 |  | 次调用 | 1,080 | 个工具 | 31 | 个会话 | 78 |  | 快照时间：2026-12-13T16:00:39.350Z |  | 排名\t | 调"
+  },
+  "final": {
+    "releaseChecked": true,
+    "toggles": 81,
+    "ticked": 81,
+    "summary": "常驻覆盖 100.0% 调用 | 约 69 个工具/轮 | 隐藏 0 个 | i",
+    "toolsTab": "常驻勾选·已选 69 个工具",
+    "errorText": false
+  }
+}
