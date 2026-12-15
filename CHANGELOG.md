@@ -22,6 +22,22 @@
 
 **修了一条「失败也不影响退出码」的自检。** 诊断契约校验脚本里的断言失败原本只打印、不改变退出码，于是它会显示「全部通过」而实际有断言没过——这正是最该被抓到的一类假绿。现在两个失败通道都算。
 
+**设置页的排序现在跟数字对得上，也不会一打开就重排。** 排序改为只用「调用统计」那一份结果（你选的天数）；没有统计结果时按名字排，不再拿采集用的全量数据凑数。组头同时显示「全组调用次数」和排序真正用的「已勾合计」。打开页面只读上次保存的顺序（从没点过统计/保存就按名字），不计算、不写盘；只有点「统计」或「保存」成功后才会重算并保存顺序；切页签、改勾选都不重排。
+
+**设置页现在列出宿主里的全部工具。** 之前页面只拿到收窄后的名单，漏了 29 个工具（`pwsh`、`read`、`grep`、`glob` 等）——它们搜不到、勾不上，统计页还把其中被收起的一批误标成「已移除」。现在「工具全集」改用宿主完整注册表；「已移除」只对真正不在宿主里的工具标。被收起不等于被移除。
+
+**分组识别的修正。** 认不出归属的工具不再全塞进「独立工具」：同前缀的归成一组，组名原样显示前缀（如 `web_`）并标注「按前缀归并」；能用已认出的同族工具唯一反推出所属插件的，就归回那个包。归属一律来自扫描结果，不写死工具名。
+
+**卸载/停用的插件不再留残影。** 以前插件停用或卸载后，它的工具会一直留在设置页、统计页也不标「已移除」。现在只要它所属的包不在当前已安装清单里（或已停用），就从名单里剪掉；宿主自带包的工具永不剪（哪怕扫描失败或名单为空），无归属的工具一律不剪。
+
+**快照只保留一份。** 设置页数据快照从「按实例多槽、保留最近 8 份」改回只留当前这一份；旧结构直接删掉重建。
+
+**「常驻勾选」只显示现在存在的工具；「调用统计」保留历史，已移除的照旧标「已移除」。** 两页不再互相借用名单，且各有守卫钉住。
+
+**给模型的「被收起工具」清单：说明都来自工具自己的定义。** 不再有手写说明（原来一个包里的多个工具共用第一句描述、没有描述时兜底一句空话）。整份目录有 2000 token 预算，超了整组折叠（整组展开 / 只给名字 / 只给数量 / 整组省略 四选一，绝不展开一半）；被省略的组会在末尾点名。
+
+**测试不再碰你的统计。** 自检会核对生产统计文件跑完一轮后字节不变，变了就判红；写测试数据的路径改用临时目录。
+
 ### English
 
 **This release does not change the plugin's behaviour. It fixes two things that made people misread the state of the world: the plugin's own diagnostic self-check reported a false error, and the repository's checks went red when run on a different machine. Behaviour is identical to 0.1.5.**
@@ -35,6 +51,22 @@
 **The number of self-checks is no longer hard-coded in the docs.** Adding one self-check used to mean editing a dozen numbers across the documentation, and missing one turned the guard red; those numbers were also bound to drift eventually. The count is now produced by a script from what is actually on disk, and the docs only carry a pointer saying "trust the output of this command". The guard itself got stricter: the self-check lists in the README and in the architecture review must match the files on disk one for one -- a missing entry, an extra entry, or a misspelled name all go red, which is harder to game than comparing counts.
 
 **Fixed a self-check whose failures did not affect its exit code.** Assertion failures in the diagnostics-contract checker used to print only, leaving the exit code at zero, so it announced "all assertions passed" while some had actually failed -- exactly the kind of false green worth catching. Both failure paths now count.
+
+**Settings sorting now matches the numbers, and no longer re-sorts on open.** Sorting uses only the result of the last "Usage stats" run (the window you chose); with no stats it sorts by name, never falling back to the collected day-table data. Each group header shows both the whole-group calls and the checked-tools total that the order is based on. Opening the page only reads the saved order (no saved order -> by name): no computation, no write. Only a successful "Stats" or "Save" recomputes and saves the order; switching tabs or toggling checkboxes does not reorder.
+
+**The settings page now lists every tool in the host.** The page used to see only the narrowed list and missed 29 tools (`pwsh`, `read`, `grep`, `glob`, ...): they could not be searched or checked, and the stats page mistakenly flagged some of them as removed. The universe now comes from the host's complete registry; "removed" is only shown for tools that really are not registered. Hidden is not removed.
+
+**Grouping fixed.** Tools with no known package are no longer all dumped into "Standalone tools": tools sharing a prefix are grouped under the prefix as-is (e.g. `web_`) and labelled "grouped by prefix"; when a unique same-family owner can be inferred from tools already recognised, the tool goes back to that package. Ownership always comes from scanning results, never from hard-coded names.
+
+**Disabled or uninstalled plugins no longer leave ghosts behind.** Previously a plugin's tools stayed on the settings page forever after it was disabled or uninstalled, and the stats page did not mark them removed. Now a tool is pruned when its package is no longer in the current installed list (or is disabled). Host-bundled tools are never pruned (even if a scan fails or the list is empty), and tools with no known owner are never pruned.
+
+**One snapshot only.** The settings data snapshot went back from "one slot per instance, keep 8" to a single current one; the old structure is deleted and rebuilt.
+
+**"Resident tools" lists only existing tools; "Usage stats" keeps history and marks removed ones.** The two pages no longer borrow each other's lists, and both rules have guards.
+
+**The hidden-tools catalog shown to the model now takes every description from the tool's own definition.** No hand-written descriptions remain (previously several tools in a package shared the first tool's sentence, and missing descriptions fell back to a stock phrase). The whole catalog has a 2,000-token budget; over budget, whole groups fold (expand all / names only / count only / omit -- never half a group), and omitted groups are named at the end.
+
+**Tests no longer touch your stats.** A self-check verifies the production stats files are byte-identical after a full run and goes red otherwise; test data writes go to a temp directory.
 
 ## 0.1.5 - 2026-12-13
 

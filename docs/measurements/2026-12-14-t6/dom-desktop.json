@@ -1,7 +1,7 @@
 {
   "panelFound": true,
-  "groupRows": 28,
-  "toolRows": 148,
+  "groupRows": 27,
+  "toolRows": 130,
   "hasSortBasis": true,
   "groups": [
     {
@@ -18,7 +18,7 @@
     },
     {
       "name": "独立工具",
-      "meta": "26 个工具·4,648 次调用·已勾 2·已勾合计 4,549 次调用"
+      "meta": "10 个工具·4,647 次调用·已勾 2·已勾合计 4,549 次调用"
     },
     {
       "name": "@deepseek-ai/dsh-tool-pwsh-persistent",
