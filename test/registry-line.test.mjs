@@ -295,10 +295,17 @@ function buildFakeHost(dir, spec) {
 /** 跑一次真机自检脚本（对着 fixture 造的假真机）。 */
 function runLiveNarrow(dir, profileDir) {
   const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'verify-live-narrow.mjs');
+  // ★ 夹具自己指定 DSH_HOME / DSH_PROFILE_DIR ⇒ 必须同时清掉全量入口
+  //   （scripts/run-all-checks.mjs 的隔离环境）注入的 DSH_TOOL_VISIBILITY_DIR /
+  //   DSH_SELFTEST_REAL_HOME：不清的话数据目录仍指向隔离目录（不是夹具的 DSH_HOME），
+  //   verify-live-narrow 读不到夹具 runtime，整组夹具断言会假红。
+  const fixtureEnv = { ...process.env, DSH_HOME: dir, DSH_PROFILE_DIR: profileDir };
+  delete fixtureEnv.DSH_TOOL_VISIBILITY_DIR;
+  delete fixtureEnv.DSH_SELFTEST_REAL_HOME;
   const result = spawnSync(process.execPath, [script], {
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
-    env: { ...process.env, DSH_HOME: dir, DSH_PROFILE_DIR: profileDir },
+    env: fixtureEnv,
     // ★ t38：子进程一律带 windowsHide（否则跑测试时桌面会闪一堆 node 黑框）。
     windowsHide: true,
   });
