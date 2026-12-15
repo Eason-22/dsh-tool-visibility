@@ -194,6 +194,10 @@ function extractBakedJson(source, name) {
   const marker = 'const ' + name + ' = ';
   const at = source.indexOf(marker);
   if (at < 0) return null;
+  // ★ 2026-12-15：没有归属表时产物里烘的是字面量 null（`const __DT_VERDICTS__ = null;`）。
+  //   不认它、直接找后面的 '{' 会抓到别的常量（实测抓到 2 个包），--check 据此重建出
+  //   与普通构建不同的内容 ⇒ CI 上（无宿主数据）刚 build 完就判「产物过期」。
+  if (source.slice(at + marker.length).trimStart().startsWith('null')) return null;
   const start = source.indexOf('{', at + marker.length);
   if (start < 0) return null;
   let depth = 0;
