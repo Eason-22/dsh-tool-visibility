@@ -362,4 +362,146 @@ const FIX_FULL = [
     run.out.split('\n').filter((l) => l.includes('元工具必须在模型工具表里')).join(' | '));
 }
 
+/* ── ⑧ 方案A 回归：工具在 agent 创建后才异步加入（晚加入扫不漏） ───────────── */
+
+console.log('');
+console.log('⑧ 方案A：配置点名的隐藏工具在 agent 创建后才异步加入（registry 线提前封禁）');
+
+/** 跑一次晚加入夹具（独立子进程：模块隔离；也能对临时变异副本跑）。 */
+function runLateJoinFixture(libDir) {
+  const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'registry-late-join.fixture.mjs');
+  const env = { ...process.env };
+  delete env.DSH_TOOL_VISIBILITY_DIR;
+  delete env.DSH_SELFTEST_REAL_HOME;
+  const res = spawnSync(process.execPath, [script, libDir], {
+    encoding: 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+    env,
+    windowsHide: true,
+  });
+  const out = `${res.stdout ?? ''}${res.stderr ?? ''}`;
+  const line = `${res.stdout ?? ''}`.split(/\r?\n/).find((l) => l.startsWith('FIXTURE_RESULT '));
+  let result = null;
+  if (line) { try { result = JSON.parse(line.slice('FIXTURE_RESULT '.length)); } catch { result = null; } }
+  return { status: res.status, out, result };
+}
+
+const realLibDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'lib');
+const late = runLateJoinFixture(realLibDir);
+const lateR = late.result?.registry ?? null;
+check('晚加入夹具：真实源码跑完（退出码 0 且产出读数）', late.status === 0 && Boolean(lateR),
+  `退出码=${late.status}\n${late.out.slice(-1500)}`);
+if (lateR) {
+  check('晚加入夹具前提：走的是 0.3.x registry 线', late.result.registry.diagAfterCreated?.hostLine === 'registry',
+    String(late.result.registry.diagAfterCreated?.hostLine));
+  check('晚加入夹具前提：无参 getAll() 全局目录里**没有**晚加入的两个隐藏工具（模拟 preset 作用域）',
+    lateR.hiddenLate.every((n) => !lateR.globalCatalogAfterLateJoin.includes(n))
+      && lateR.metaRegistered.length === 2,
+    `全局目录=${lateR.globalCatalogAfterLateJoin.join(',')}｜已注册元工具=${lateR.metaRegistered.join(',')}`);
+
+  // a) 提前封禁：agent 创建时这两个名字还不在宿主里，deny 已经带上它们。
+  check('agent/created 时 applyRestrict 已调用（restrict 调用 1 次）', lateR.restrictCallsAfterCreated === 1,
+    `restrict 调用=${lateR.restrictCallsAfterCreated}`);
+  check('deny 覆盖配置点名的隐藏工具全集（含创建时尚未出现的两个）',
+    JSON.stringify(lateR.denyFromCreated) === JSON.stringify(['zz_hidden_global', ...lateR.hiddenLate].sort()),
+    `deny=${JSON.stringify(lateR.denyFromCreated)}`);
+  check('晚加入后第一次请求工具表不含这两个隐藏工具（不露头）',
+    lateR.hiddenLeakedAtFirstRequest.length === 0
+      && lateR.hiddenLate.every((n) => !lateR.firstRequestTable.includes(n)),
+    `露头=${JSON.stringify(lateR.hiddenLeakedAtFirstRequest)}｜第一次请求工具表=${JSON.stringify(lateR.firstRequestTable)}`);
+  check('宿主此刻生效的 deny 集合确实含这两个隐藏工具（行为层：注册表过滤后表里没有它们）',
+    lateR.hiddenLate.every((n) => lateR.activeDeniedAfterCreated.includes(n)),
+    `生效 deny=${JSON.stringify(lateR.activeDeniedAfterCreated)}`);
+
+  // c) 反例保护：常驻、锁定 3 个、宿主保留名 run_code 一个都不许进 deny。
+  const allDenies = [lateR.denyFromCreated, lateR.activeDeniedAfterCreated];
+  check('常驻工具不被 deny（已常驻的 zz_keep_global / edit 与勾选常驻的晚加入 zz_late_keep）',
+    allDenies.every((list) => ['zz_keep_global', 'edit', 'zz_late_keep'].every((n) => !list.includes(n)))
+      && lateR.firstRequestTable.includes('zz_keep_global') && lateR.firstRequestTable.includes('edit'),
+    `deny=${JSON.stringify(lateR.denyFromCreated)}`);
+  check('晚加入的常驻工具 zz_late_keep 加入后立即可见（没被提前误收、也没被后续重建误收）',
+    JSON.stringify(lateR.residentLateShownAtFirstRequest) === JSON.stringify(lateR.residentLate)
+      && JSON.stringify(lateR.residentLateShownAfterPreSteps) === JSON.stringify(lateR.residentLate)
+      && !lateR.activeDeniedAfterCreated.includes('zz_late_keep'),
+    `加入后=${JSON.stringify(lateR.residentLateShownAtFirstRequest)}｜pre-step 后=${JSON.stringify(lateR.residentLateShownAfterPreSteps)}`);
+  const NEVER_DENY = ['tool_visibility_list', 'tool_visibility_invoke', 'ask_user_question', 'run_code'];
+  check('锁定 3 个（tool_visibility_list / tool_visibility_invoke / ask_user_question）与 run_code 永远不进 deny（配置里故意点名也不收）',
+    allDenies.every((list) => NEVER_DENY.every((n) => !list.includes(n))),
+    `deny=${JSON.stringify(lateR.denyFromCreated)}`);
+  check('锁定 3 个与 run_code 在第一次请求工具表里照旧可见（行为层反例）',
+    NEVER_DENY.every((n) => lateR.firstRequestTable.includes(n)),
+    `第一次请求工具表=${JSON.stringify(lateR.firstRequestTable)}`);
+  check('注册表线缺了锁定前缀工具时，锁定名字与 run_code 也不进 deny（只留配置点名的普通隐藏名）',
+    JSON.stringify(late.result.bareRegistry.deny) === JSON.stringify(['zz_never_registered_hidden'])
+      && late.result.bareRegistry.error === null,
+    `deny=${JSON.stringify(late.result.bareRegistry.deny)}｜error=${JSON.stringify(late.result.bareRegistry.error)}`);
+
+  // 稳定性：隐藏工具晚加入不改变已知表签名 ⇒ 不重建；常驻晚加入使表变一次 ⇒ 只重建一次后短路。
+  check('稳定性：隐藏工具晚加入后的后续 pre-step 不重建（restrict 调用数不增、restrictRebuilt=0、旧限制仍生效）',
+    lateR.restrictCallsAfterHiddenLateSteps === lateR.restrictCallsAfterCreated
+      && lateR.activeRestrictionsAfterHiddenLateSteps === 1
+      && lateR.diagAfterHiddenLateSteps?.restrictApplied === 1
+      && lateR.diagAfterHiddenLateSteps?.restrictRebuilt === 0
+      && lateR.hiddenLeakedAfterHiddenLateSteps.length === 0,
+    `调用=${lateR.restrictCallsAfterCreated}→${lateR.restrictCallsAfterHiddenLateSteps}｜restrictApplied=${lateR.diagAfterHiddenLateSteps?.restrictApplied}｜restrictRebuilt=${lateR.diagAfterHiddenLateSteps?.restrictRebuilt}`);
+  check('稳定性：常驻工具晚加入让工具表真正变一次 ⇒ 只重建一次，之后连续 pre-step 不再重建（无每步闪）',
+    lateR.restrictCallsAfterResidentJoin === lateR.restrictCallsAfterHiddenLateSteps + 1
+      && lateR.restrictCallsAfterPreSteps === lateR.restrictCallsAfterResidentJoin
+      && lateR.activeRestrictionsAfterPreSteps === 1
+      && lateR.diagAfterPreSteps?.restrictRebuilt === 1
+      && lateR.hiddenLeakedAfterPreSteps.length === 0,
+    `调用=${lateR.restrictCallsAfterHiddenLateSteps}→${lateR.restrictCallsAfterResidentJoin}→${lateR.restrictCallsAfterPreSteps}｜restrictRebuilt=${lateR.diagAfterPreSteps?.restrictRebuilt}`);
+  check('重建后最终工具表：两个隐藏工具仍在表外、常驻与锁定工具仍在表内',
+    lateR.hiddenLate.every((n) => !lateR.tableAfterPreSteps.includes(n))
+      && NEVER_DENY.every((n) => lateR.tableAfterPreSteps.includes(n))
+      && lateR.tableAfterPreSteps.includes('zz_late_keep'),
+    `最终表=${JSON.stringify(lateR.tableAfterPreSteps)}`);
+}
+
+// 0.2.x 老线保持原样：只 deny restrictableNames 内的名字；未知名字不进 deny、不让老宿主抛错。
+const viewR = late.result?.view ?? null;
+check('0.2.x view 老线：配置里点名的未知隐藏名字不进 deny（仍只取 restrictableNames 交集）',
+  Boolean(viewR) && JSON.stringify(viewR.denies) === JSON.stringify([['zz_view_hidden']]),
+  `denies=${JSON.stringify(viewR?.denies ?? null)}`);
+check('0.2.x view 老线：老宿主没因未知名字抛错（收窄成功、无 restrictFailed）',
+  Boolean(viewR) && viewR.activeCount === 1 && viewR.diag?.restrictApplied === 1 && viewR.diag?.restrictFailed === null,
+  `active=${viewR?.activeCount}｜diag=${JSON.stringify(viewR?.diag ?? null)}`);
+
+/* ── 假红：临时副本把「提前封禁」那段关掉，同一夹具必须复现「先出现」 ── */
+const mutantRoot = path.join(tempDir, 'mutant-package');
+const mutantLib = path.join(mutantRoot, 'lib');
+fs.mkdirSync(mutantRoot, { recursive: true });
+fs.cpSync(realLibDir, mutantLib, { recursive: true });
+fs.copyFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), path.join(mutantRoot, 'package.json'));
+const mutantIndexPath = path.join(mutantLib, 'index.js');
+const originalIndex = fs.readFileSync(mutantIndexPath, 'utf8');
+const EARLY_GUARD = "  if (view.line === 'registry' && narrowOn) {";
+const occurrences = originalIndex.split(EARLY_GUARD).length - 1;
+check('假红变异前提：临时副本里「提前封禁」那段只命中一处（没改生产源码）', occurrences === 1,
+  `命中 ${occurrences} 处`);
+if (occurrences === 1) {
+  fs.writeFileSync(mutantIndexPath, originalIndex.replace(EARLY_GUARD, "  if (false && view.line === 'registry' && narrowOn) {"), 'utf8');
+  const red = runLateJoinFixture(mutantLib);
+  const redR = red.result?.registry ?? null;
+  check('假红：关闭提前封禁的变异副本跑同一夹具（退出码 0 且产出读数）', red.status === 0 && Boolean(redR),
+    `退出码=${red.status}\n${red.out.slice(-1500)}`);
+  if (redR) {
+    check('假红必现：关掉提前封禁后，agent/created 的 deny 漏掉两个尚未加入的隐藏工具',
+      redR.hiddenLate.every((n) => !redR.denyFromCreated.includes(n)),
+      `变异后 deny=${JSON.stringify(redR.denyFromCreated)}`);
+    check('假红必现：同一夹具的第一次请求工具表里两个隐藏工具先露头（修复前症状）',
+      JSON.stringify(redR.hiddenLeakedAtFirstRequest) === JSON.stringify(redR.hiddenLate)
+        && redR.hiddenLate.every((n) => redR.firstRequestTable.includes(n)),
+      `变异后第一次请求露头=${JSON.stringify(redR.hiddenLeakedAtFirstRequest)}｜表=${JSON.stringify(redR.firstRequestTable)}`);
+    check('假红对照：修复后的同一夹具第一次请求不露头（变异前绿、变异后红）',
+      Array.isArray(lateR?.hiddenLeakedAtFirstRequest) && lateR.hiddenLeakedAtFirstRequest.length === 0
+        && redR.hiddenLeakedAtFirstRequest.length === redR.hiddenLate.length,
+      `修复后露头=${JSON.stringify(lateR?.hiddenLeakedAtFirstRequest)}｜变异后露头=${JSON.stringify(redR.hiddenLeakedAtFirstRequest)}`);
+    check('假红复现原症状：下一次 pre-step 才补收（补收后表里才没有它们）',
+      redR.restrictCallsAfterPreSteps > redR.restrictCallsAfterCreated
+        && redR.hiddenLeakedAfterPreSteps.length === 0,
+      `restrict 调用=${redR.restrictCallsAfterCreated}→${redR.restrictCallsAfterPreSteps}｜补收后仍露头=${JSON.stringify(redR.hiddenLeakedAfterPreSteps)}`);
+  }
+}
+
 finish('registry-line 自检');

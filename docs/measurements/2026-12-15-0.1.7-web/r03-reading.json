@@ -1,0 +1,33 @@
+{
+  "exp": [
+    "              checkbox \"dsh-release-board（1 个工具）常驻\" [ref=58, loc=css:input[aria-label=\"dsh-release-board（1 个工具）常驻\"]]",
+    "                text \"dsh-release-board\"",
+    "                text \"收起 1 个工具\"",
+    "                checkbox \"release_board 常驻\" [ref=60, loc=css:input[aria-label=\"release_board 常驻\"]]",
+    "                    text \"release_board\"",
+    "                  text \"dsh-release-board\""
+  ],
+  "afterToggle": {
+    "releaseChecked": false,
+    "releaseInDom": true,
+    "groupOpen": true,
+    "summary": "常驻覆盖 100.0% 调用 | 约 68 个工具/轮 | 隐藏 1 个 | i",
+    "toolsTab": "常驻勾选·已选 68 个工具",
+    "saveDisabled": false,
+    "statusLines": [],
+    "errorText": false
+  },
+  "afterSave": {
+    "releaseChecked": false,
+    "releaseInDom": true,
+    "groupOpen": false,
+    "summary": "常驻覆盖 100.0% 调用 | 约 68 个工具/轮 | 隐藏 1 个 | i",
+    "toolsTab": "常驻勾选·已选 68 个工具",
+    "saveDisabled": false,
+    "statusLines": [
+      "已保存，下一轮对话就生效 (宿主表单已接受，且已写进持久配置（插件快照已刷新）)"
+    ],
+    "errorText": false
+  },
+  "noMatch": true
+}

@@ -2,7 +2,7 @@
 
 [中文](docs/README.zh.md) | **English**
 
-Current version: 0.1.6
+Current version: 0.1.7
 
 Requires DeepSeek Harness 0.2.2 or newer. Two host lines are supported: on 0.2.x the plugin reads the tool table through `tools.view()`, on 0.3.x through the registry (`getAll()` / `get()`) — it picks the line from the interfaces that exist, never from a version number. Before answering any web request the plugin asks the host one question — "is this request allowed through?" — and that admission gate only exists from 0.2.2. On an older host the routes refuse every request (refuse rather than let through). The declared range is 0.2.2 up to, but not including, 0.4.0 — the authoritative value is `engines.dsh` in `package.json`. **0.1.4 is the last release verified against the 0.2.x line on a real machine; 0.1.5 onward supports 0.3.x only.**
 
@@ -425,6 +425,7 @@ If you ever see a number here that you cannot trace to a file in that directory,
 | What was verified | Conclusion | Record |
 |---|---|---|
 | The settings route rejects requests that carry no host session, and still serves requests that do | **Passed** on a real host (`0.2.2-rc.5`). **Not verified on a real 0.2.3 host** — that version line is covered only by source reading + a simulated host | [2026-12-10-网页接口鉴权门锁](./docs/measurements/2026-12-10-网页接口鉴权门锁.md) |
+| Late-arriving hidden tools no longer show up in the first request after a session wakes (desktop DSH 0.3.x real host), plus a full hosted-web UI pass (WSL, DSH 0.2.x view line: open panel, toggle off, save, reject bad requests, restore), release 0.1.7 | **Passed** (screenshots + snapshot node text recorded for the web pass; the earlier read-only probe's screenshots timed out and are kept only as history) | [2026-12-15-0.1.7-真机验证](./docs/measurements/2026-12-15-0.1.7-真机验证.md) |
 | Diagnostics contract split into boot/runtime snapshots, "requires a local host" checks skipped with a reason instead of faked red, self-check count read from disk instead of hard-coded in docs -- release 0.1.6 (no behaviour change) | **Passed** (code-level checks) | [2026-12-13-0.1.6-交付验证](./docs/measurements/2026-12-13-0.1.6-交付验证.md) |
 | Settings page, stats page, narrowing and proxy channel on the desktop app (DSH 0.3.0-rc.1) and on a hosted web instance (0.2.2-rc.2), release 0.1.5 | **Passed** | [2026-12-13-桌面0.3验证](./docs/measurements/2026-12-13-桌面0.3验证.md) · [2026-12-13-web验证](./docs/measurements/2026-12-13-web验证.md) |
 | Settings page on the desktop app and on a hosted web instance, release 0.1.0 | **Passed** | [2026-12-09-发版前真机实测桌面与web](./docs/measurements/2026-12-09-发版前真机实测桌面与web.md) |

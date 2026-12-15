@@ -6,6 +6,24 @@
 
 本版新节的写法是硬规矩：**先写完整中文段落，再写完整英文段落**（不要一句中文一句英文混排），两段说同一件事、数字一致。
 
+## 0.1.7 - 2026-12-15
+
+### 中文
+
+**这一版修的是「按会话晚出现的隐藏工具会在第一次请求里露一下头、下一步才被收掉」的问题。不改变你的勾选，被隐藏的工具仍可代理调用。**
+
+**不再看到 web 工具一闪一收。** 在 0.3.x 注册表宿主上，`web_fetch`、`web_search` 这类工具是按会话、等凭据检查通过后才异步加入工具表的。以前插件只在会话创建那一刻对「当时已经存在的工具」做隐藏，于是这两个还没出现的工具漏出了隐藏名单：宿主随后把它们加进来，模型的第一次请求里就看到了它们，下一步才被补收——每个会话每次被唤醒都重演一次。现在插件在会话收窄时就直接禁止配置里点名的全部隐藏工具（包括此刻还没出现的名字），宿主之后再把它们加进来，第一次请求的工具表里也不会有它们。
+
+**勾选照旧，常驻与锁定不受影响。** 你勾了常驻的工具照常可见，包括之后才加入的常驻工具；锁定工具（`tool_visibility_list`、`tool_visibility_invoke`、`ask_user_question`）和宿主保留的 `run_code` 永远不会被隐藏。隐藏工具仍然可以通过 `tool_visibility_invoke` 代理调用。以上提前禁止只用于 0.3.x 注册表宿主；0.2.x 老宿主的收窄范围保持原样。
+
+### English
+
+**This release fixes hidden tools that appear late in a session showing up for one request before being removed on the next step. It does not change your selections, and hidden tools remain callable through the proxy.**
+
+**web tools no longer flash in and out.** On the 0.3.x registry host, tools such as `web_fetch` and `web_search` join the tool table asynchronously per session after a credential check passes. The plugin used to narrow only the tools that already existed when the session was created, so these two not-yet-registered tools were missing from the hide list: the host added them shortly after, the model saw them in its first request, and they were only removed on the next step -- repeating every time a session was woken. Now the plugin denies every hidden tool named in the configuration as soon as it narrows the session, including names that do not exist yet, so when the host adds them later they are absent from the very first request's tool table.
+
+**Selections are unchanged; resident and locked tools are unaffected.** Tools you ticked as resident stay visible, including resident tools that join later; the locked tools (`tool_visibility_list`, `tool_visibility_invoke`, `ask_user_question`) and the host-reserved `run_code` are never hidden. Hidden tools can still be called through `tool_visibility_invoke`. This up-front denial applies only to the 0.3.x registry host; the narrowing scope on 0.2.x hosts is unchanged.
+
 ## 0.1.6 - 2026-12-13
 
 ### 中文
