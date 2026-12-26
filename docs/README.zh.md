@@ -2,9 +2,9 @@
 
 **中文** | [English](../README.md)
 
-当前版本：0.1.7
+当前版本：0.1.8
 
-需要 DeepSeek Harness 0.2.2 或更新版本。两条宿主线都支持：0.2.x 上插件通过 `tools.view()` 读工具表，0.3.x 上通过注册表（`getAll()` / `get()`）读——**按接口在不在自动选线，不看版本号**。插件每次处理网页请求之前，都要先问宿主一句「这道请求允不允许过」，而那道准入闸是 0.2.2 才有的；装在更老的宿主上，接口会一律拒绝（宁可拒绝，不可放行）。声明的范围是 0.2.2 起、不到 0.4.0 —— 权威值是 `package.json` 里的 `engines.dsh`。**0.1.4 是最后一次在真机验证 0.2.x 线的版本；0.1.5 起只支持 0.3.x。**
+需要 DeepSeek Harness 0.2.2 或更新版本。宿主校验 `engines.dsh` 用的是 semver 的 `{ includePrerelease: true }` 口径（`@deepseek-ai/dsh-app-boot` 的 `plugin-compatibility.ts` 里这一行 `semver.satisfies(runtimeVersion, range, { includePrerelease: true })` 在 0.3.0-rc.5、0.4.0-alpha.1 与 0.4.0-alpha.2 三个已发布包里逐字相同），预发布版本按优先级直接参与比较，不再套用 node-semver 默认口径里「预发布只在同一 major.minor.patch 带预发布下界时才放行」的限制。声明的范围以 `package.json` 里的 `engines.dsh` 为权威：旧的 0.2.2 / 0.2.3 两线原样保留，0.3.x 段下界不变、上界收紧为 `<0.4.0-0`，并新增一段 `>=0.4.0-alpha.1 <0.4.1-0`。按宿主这个口径，0.1.7 的旧声明（`>=0.3.0-0 <0.4.0`）本来就放行 `0.4.0-alpha.1` 与 `0.4.0-alpha.2`，也放行包括 `0.4.0-alpha.0` 在内的全部 0.4.0 预发布，所以这两个 alpha 不是被版本声明挡住的；旧声明真正装不上的是 0.4.0 正式版以及之后的所有 0.4.x 版本（声明过窄）。0.1.8 把范围扩到 0.4.0 正式版（连同从 alpha.1 起的 0.4.0 预发布）为止：收紧后的 `<0.4.0-0` 继续放行 0.3.x 宿主、同时旧段不再顺带接受 0.4.0 预发布；新段上界 `<0.4.1-0` 拒绝 `0.4.0-alpha.0`、`0.4.1-alpha.1` 这类 0.4.1 预发布以及所有 0.5.0 预发布（`0.5.0-alpha.1`、`0.5.0` 本身都在外）—— 如果写成朴素的 `<0.5.0` 或 `<0.4.1`，按宿主口径会分别放行 `0.5.0-alpha.1` 或 `0.4.1-alpha.1`。插件按接口在不在自动选线，不看版本号：0.2.x 通过 `tools.view()` 读工具表，0.3.x 与 0.4.0 线通过注册表（`getAll()` / `get()`）读。插件每次处理网页请求之前，都要先问宿主一句「这道请求允不允许过」，而那道准入闸是 0.2.2 才有的；装在更老的宿主上，接口会一律拒绝（宁可拒绝，不可放行）。对 0.4.0-alpha.1/alpha.2 来说，唯一需要留意的宿主接口是浏览器客户端里的旧式点号 Cordis 子服务名 `remote.pluginInventory`：两个 alpha 仍把旧点号静默规范化成冒号形式，而 0.3.x 线只认旧点号，因此 0.1.8 刻意保留它。alpha.2 的 `std:timer`、事件选项与 `agentLoop.create` 变更不影响本插件。**0.1.8 的 0.4.0-alpha 兼容已完成三层核对：对已发布宿主包的静态核对、离线确定性守卫，以及隔离无头装载烟测。烟测在隔离的 `DSH_HOME` 下分别安装 `@deepseek-ai/dsh` 0.4.0-alpha.1 与 0.4.0-alpha.2，profile 用 link 指向本仓源码，两个宿主都成功加载插件 0.1.8（boot.json 实读：`version=0.1.8`、`enabled=true`、`narrow=true`、`hostLine=registry`、8 个注册全部 ok、`restrictFailed=null`、`ownership.ready=true`）。该烟测没有 LLM 凭据、也没有 Web/设置页交互，故 `restrictApplied=0`、`agentsSeen=0`：收窄没有实际触发，首条收窄请求、设置页 UI、设置/统计路由与浏览器端取数都未验。它只是隔离无头装载烟测，不是完整真机、界面、收窄或代理全链路验收；`0.4.0-alpha.1` 与 `0.4.0-alpha.2` 在 `docs/platform-matrix.md` 里对这些未测列仍标「未验」。0.1.4 是最后一次在真机验证 0.2.x 线的版本；0.1.5 起在 0.3.x 线上维护与验证。** 详见 [docs/upgrade-host-0.4.0.md](upgrade-host-0.4.0.md)。
 
 > 一句话：**把不常用的工具从模型眼前收起来省 token，需要时一句话就能取回来。**
 
@@ -267,6 +267,7 @@ node scripts/verify-config-schema.mjs             # 守住「插件必须向宿�
 node scripts/verify-default-all-resident.mjs      # 出厂默认必须是「全部工具都常驻」，并能自动发现窄名单
 node scripts/verify-diagnostics-contract.mjs     # 诊断字段契约：读的键必须在契约里、不许静默默认（?? 0）、读错来源段当场判红
 node scripts/verify-display-order.mjs            # 设置页的显示顺序快照：打开只读落盘那份（不重算、不写盘）；点「统计」「保存」才重算并落盘；数据刷新不重排
+node scripts/verify-host-compat.mjs               # 宿主 0.4.0-alpha.1/alpha.2 兼容守卫（离线，semver 口径 includePrerelease:true）：版本范围矩阵、保留旧点号 remote.pluginInventory、无宿主 timer 注入 / ctx.on 无第三参 / 不创建代理、README / docs/platform-matrix.md / 升级对照 / CHANGELOG 的精确原文口径（含「隔离无头烟测已做」与「未做完整真机验收」的分层边界）
 node scripts/verify-host-link.mjs                 # 宿主加载的是软链、且那份与仓库哈希一致（改完生效的前提）
 node scripts/verify-host-restrict-report.mjs      # 「宿主拒绝收窄」那条路 + 老字段读时迁移：一个名字收不掉不许拖垮全部收窄
 node scripts/verify-host-table-epoch.mjs          # 宿主工具表「纪元口径」（不拿子代理的窄表当权威）
@@ -294,7 +295,7 @@ node scripts/verify-protect.mjs                   # 保护名单的诊断拆解�
 node scripts/verify-proxy-channel.mjs             # 「代理通道」的回归守卫（代理不许把自己堵死）
 node scripts/verify-realtime-restrict.mjs         # 运行中启停插件时，收窄判据跟得上
 node scripts/verify-removed-tools.mjs             # 已删工具（tool_search / tool_visibility_search / tool_visibility_inspect）真的不在注册
-node scripts/verify-rename-inference.mjs          # 改名沿用旧状态：同包 1 出 1 进算改名（新名继承旧状态），拿不准的一律不猜
+node scripts/verify-rename-inference.mjs          # 改名沿用旧状态 + 新工具默认收起落账：改名继承、待定/定档持久化、自动补记重试、保存来源鉴别与并发保存竞态（断言条数以脚本自身输出为准）
 node scripts/verify-resident-consistency.mjs      # 设置页与判定层逐工具对齐（0 分歧）
 node scripts/verify-route-admit.mjs               # 宿主准入层（门锁）：没会话的请求被拒且一个字都不写；拿不到闸回 503；删掉门锁必红
 node scripts/verify-route-guard.mjs              # 宿主侧路由的「工具名单校验」自检

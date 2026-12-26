@@ -46,6 +46,7 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const verbose = process.argv.includes('--verbose');
 
 // 本脚本自己叫 run-all-checks.mjs，不匹配 verify-*.mjs，天然不会把自己跑进去。
+// 新增的自检（例如 scripts/verify-host-compat.mjs）只要文件名匹配 verify-*.mjs 就会被这里自动收集，无需手工登记。
 const files = fs.readdirSync(SCRIPT_DIR)
   .filter((name) => /^verify-.*\.mjs$/.test(name) || name === 'verify-client-load.cjs')
   .sort();

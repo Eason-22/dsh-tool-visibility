@@ -268,8 +268,9 @@ ls: cannot access '...<登记表产物>.json': No such file or directory
 | `verify-syntax.mjs` | `node --check` 三个关键文件（`settings-page.js` / `index.js` / `policy.js`） |
 | `verify-config-schema.mjs` | `export const Config` 存在且有 volatile 形态（宿主建不出表单 ⇒ 保存静默丢值） |
 | `verify-volatile-form.mjs` | volatile 表单契约 |
+| `verify-host-compat.mjs` | 宿主 0.4.0-alpha.1/alpha.2 兼容守卫（离线、无依赖）：按宿主真实口径（`includePrerelease: true`）断言 `engines.dsh` —— 0.1.7 旧声明本来就放行 alpha.1/alpha.2（也顺带放行 0.4.0-alpha.0）但拒绝 0.4.0 正式版与 0.4.1+（声明过窄）；0.1.8 把 0.3.x 段收紧为 `<0.4.0-0` 并新增 `>=0.4.0-alpha.1 <0.4.1-0`，放行 0.3.0-rc.5/alpha.1/alpha.2/rc.1/0.4.0 并拒绝 0.4.0-alpha.0/0.4.1-alpha.0/0.4.1-alpha.1/0.5.0-0/0.5.0-alpha.1/0.5.0；客户端 `inject` 仍含旧点号 `remote.pluginInventory`、无冒号键；运行时无宿主 timer 注入、`ctx.on` 无第三参、不创建代理；README / 中文说明 / 平台矩阵 / 升级对照 §1、§3 原文、§5 已做/没做 / CHANGELOG 口径精确锚定：§5 区分「本版 lib 改动属于新工具默认收起修复、alpha 兼容项本身不改运行时」并记录隔离无头装载烟测（两 alpha 加载成功、8 个注册全部 ok、restrictApplied=0、无 UI/路由交互），同时禁止把烟测冒称完整真机/界面/收窄/代理验收通过 |
 | `verify-host-link.mjs` | profile 里是**软链**、宿主那份 index.js 与仓库 sha256 一致、profile package.json 无 BOM |
-| `verify-rename-inference.mjs` | 改名推断：同包 1 出 1 进判为改名（新名沿用旧名状态）、多出多进不猜进 `ambiguous`、跨包不算改名、新工具按 `defaultNewToolResident` 走 |
+| `verify-rename-inference.mjs` | 改名推断 + 「新工具默认收起」落账：同包 1 出 1 进判为改名（旧名隐藏则新名继承隐藏、旧名常驻则仍常驻）、多出多进进 `ambiguous` 不猜、跨包不算改名、新工具按 `defaultNewToolResident` 走；待定隐藏项与已定档状态分开持久化、写回失败保留待定并重试、自动补记写入途中遇用户保存整批作废、只改开关键/刷新页面不误取消待定、已存为常驻的不再加回 |
 | `verify-settings-newtool-ui.mjs` | 设置页「新出现的工具默认」开关（默认常驻）+ 归属缺失提示只挂在独立工具组 + 「可能改过名」标记只在 `ambiguous` 非空时出现 |
 | `verify-policy.mjs` | 判定层（`decide`）**自己那层函数**的契约：保护名单在这层算常驻、**统计不参与判定**（换一份完全相反的统计，结果逐字不变）、narrow=false 全常驻、显式常驻名单（`config.resident`）常驻。⚠️ 真正守「只有勾选决定常驻」的是 `verify-narrow.mjs` / `verify-protect.mjs`（它们在**真正生效的收窄路径**上验） |
 | `verify-protect.mjs` | 保护名单在**收窄流程后还在**（走 assemble，见 §2.4） |

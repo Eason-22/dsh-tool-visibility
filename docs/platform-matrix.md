@@ -5,7 +5,7 @@
 > **规矩**：这里写「未验」的端，**不许**在 README / CHANGELOG / Release 正文 / 市场简介里说成「支持」。
 > 改了行为（尤其是某一端的专属路径）就要回来更新这一行。
 
-最后更新：**2026-12-15**（对应 0.1.7；桌面 0.3.x 真机已验唤醒首条请求头；托管 web 0.2.x 完整界面实测已验：打开/取消勾选/保存/失败路径/还原；修复本身只作用于 0.3.x 注册表线）
+最后更新：**2026-12-26**（对应 0.1.8；宿主 `engines.dsh` 口径按真实 `includePrerelease: true` 修正并收紧上界；0.4.0-alpha.1 / alpha.2 已完成静态核对、离线守卫与隔离无头装载烟测——两 alpha 均加载成功、8 个注册全部 ok；烟测无 LLM 凭据、无 Web/设置页交互，`restrictApplied=0`、`agentsSeen=0`，收窄与 UI 未验，不是完整真机验收；桌面 0.3.x 与托管 web 0.2.x 的「已验」仍是 0.1.7 及更早的真机读数）
 
 > 读数分两处：2026-12-06 的真机实测记录在 [`docs/measurements/2026-12-06-tool-visibility-010.md`](measurements/2026-12-06-tool-visibility-010.md)；更早一轮的收窄读数见下面第 2 节。
 
@@ -15,17 +15,21 @@
 | --- | --- | --- | --- | --- |
 | **Windows 桌面版 DSH 0.2.x**（`restartMode: app`） | profile 里 `link:` 软链到本仓 | **已验** | **已验** | **已验** |
 | **Windows 桌面版 DSH 0.3.0-rc.1（注册表线）** | profile 里 `link:` 软链到本仓 | **已验** | **已验**（0.1.5 读数：`hostLine=registry`、`restrictApplied>0`、`denyCount=59`、`restrictFailed=null`；`verify-live-narrow` 10/10） | **已验**（`/settings` 与 `/stats` 均 200 且有数据；代理调 `glob`/`read` 有真实结果） |
+| **DSH 0.4.0-alpha.1（0.4.0 线；隔离无头装载烟测已做，非完整真机验收）** | 隔离 DSH_HOME + profile link 本仓源码（无 LLM 凭据、无 Web；未在真实桌面 profile 安装） | 隔离无头装载烟测通过（仅启动加载/注册：boot.json version=0.1.8、enabled/narrow=true、hostLine=registry、8 个注册全部 ok、restrictFailed=null、ownership.ready=true；不是完整真机验收） | 未验（无 LLM 凭据：restrictApplied=0、agentsSeen=0；收窄首请求未触发、未验） | 未验（无头、无 Web/设置页交互；设置/统计路由未点，浏览器端取数未验） |
+| **DSH 0.4.0-alpha.2（0.4.0 线；隔离无头装载烟测已做，非完整真机验收）** | 隔离 DSH_HOME + profile link 本仓源码（无 LLM 凭据、无 Web；未在真实桌面 profile 安装） | 隔离无头装载烟测通过（仅启动加载/注册：boot.json version=0.1.8、enabled/narrow=true、hostLine=registry、8 个注册全部 ok、restrictFailed=null、ownership.ready=true；不是完整真机验收） | 未验（无 LLM 凭据：restrictApplied=0、agentsSeen=0；收窄首请求未触发、未验） | 未验（无头、无 Web/设置页交互；设置/统计路由未点，浏览器端取数未验） |
 | 托管 `dsh web`（WSL + systemd，**0.2.x 旧宿主**） | profile 里 `link:` 软链到本仓 | **已验** | **已验**（`hostLine=view`、`restrictApplied=2`、`denyCount=1`、`restrictFailed=null`；0.1.5 回归） | **已验**（两页均 200 且有数据；**全局设置入口在该实例的宿主 UI 上不可达**，保存改为「profile 真落盘」取证） |
 | 托管 `dsh web`（Windows 宿主） | — | 未验 | 未验 | 未验 |
 | 原生 Linux `dsh web`（无 systemd） | — | 未验 | 未验 | 未验 |
 | npm 发布件（非 `link:` 安装） | — | 未验 | 未验 | 未验 |
 
 > **0.1.4 起的两条宿主线**：0.2.x 走 `tools.view()`（老线），0.3.x 走注册表 `getAll()` / `get()`（新线）。
-> **0.1.4 是最后一次在真机验证 0.2.x 线**（上表里的「托管 web」那一行）；0.1.5 起只支持 0.3.x。
+> **0.1.4 是最后一次在真机验证 0.2.x 线**（上表里的「托管 web」那一行）；0.1.5 起在 0.3.x 线上维护和验证，0.1.8 起声明范围继续保留 0.2.2 / 0.2.3 旧线与 0.3.x 线，并按宿主 `includePrerelease: true` 口径覆盖到 0.4.0 线（0.4.0-alpha.1 / alpha.2 直到 0.4.0 正式版；排除 0.4.0-alpha.0、0.4.1 及其后的版本与所有 0.5）。**声明覆盖不等于完整真机验收**：0.4.0-alpha.1 / alpha.2 已做静态核对、离线守卫与隔离无头装载烟测（两 alpha 均加载成功、8 个注册全部 ok；无 LLM 凭据、无 Web/设置页交互，restrictApplied=0，收窄未实际触发）；上表两行只在「插件能被宿主加载」列记隔离无头烟测事实（仅启动加载/注册，不是完整真机验收），收窄与设置页 UI 两列仍为「未验」，不等于完整真机/界面验收。0.4.0 正式版未在真机运行（0.4.1 及以后不在声明范围内，也不放行）。
 >
 > **0.1.6 的读数边界（重要）**：0.1.6 **不改变插件行为**（只改诊断自检的口径、仓库检查的分组方式、文档里条数的来源）。所以上表两行「已验」的真机读数仍然是 **0.1.5 那一次**的结论，不因 0.1.6 而升级；0.1.6 自己只做了代码级校验，记录见 [`docs/measurements/2026-12-13-0.1.6-交付验证.md`](measurements/2026-12-13-0.1.6-交付验证.md)。**在 0.1.6 上重跑两端真机之前，不许把这两行读成「0.1.6 两端已验」。**
 >
 > **0.1.7 的读数边界（重要）**：0.1.7 修的是 0.3.x 注册表线上「晚出现的隐藏工具在第一次请求露头、下一步才被收掉」的问题。桌面端（0.3.x）真机验证通过：宿主加载 0.1.7（源码指纹 `0e7061d9…`）后，被唤醒的队长会话（40 个工具）与团队成员会话（30 个工具）第一条请求头都不含 `web_fetch` / `web_search`，常驻基线零缺失、隐藏其它工具零命中；修复前旧字节下同一只读脚本 4/4 FAIL。托管 web（WSL，0.2.2-rc.2，view 线）在 0.1.7 上做了**完整界面实测**（ego-browser 真实点击 + 截图 + 节点原文）：设置页打开（69 工具 / 隐藏 0）、真实取消 `release_board` 常驻（68 / 隐藏 1）、点保存（页面「已保存，下一轮对话就生效 (宿主表单已接受，且已写进持久配置（插件快照已刷新）)」）、宿主 profile 落盘 `hiddenTools:[release_board]` 且 `restrictApplied=4 / denyCount=1 / keptCount=44 / restrictFailed=null`；坏请求被拒（400/415/405）；勾回常驻并保存后 profile 与测试前**逐字节相同**（sha256 `86dfb48a…`），`hiddenTools:[]`。**0.1.7 的「提前封禁」新行为只属 0.3.x 注册表线**，web 端 0.2.x 老线只验到「0.1.7 加载 + 设置页真实点击可读可写 + 收窄计数随勾选变化 + 还原干净」。记录见 [`docs/measurements/2026-12-15-0.1.7-真机验证.md`](measurements/2026-12-15-0.1.7-真机验证.md)。
+>
+> **0.1.8 的读数边界（重要）**：0.1.8 已完成对已发布宿主包的静态核对、离线确定性守卫（`node scripts/verify-host-compat.mjs` 按宿主 `includePrerelease: true` 口径断言）与隔离无头装载烟测：在隔离的 `DSH_HOME` 下分别安装 `@deepseek-ai/dsh` 0.4.0-alpha.1 与 0.4.0-alpha.2、profile 用 link 指向本仓源码，两个宿主均成功加载插件 0.1.8（boot.json 实读 version=0.1.8、enabled/narrow=true、hostLine=registry、8 个注册全部 ok、restrictFailed=null、ownership.ready=true）。**该烟测无 LLM 凭据、无 Web/设置页交互：restrictApplied=0、agentsSeen=0，收窄没有实际触发；首条收窄请求、设置页 UI、设置/统计路由与浏览器端取数都未验。未做完整真机/界面/收窄/代理全链路验收，不得把隔离无头烟测当作完整真机/界面/收窄/代理验收结论。** 上表两行保持分层记录（仅加载列记隔离无头烟测，收窄与 UI 列未验）；0.3.x 的「已验」读数仍属 0.1.7 及更早版本，不是 0.1.8 的真机复验结论。对照说明见 [`docs/upgrade-host-0.4.0.md`](upgrade-host-0.4.0.md)。
 
 ## 2. 每一格凭什么这么说（可重跑的读数）
 
