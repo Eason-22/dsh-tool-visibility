@@ -1,0 +1,384 @@
+[p1 "DeepSeek Harness"]
+root
+  svg_root
+  container
+    container
+      button "打开侧边栏" [ref=1, loc=css:button[aria-label="打开侧边栏"]]
+        svg_root
+      button "新建会话" [ref=2, loc=css:button[aria-label="新建会话"]]
+        svg_root
+      container
+        container "全局面板"
+          button "插件" [ref=3, loc=css:button[aria-label="插件"]]
+            svg_root
+          button "插件市场" [ref=4, loc=css:button[aria-label="插件市场"]]
+            svg_root
+          button "自动化任务" [ref=5, loc=css:button[aria-label="自动化任务"]]
+            svg_root
+          button "MiniMax Code" [ref=6, loc=css:button[aria-label="MiniMax Code"]]
+            svg_root
+          button "代码评审" [ref=7, loc=css:button[aria-label="代码评审"]]
+            svg_root
+          button "记忆系统" [ref=19, loc=css:button[aria-label="记忆系统"]]
+            svg_root
+          button "更多" [ref=8, loc=css:button[aria-label="更多"]]
+            svg_root
+        container
+          button "添加工作区" [ref=9, loc=css:button[aria-label="添加工作区"]]
+            svg_root
+          button "搜索会话" [ref=10, loc=css:button[aria-label="搜索会话"]]
+            svg_root
+      container
+        container
+          button "添加 WSL 工作区…" [ref=11, loc=css:button[aria-label="添加 WSL 工作区…"]]
+            text "W"
+          button "费用卡片" [ref=109, loc=css:button[aria-label="费用卡片"]]
+            svg_root
+          button "收工关机：等所有会话收工后关机" [ref=20, loc=css:button[aria-label="收工关机：等所有会话收工后关机"]]
+            svg_root
+          button "检查 GitHub 连接：只检查，不推送、不消耗审批单、不改任何设置" [ref=12]
+            svg_root
+        button "账号菜单" [ref=13, loc=css:button[aria-label="账号菜单"]]
+          image
+    container [ref=21]
+      container
+        heading
+          text "插件"
+        container
+          text "安装、启用和配置插件"
+          button "插件说明" [ref=22, loc=css:button[aria-label="插件说明"]]
+            svg_root
+        container
+          button "刷新" [ref=23, loc=css:button[aria-label="刷新"]]
+            svg_root
+            text "刷新"
+          button "查看安装任务" [ref=122, loc=css:button[aria-label="查看安装任务"]]
+            svg_root
+            text "查看安装任务"
+        tablist "插件视图"
+          tab [ref=26, loc=role:tab[name="已安装"]]
+            text "已安装"
+          tab [ref=27, loc=role:tab[name="插件市场"]]
+            text "插件市场"
+      tabpanel "已安装"
+        container
+          heading
+            text "内置插件配置"
+          unordered_list
+            list_item
+              svg_root
+              container
+                button "查看 子智能体" [ref=28, loc=css:button[aria-label="查看 子智能体"]]
+                  text "子智能体"
+                text "设置子智能体的递归层级、数量和模型。"
+            list_item
+              svg_root
+              container
+                button "查看 网页搜索与获取" [ref=29, loc=css:button[aria-label="查看 网页搜索与获取"]]
+                  text "网页搜索与获取"
+                text "选择网页搜索与网页获取使用的提供方。"
+            list_item
+              svg_root
+              container
+                button "查看 Agent 循环" [ref=30, loc=css:button[aria-label="查看 Agent 循环"]]
+                  text "Agent 循环"
+                text "控制 Agent 派发工具调用的方式。"
+            list_item
+              svg_root
+              container
+                button "查看 终端" [ref=31, loc=css:button[aria-label="查看 终端"]]
+                  text "终端"
+                text "限制每条命令最多能跑多久、最多输出多少内容。"
+            list_item
+              image
+              container
+                button "查看 自动电脑操作" [ref=32, loc=css:button[aria-label="查看 自动电脑操作"]]
+                  text "自动电脑操作"
+                text "允许智能体直接操作电脑上的应用程序。"
+              switch "启用自动电脑操作" [ref=33, loc=css:button[aria-label="启用自动电脑操作"]]
+        container
+          container
+            heading
+              text "实验性插件"
+            button [ref=34]
+              text "更多"
+              svg_root
+          unordered_list
+            list_item
+              image
+              container
+                container
+                  button "查看 语音输入" [ref=35, loc=css:button[aria-label="查看 语音输入"]]
+                    text "语音输入"
+                  text "实验性"
+                text "登录 DeepSeek 账号或配置 API Key 后使用云端识别转写录音，也可以下载本地 SenseVoice 模型。"
+              container
+                status
+                switch "启用 语音输入" [ref=36, loc=css:button[aria-label="启用 语音输入"]]
+            list_item
+              image
+              container
+                container
+                  button "查看 语音朗读" [ref=37, loc=css:button[aria-label="查看 语音朗读"]]
+                    text "语音朗读"
+                  text "实验性"
+                text "登录 DeepSeek 账号或配置 API Key 后，朗读助手回复。使用 DeepSeek 云端语音合成，按字符计费。"
+              container
+                status
+                switch "启用 语音朗读" [ref=38, loc=css:button[aria-label="启用 语音朗读"]]
+            list_item
+              image
+              container
+                container
+                  button "查看 自定义插件索引" [ref=39, loc=css:button[aria-label="查看 自定义插件索引"]]
+                    text "自定义插件索引"
+                  text "实验性"
+                text "在插件页添加“发现”标签页，从你添加的插件索引中浏览和安装插件。"
+              container
+                status
+                switch "启用 自定义插件索引" [ref=40, loc=css:button[aria-label="启用 自定义插件索引"]]
+            list_item
+              image
+              container
+                container
+                  button "查看 自动授权审查" [ref=41, loc=css:button[aria-label="查看 自动授权审查"]]
+                    text "自动授权审查"
+                  text "实验性"
+                text "提供“自动审查”访问模式：每次工具调用前，由模型对照你的要求检查，获准的调用立即运行，被拒绝的调用等你审批。"
+              container
+                status
+                switch "启用 自动授权审查" [ref=42, loc=css:button[aria-label="启用 自动授权审查"]]
+            list_item
+              image
+              container
+                container
+                  button "查看 变更请求与工作树" [ref=43, loc=css:button[aria-label="查看 变更请求与工作树"]]
+                    text "变更请求与工作树"
+                  text "实验性"
+                text "在会话侧栏集中跟踪关联的代码变更请求，支持 GitHub PR 以及 GitLab MR：查看检查状态、评审意见与代码差异，并把修改建议交给智能体继续处理。也可查看本地改动，用独立工作树隔离任务。GitHub 功能需要本机安装 gh 并登录。GitLab 合并请求需要本机安装 glab 并登录。"
+              container
+                status
+                switch "启用 变更请求与工作树" [ref=44, loc=css:button[aria-label="启用 变更请求与工作树"]]
+            list_item
+              image
+              button "查看 连接器" [ref=45, loc=css:button[aria-label="查看 连接器"]]
+                text "连接器"
+              text "实验性"
+              text "在“插件”页新增“连接器”标签，可查看、安装和打开官方连接器。"
+              switch "启用 连接器" [ref=46, loc=css:button[aria-label="启用 连接器"]]
+            list_item
+              image
+              button "查看 思考过程机器翻译" [ref=47, loc=css:button[aria-label="查看 思考过程机器翻译"]]
+                text "思考过程机器翻译"
+              text "实验性"
+              text "智能体输出时，把展开的“思考”行翻译成你选择的语言，点击“查看原文”可切换回原文。"
+              switch "启用 思考过程机器翻译" [ref=48, loc=css:button[aria-label="启用 思考过程机器翻译"]]
+            list_item
+              image
+              button "查看 会话搜索" [ref=49, loc=css:button[aria-label="查看 会话搜索"]]
+                text "会话搜索"
+              text "实验性"
+              text "询问以往的工作，例如“上周我们是怎么修好连接池泄漏的？”，智能体会搜索同一工作区的历史会话来回答。"
+              switch "启用 会话搜索" [ref=50, loc=css:button[aria-label="启用 会话搜索"]]
+            list_item
+              image
+              button "查看 随对话更新的标题" [ref=51, loc=css:button[aria-label="查看 随对话更新的标题"]]
+                text "随对话更新的标题"
+              text "实验性"
+              text "根据你的所有消息生成会话标题，并在主要任务变化时更新，而不是只根据第一条消息生成。"
+              switch "启用 随对话更新的标题" [ref=52, loc=css:button[aria-label="启用 随对话更新的标题"]]
+            list_item
+              image
+              button "查看 DSH 徽章技能" [ref=53, loc=css:button[aria-label="查看 DSH 徽章技能"]]
+                text "DSH 徽章技能"
+              text "实验性"
+              text "让 Agent 为文档、PR 等产出添加「powered by dsh」徽章。"
+              switch "启用 DSH 徽章技能" [ref=54, loc=css:button[aria-label="启用 DSH 徽章技能"]]
+        container
+          heading
+            text "已安装插件"
+          unordered_list
+            list_item
+              image
+              button "查看 智能体团队 (AgentTeams)" [ref=55, loc=css:button[aria-label="查看 智能体团队 (AgentTeams)"]]
+                text "智能体团队 (AgentTeams)"
+              text "多智能体团队协作插件：将当前会话变为队长，自动拆解依赖任务、成员直连协作，支持中途暂停/换模型/恢复与原生「团队协作」实时监控面板。"
+              switch "启用 智能体团队 (AgentTeams)" [ref=56, loc=css:button[aria-label="启用 智能体团队 (AgentTeams)"]]
+            list_item
+              svg_root
+              button "查看 dsh-agent-teams-model-settings" [ref=57, loc=css:button[aria-label="查看 dsh-agent-teams-model-settings"]]
+                text "dsh-agent-teams-model-settings"
+              text "DSH plugin that adds an "AgentTeams 模型" settings page: read and write the default member model, the per-team member cap and the team templates of the existing agent-teams entry through the host's official config editor."
+              switch "启用 dsh-agent-teams-model-settings" [ref=58, loc=css:button[aria-label="启用 dsh-agent-teams-model-settings"]]
+            list_item
+              svg_root
+              button "查看 @tt-a1i/archify-dsh" [ref=59, loc=css:button[aria-label="查看 @tt-a1i/archify-dsh"]]
+                text "@tt-a1i/archify-dsh"
+              text "Opt-in DeepSeek Harness Skill-only bundle for the Archify architecture-diagram skill."
+              switch "启用 @tt-a1i/archify-dsh" [ref=60, loc=css:button[aria-label="启用 @tt-a1i/archify-dsh"]]
+            list_item
+              image
+              button "查看 dsh-autorestart — 重启不断线" [ref=61, loc=css:button[aria-label="查看 dsh-autorestart — 重启不断线"]]
+                text "dsh-autorestart — 重启不断线"
+              text "让 DeepSeek Harness 重启后接着干活：落盘的检查点、启动时重新武装 goal 或给一条续接提示，以及一次等人闲下来的优雅重启。"
+              switch "启用 dsh-autorestart — 重启不断线" [ref=62, loc=css:button[aria-label="启用 dsh-autorestart — 重启不断线"]]
+            list_item
+              image
+              button "查看 开工前 · 定位 + 方案" [ref=63, loc=css:button[aria-label="查看 开工前 · 定位 + 方案"]]
+                text "开工前 · 定位 + 方案"
+              text "先定位问题、再出最小改动方案，优先复用已有实现。"
+              switch "启用 开工前 · 定位 + 方案" [ref=64, loc=css:button[aria-label="启用 开工前 · 定位 + 方案"]]
+            list_item
+              image
+              button "查看 mini-HR 代码图谱（codekg）" [ref=65, loc=css:button[aria-label="查看 mini-HR 代码图谱（codekg）"]]
+                text "mini-HR 代码图谱（codekg）"
+              text "在 DSH 里查询本机 mini-HR 代码知识图谱：函数调用链、bug 根因链与同根因兄弟问题、v1/v2 双表迁移风险、代码模式命中、红线立线 bug。提供 codekg_status 与 codekg_query 两个工具。"
+              switch "启用 mini-HR 代码图谱（codekg）" [ref=66, loc=css:button[aria-label="启用 mini-HR 代码图谱（codekg）"]]
+            list_item
+              image
+              button "查看 DSH Connect MiniMax Code" [ref=67, loc=css:button[aria-label="查看 DSH Connect MiniMax Code"]]
+                text "DSH Connect MiniMax Code"
+              text "把 MiniMax Code 的模型接入 DSH：复用桌面 App 登录态，或用 OAuth 设备码自己登录；带实时模型目录、每日签到，以及跟随所选模型显示的积分余额与到期提示。"
+              switch "启用 DSH Connect MiniMax Code" [ref=68, loc=css:button[aria-label="启用 DSH Connect MiniMax Code"]]
+            list_item
+              image
+              button "查看 dsh-connect-workbuddy" [ref=69, loc=css:button[aria-label="查看 dsh-connect-workbuddy"]]
+                text "dsh-connect-workbuddy"
+              text "将本机登录的 WorkBuddy 模型（国内版与国际版）接入 DSH，每次刷新按上游目录自动读取每个模型的积分倍率，支持逐模型图片输入开关与逐模型默认推理强度、多账号切换与账号池自动换号，并提供每日签到、卡片与输入框里的胶囊积分读数等只读积分概览。"
+              switch "启用 dsh-connect-workbuddy" [ref=70, loc=css:button[aria-label="启用 dsh-connect-workbuddy"]]
+            list_item
+              image
+              button "查看 上下文 (dsh-context)" [ref=71, loc=css:button[aria-label="查看 上下文 (dsh-context)"]]
+                text "上下文 (dsh-context)"
+              text "DeepSeek Harness官方推荐的上下文洞察与管理插件：提供上下文浏览器、上下文趋势、多Agent协作视图、关键上下文事件透视、跨会话统计，以及工具调用与命令动态，全面掌握上下文构成、Token使用与演变。"
+              switch "启用 上下文 (dsh-context)" [ref=72, loc=css:button[aria-label="启用 上下文 (dsh-context)"]]
+            list_item
+              svg_root
+              button "查看 费用计量 (dsh-cost-meter)" [ref=73, loc=css:button[aria-label="查看 费用计量 (dsh-cost-meter)"]]
+                text "费用计量 (dsh-cost-meter)"
+              text "费用计量：按会话统计 token 与成本，含各厂商余额与峰谷计价提醒"
+              switch "启用 费用计量 (dsh-cost-meter)" [ref=74, loc=css:button[aria-label="启用 费用计量 (dsh-cost-meter)"]]
+            list_item
+              svg_root
+              button "查看 dsh-cua-driver-indicator" [ref=75, loc=css:button[aria-label="查看 dsh-cua-driver-indicator"]]
+                text "dsh-cua-driver-indicator"
+              text "Visibility layer for DSH's official computer-use channel (cua / cua_run_code, DSH >= 0.3.0-rc.1): a screen text bar with session, action and goal, action words in 8 host languages, a soft goal gate and a physical Esc stop. Windows only."
+              switch "启用 dsh-cua-driver-indicator" [ref=76, loc=css:button[aria-label="启用 dsh-cua-driver-indicator"]]
+            list_item
+              svg_root
+              button "查看 dsh-dispatch-guard" [ref=77, loc=css:button[aria-label="查看 dsh-dispatch-guard"]]
+                text "dsh-dispatch-guard"
+              switch "启用 dsh-dispatch-guard" [ref=78, loc=css:button[aria-label="启用 dsh-dispatch-guard"]]
+            list_item
+              image
+              button "查看 插件市场" [ref=79, loc=css:button[aria-label="查看 插件市场"]]
+                text "插件市场"
+              text "逛一逛，点一下，装好。"
+              switch "启用 插件市场" [ref=80, loc=css:button[aria-label="启用 插件市场"]]
+            list_item
+              svg_root
+              button "查看 dsh-github-guard" [ref=81, loc=css:button[aria-label="查看 dsh-github-guard"]]
+                text "dsh-github-guard"
+              switch "启用 dsh-github-guard" [ref=82, loc=css:button[aria-label="启用 dsh-github-guard"]]
+            list_item
+              image
+              button "查看 目标契约" [ref=83, loc=css:button[aria-label="查看 目标契约"]]
+                text "目标契约"
+              text "展示会话的目标契约、本会话未完结事项与 append-only 变更台账；动作越界时给出可读的提示。"
+              switch "启用 目标契约" [ref=84, loc=css:button[aria-label="启用 目标契约"]]
+            list_item
+              image
+              button "查看 开工前检查" [ref=85, loc=css:button[aria-label="查看 开工前检查"]]
+                text "开工前检查"
+              text "需求质询器 + 记账员：开工前问清需求（最多 3 卡）、落需求卡片（可按日期翻历史）；没有需求卡片就不许改东西（先问清、落卡再动手，落卡即放行）；命令拦截只保留四类高危，其余直接做。不是安全边界。"
+              switch "启用 开工前检查" [ref=86, loc=css:button[aria-label="启用 开工前检查"]]
+            list_item
+              image
+              button "查看 DSH Mnemon" [ref=87, loc=css:button[aria-label="查看 DSH Mnemon"]]
+                text "DSH Mnemon"
+              text "面向 DeepSeek Harness 的可组合视图上下文。来源与策略可插拔，开箱即用提供分层记忆与自进化技能。"
+              switch "启用 DSH Mnemon" [ref=88, loc=css:button[aria-label="启用 DSH Mnemon"]]
+            list_item
+              image
+              button "查看 dsh-mo-image" [ref=89, loc=css:button[aria-label="查看 dsh-mo-image"]]
+                text "dsh-mo-image"
+              text "DSH plugin: generate and edit images with model-aware prompt guidance over an OpenAI-compatible image model"
+              switch "启用 dsh-mo-image" [ref=90, loc=css:button[aria-label="启用 dsh-mo-image"]]
+            list_item
+              image
+              button "查看 dsh-ops" [ref=91, loc=css:button[aria-label="查看 dsh-ops"]]
+                text "dsh-ops"
+              text "为 DSH 提供可选 Bash 和原生 Rust 工具以提高 token 效率；PowerShell 继续由宿主管理"
+              switch "启用 dsh-ops" [ref=92, loc=css:button[aria-label="启用 dsh-ops"]]
+            list_item
+              image
+              button "查看 飞书 IM" [ref=93, loc=css:button[aria-label="查看 飞书 IM"]]
+                text "飞书 IM"
+              text "扫码创建专属飞书应用，在飞书中接收任务进展与审批请求，并直接指挥 DSH。"
+              switch "启用 飞书 IM" [ref=94, loc=css:button[aria-label="启用 飞书 IM"]]
+            list_item
+              image
+              button "查看 静态安全扫描器" [ref=95, loc=css:button[aria-label="查看 静态安全扫描器"]]
+                text "静态安全扫描器"
+              text "扫描 JavaScript / TypeScript / Python 源码中的不可信键索引、路径穿越、危险汇聚点与动态执行，逐条给出严重级别与命中位置。只看不拦：它只报命中，不阻断任何调用。"
+              switch "启用 静态安全扫描器" [ref=96, loc=css:button[aria-label="启用 静态安全扫描器"]]
+            list_item
+              svg_root
+              button "查看 dsh-secret-vault" [ref=97, loc=css:button[aria-label="查看 dsh-secret-vault"]]
+                text "dsh-secret-vault"
+              switch "启用 dsh-secret-vault" [ref=98, loc=css:button[aria-label="启用 dsh-secret-vault"]]
+            list_item
+              svg_root
+              button "查看 dsh-skill-market" [ref=99, loc=css:button[aria-label="查看 dsh-skill-market"]]
+                text "dsh-skill-market"
+              text "dsh 技能市场：聚合 SkillHub + ClawHub 双源搜索技能，站内 README 预览，一键安装/卸载，聊天栏技能选择器，侧边栏技能市场面板（不修改宿主任何官方 UI）"
+              switch "启用 dsh-skill-market" [ref=100, loc=css:button[aria-label="启用 dsh-skill-market"]]
+            list_item
+              svg_root
+              button "查看 dsh-tool-visibility" [ref=101, loc=css:button[aria-label="查看 dsh-tool-visibility"]]
+                text "dsh-tool-visibility"
+              text "DSH plugin that narrows the tool list your model sees down to the tools you tick in the settings page, cutting per-turn token cost while every hidden tool stays callable through the tool_visibility_invoke proxy."
+              switch "启用 dsh-tool-visibility" [ref=102, loc=css:button[aria-label="启用 dsh-tool-visibility"]]
+            list_item
+              svg_root
+              button "查看 dsh-toolvis-fresh-probe-20261227" [ref=126, loc=css:button[aria-label="查看 dsh-toolvis-fresh-probe-20261227"]]
+                text "dsh-toolvis-fresh-probe-20261227"
+              text "Temporary read-only probe plugin for verifying dsh-tool-visibility first-appearance auto-hide in the DSH Web UI. Not for publication."
+              switch "启用 dsh-toolvis-fresh-probe-20261227" [ref=127, loc=css:button[aria-label="启用 dsh-toolvis-fresh-probe-20261227"]]
+            list_item
+              svg_root
+              button "查看 dsh-web-fetch-fallback" [ref=103, loc=css:button[aria-label="查看 dsh-web-fetch-fallback"]]
+                text "dsh-web-fetch-fallback"
+              switch "启用 dsh-web-fetch-fallback" [ref=104, loc=css:button[aria-label="启用 dsh-web-fetch-fallback"]]
+            list_item
+              image
+              button "查看 工作流画布" [ref=105, loc=css:button[aria-label="查看 工作流画布"]]
+                text "工作流画布"
+              text "可视化编排多子代理、条件分支、Lead 拍板、可控回环重试与零 Token 执行复盘。"
+              switch "启用 工作流画布" [ref=106, loc=css:button[aria-label="启用 工作流画布"]]
+            list_item
+              svg_root
+              button "查看 dsh-wsl-workspace" [ref=107, loc=css:button[aria-label="查看 dsh-wsl-workspace"]]
+                text "dsh-wsl-workspace"
+              text "WSL workspace support for DeepSeek Harness: add a WSL workspace from the web GUI and run the whole agent session (bash + file tools) inside the WSL distribution, VS Code Remote-WSL style. No toolchain install inside WSL required. Works on DSH Desktop as well as dsh web."
+              switch "启用 dsh-wsl-workspace" [ref=108, loc=css:button[aria-label="启用 dsh-wsl-workspace"]]
+  dialog "已安装" [ref=116]
+    button "关闭" [ref=117, loc=css:button[aria-label="关闭"]]
+      svg_root
+    container
+      container
+        svg_root
+        status
+          text "已安装"
+      container
+        paragraph
+          text "dsh-toolvis-fresh-probe-20261227"
+        paragraph
+          text "Temporary read-only probe plugin for verifying dsh-tool-visibility first-appearance auto-hide in the DSH Web UI. Not for publication."
+        paragraph
+          text "版本 0.0.1"
+      button [ref=124, loc=role:button[name="查看安装详情"]]
+        text "查看安装详情"
+        svg_root
+    button [ref=128, loc=role:button[name="立即启用"]]
+      text "立即启用"

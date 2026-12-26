@@ -1,0 +1,112 @@
+[p1 "DeepSeek Harness"]
+root
+  svg_root
+  container
+    container
+      button "打开侧边栏" [ref=1, loc=css:button[aria-label="打开侧边栏"]]
+        svg_root
+      button "新建会话" [ref=2, loc=css:button[aria-label="新建会话"]]
+        svg_root
+      container
+        container "全局面板"
+          button "插件" [ref=3, loc=css:button[aria-label="插件"]]
+            svg_root
+          button "插件市场" [ref=4, loc=css:button[aria-label="插件市场"]]
+            svg_root
+          button "自动化任务" [ref=5, loc=css:button[aria-label="自动化任务"]]
+            svg_root
+          button "MiniMax Code" [ref=6, loc=css:button[aria-label="MiniMax Code"]]
+            svg_root
+          button "代码评审" [ref=7, loc=css:button[aria-label="代码评审"]]
+            svg_root
+          button "记忆系统" [ref=19, loc=css:button[aria-label="记忆系统"]]
+            svg_root
+          button "更多" [ref=8, loc=css:button[aria-label="更多"]]
+            svg_root
+        container
+          button "添加工作区" [ref=9, loc=css:button[aria-label="添加工作区"]]
+            svg_root
+          button "搜索会话" [ref=10, loc=css:button[aria-label="搜索会话"]]
+            svg_root
+      container
+        container
+          button "添加 WSL 工作区…" [ref=11, loc=css:button[aria-label="添加 WSL 工作区…"]]
+            text "W"
+          button "费用卡片" [ref=109, loc=css:button[aria-label="费用卡片"]]
+            svg_root
+          button "收工关机：等所有会话收工后关机" [ref=20, loc=css:button[aria-label="收工关机：等所有会话收工后关机"]]
+            svg_root
+          button "检查 GitHub 连接：只检查，不推送、不消耗审批单、不改任何设置" [ref=12]
+            svg_root
+        button "账号菜单" [ref=13, loc=css:button[aria-label="账号菜单"]]
+          image
+    container
+      container
+        button "返回插件" [ref=131, loc=css:button[aria-label="返回插件"]]
+          svg_root
+          text "插件"
+        container
+          svg_root
+          container
+            button "卸载 dsh-toolvis-fresh-probe-20261227" [ref=132, loc=css:button[aria-label="卸载 dsh-toolvis-fresh-probe-20261227"]]
+              svg_root
+              text "卸载"
+            container
+              status
+              switch "启用 dsh-toolvis-fresh-probe-20261227" [ref=133, loc=css:button[aria-label="启用 dsh-toolvis-fresh-probe-20261227"]]
+      container
+        container
+          heading
+            text "dsh-toolvis-fresh-probe-20261227"
+          text "v0.0.1"
+        paragraph
+          text "dsh-toolvis-fresh-probe-20261227"
+        paragraph
+          text "Temporary read-only probe plugin for verifying dsh-tool-visibility first-appearance auto-hide in the DSH Web UI. Not for publication."
+      container
+        region "详细介绍" [ref=135]
+          heading
+            text "Temporary probe plugin"
+          paragraph
+            text "Installed locally through the DSH Web plugin manager only to verify that a newly appearing tool is hidden by default by dsh-tool-visibility 0.1.8. It registers one read-only tool returning a fixed acknowledgement. Remove after the test."
+        container
+          container
+            heading
+              text "包含的组件"
+            text "共 1 个 · 1 运行中"
+          unordered_list
+            list_item
+              svg_root
+              container
+                text "dsh-toolvis-fresh-probe-20261227"
+                text "Temporary read-only probe plugin for verifying dsh-tool-visibility first-appearance auto-hide in the DSH Web UI. Not for publication."
+              text "运行中"
+              switch "启用组件 dsh-toolvis-fresh-probe-20261227" [ref=134, loc=css:button[aria-label="启用组件 dsh-toolvis-fresh-probe-20261227"]]
+        container
+          heading
+            text "来源信息"
+          unordered_list
+            container
+              list_item
+                text "代码来源"
+              list_item
+                text "link:C:\Users\Administrator\.dsh-scratch\work\toolvis-web-install-verify-20261227\fixture-plugin"
+            container
+              list_item
+                text "当前版本"
+              list_item
+                text "0.0.1"
+  dialog "卸载「dsh-toolvis-fresh-probe-20261227」？" [ref=136]
+    container
+      container
+        heading
+          text "卸载「dsh-toolvis-fresh-probe-20261227」？"
+        button "关闭" [ref=137, loc=css:button[aria-label="关闭"]]
+          svg_root
+      paragraph
+        text "卸载后它提供的功能会消失。"
+    container
+      button [ref=138, loc=role:button[name="取消"]]
+        text "取消"
+      button [ref=139, loc=role:button[name="卸载"]]
+        text "卸载"
