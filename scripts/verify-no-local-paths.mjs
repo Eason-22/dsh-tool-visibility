@@ -83,6 +83,22 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
+// ── 临时落点统一收口：每轮一个 DSH 专用沙箱根（~/.dsh-scratch/test-runs/dsh-tool-visibility/<runId>）──
+//    之后 os.tmpdir()/mkdtemp 都落在本根的 os-temp 里；正常、断言失败、信号退出由共享守卫整根回收。
+//    只用本仓受版本控制的副本 test/support/dsh-test-sandbox（规范源 support/dsh-test-sandbox，勿手改副本）。
+//    变异自测会把本文件拷进临时仓库再跑：实仓副本不在场时，用调用方用 pathToFileURL 传下来的本仓副本地址。
+import { existsSync as __dshExistsSync } from 'node:fs';
+import __dshPath from 'node:path';
+import { fileURLToPath as __dshFileURLToPath, pathToFileURL as __dshPathToFileURL } from 'node:url';
+const __dshSandboxCopyPath = __dshPath.resolve(__dshPath.dirname(__dshFileURLToPath(import.meta.url)), '..', 'test', 'support', 'dsh-test-sandbox', 'index.mjs');
+let __dshTestSandboxUrl = __dshExistsSync(__dshSandboxCopyPath) ? __dshPathToFileURL(__dshSandboxCopyPath).href : '';
+if (!__dshTestSandboxUrl) __dshTestSandboxUrl = (process.env.DSH_TEST_SANDBOX_VENDOR_URL || '').trim();
+if (!__dshTestSandboxUrl) throw new Error('本仓副本缺失：test/support/dsh-test-sandbox/index.mjs（用规范源 vendor.mjs sync 同步）');
+process.env.DSH_TEST_SANDBOX_VENDOR_URL = __dshTestSandboxUrl;
+const { createSandbox: __createSandbox } = await import(__dshTestSandboxUrl);
+__createSandbox({ owner: 'dsh-tool-visibility', label: 'scripts/verify-no-local-paths.mjs' });
+
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
 
@@ -93,6 +109,13 @@ const SCAN_DIRS = ['scripts', 'lib', 'test'];
 const EXCLUDED_DIRS = new Set([
   'node_modules', '.git', '.agents', '.agent-teams', 'dist', 'coverage', '.pnpm-store',
 ]);
+
+/**
+ * 逐字节同步的 vendored 副本（规范源 support/dsh-test-sandbox，由 vendor.mjs 生成、不许手改）。
+ * 它不是本仓源码：规范源自己的 spawn 选项不归本仓 lint 管，改这一份也会被 vendor:check 判漂移。
+ * ⇒ 只排除这个既定落点，不排除整个 test/（test/ 里的本仓测试照旧要扫）。
+ */
+const EXCLUDED_PATHS = new Set(['test/support/dsh-test-sandbox']);
 
 /** 行内豁免标记：那一行后面必须跟理由。
  *  ★ 拼成两段写：这一行自己含完整的标记文本的话，扫描器会把它当成「一个没写理由的标记」⇒ 恒红。
@@ -477,9 +500,10 @@ function listManagedFiles(root) {
       for (const entry of entries) {
         if (EXCLUDED_DIRS.has(entry.name)) continue;
         const full = path.join(current, entry.name);
+        const rel = path.relative(root, full).split(path.sep).join('/');
+        if (EXCLUDED_PATHS.has(rel)) continue;
         if (entry.isDirectory()) { stack.push(full); continue; }
         if (!entry.isFile()) continue;
-        const rel = path.relative(root, full).split(path.sep).join('/');
         if (!isTextFile(full, rel)) { skipped.binary += 1; continue; }
         found.push(rel);
       }

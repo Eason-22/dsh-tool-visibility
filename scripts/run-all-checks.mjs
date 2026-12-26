@@ -26,6 +26,22 @@ import { fileURLToPath } from 'node:url';
 
 import { cleanupIsolatedHome, createIsolatedHome } from './lib/isolation.mjs';
 
+// ── 临时落点统一收口：每轮一个 DSH 专用沙箱根（~/.dsh-scratch/test-runs/dsh-tool-visibility/<runId>）──
+//    之后 os.tmpdir()/mkdtemp 都落在本根的 os-temp 里；正常、断言失败、信号退出由共享守卫整根回收。
+//    只用本仓受版本控制的副本 test/support/dsh-test-sandbox（规范源 support/dsh-test-sandbox，勿手改副本）。
+//    变异自测会把本文件拷进临时仓库再跑：实仓副本不在场时，用调用方用 pathToFileURL 传下来的本仓副本地址。
+import { existsSync as __dshExistsSync } from 'node:fs';
+import __dshPath from 'node:path';
+import { fileURLToPath as __dshFileURLToPath, pathToFileURL as __dshPathToFileURL } from 'node:url';
+const __dshSandboxCopyPath = __dshPath.resolve(__dshPath.dirname(__dshFileURLToPath(import.meta.url)), '..', 'test', 'support', 'dsh-test-sandbox', 'index.mjs');
+let __dshTestSandboxUrl = __dshExistsSync(__dshSandboxCopyPath) ? __dshPathToFileURL(__dshSandboxCopyPath).href : '';
+if (!__dshTestSandboxUrl) __dshTestSandboxUrl = (process.env.DSH_TEST_SANDBOX_VENDOR_URL || '').trim();
+if (!__dshTestSandboxUrl) throw new Error('本仓副本缺失：test/support/dsh-test-sandbox/index.mjs（用规范源 vendor.mjs sync 同步）');
+process.env.DSH_TEST_SANDBOX_VENDOR_URL = __dshTestSandboxUrl;
+const { createSandbox: __createSandbox } = await import(__dshTestSandboxUrl);
+__createSandbox({ owner: 'dsh-tool-visibility', label: 'scripts/run-all-checks.mjs' });
+
+
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const verbose = process.argv.includes('--verbose');
 
@@ -82,6 +98,35 @@ const failed = [];
 //   「跑完全部自检后生产目录没被自检塞进东西」由 scripts/verify-selftest-isolation.mjs 证明
 //   （它也在这一批里跑 ⇒ 自动纳入，不写死清单）。
 const isolated = createIsolatedHome();
+
+// ── 元级覆盖守卫（scripts/check-sandbox-coverage.mjs）──────────────────────
+//   它检查「每个入口是否已在首个代码级临时创建点前接入共享沙箱」，不是业务自检：
+//   名字不带 verify- 前缀，不进 files / 文档里逐名核对的 58 条清单；这里单独跑、单独报，失败同样让整轮 exit 1。
+let metaGuardFailed = false;
+{
+  const name = 'check-sandbox-coverage.mjs';
+  const started = Date.now();
+  const result = spawnSync(process.execPath, [path.join(SCRIPT_DIR, name)], {
+    encoding: 'utf8',
+    windowsHide: true,
+    maxBuffer: 32 * 1024 * 1024,
+    env: isolated.env,
+  });
+  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
+  const guardFailLines = output.split('\n').filter((line) => FAIL_LINE_RE.test(line));
+  const ok = result.status === 0 && guardFailLines.length === 0;
+  if (ok) {
+    console.log(`PASS  元级覆盖守卫（${name}，${Date.now() - started} ms）`);
+  } else {
+    metaGuardFailed = true;
+    console.log(`FAIL  元级覆盖守卫（${name}；退出码 ${result.status ?? 'null'}，${guardFailLines.length} 条 FAIL 行）`);
+    for (const line of guardFailLines.slice(0, MAX_FAIL_LINES)) console.log(`      ${line.trim()}`);
+    if (!guardFailLines.length) {
+      for (const line of outputTail(output, MAX_FAIL_LINES)) console.log(`      ${line}`);
+    }
+    if (result.error) console.log(`      ${result.error.message}`);
+  }
+}
 
 for (const name of files) {
   const started = Date.now();
@@ -188,16 +233,18 @@ if (testFiles.length) {
 console.log('');
 cleanupIsolatedHome(isolated);
 console.log(`共 ${files.length} 条自检：通过 ${passed}，失败 ${failed.length}`);
+console.log(`元级覆盖守卫：${metaGuardFailed ? 'FAIL' : 'PASS'}（不计入上面逐名核对的业务自检条数）`);
 if (testSummary) {
   console.log(`单元测试：${testSummary.files} 个文件 / ${testSummary.total ?? '?'} 条用例：`
     + `通过 ${testSummary.pass ?? '?'}，失败 ${testSummary.fail ?? '?'}`);
 }
-if (failed.length || testFailed) {
+if (failed.length || testFailed || metaGuardFailed) {
   if (failed.length) {
     console.error('失败的自检：');
     for (const f of failed) console.error(`  ✗ ${f.name}（退出码 ${f.statusText}）`);
   }
   if (testFailed) console.error('失败的单元测试：见上面 FAIL 单元测试 那一段（✖ 行是具体用例）');
+  if (metaGuardFailed) console.error('失败的元级覆盖守卫：scripts/check-sandbox-coverage.mjs');
   process.exit(1);
 }
 console.log('结论：PASS（全部自检零 FAIL；单元测试全过）');

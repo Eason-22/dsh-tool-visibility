@@ -50,6 +50,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { toCodeOnly } from './lib/code-view.mjs';
 
 import {
   cleanupIsolatedHome,
@@ -68,6 +69,22 @@ import {
 //   （不写死第二份 —— 写死就会与真身对不上）。
 import { DISPLAY_ORDER_FILE, STATS_SNAPSHOT_FILE } from '../lib/index.js';
 import { LEGACY_STATS_FILE, TOOL_USAGE_STATS_FILE } from '../lib/tool-usage-stats.js';
+
+// ── 临时落点统一收口：每轮一个 DSH 专用沙箱根（~/.dsh-scratch/test-runs/dsh-tool-visibility/<runId>）──
+//    之后 os.tmpdir()/mkdtemp 都落在本根的 os-temp 里；正常、断言失败、信号退出由共享守卫整根回收。
+//    只用本仓受版本控制的副本 test/support/dsh-test-sandbox（规范源 support/dsh-test-sandbox，勿手改副本）。
+//    变异自测会把本文件拷进临时仓库再跑：实仓副本不在场时，用调用方用 pathToFileURL 传下来的本仓副本地址。
+import { existsSync as __dshExistsSync } from 'node:fs';
+import __dshPath from 'node:path';
+import { fileURLToPath as __dshFileURLToPath, pathToFileURL as __dshPathToFileURL } from 'node:url';
+const __dshSandboxCopyPath = __dshPath.resolve(__dshPath.dirname(__dshFileURLToPath(import.meta.url)), '..', 'test', 'support', 'dsh-test-sandbox', 'index.mjs');
+let __dshTestSandboxUrl = __dshExistsSync(__dshSandboxCopyPath) ? __dshPathToFileURL(__dshSandboxCopyPath).href : '';
+if (!__dshTestSandboxUrl) __dshTestSandboxUrl = (process.env.DSH_TEST_SANDBOX_VENDOR_URL || '').trim();
+if (!__dshTestSandboxUrl) throw new Error('本仓副本缺失：test/support/dsh-test-sandbox/index.mjs（用规范源 vendor.mjs sync 同步）');
+process.env.DSH_TEST_SANDBOX_VENDOR_URL = __dshTestSandboxUrl;
+const { createSandbox: __createSandbox } = await import(__dshTestSandboxUrl);
+__createSandbox({ owner: 'dsh-tool-visibility', label: 'scripts/verify-selftest-isolation.mjs' });
+
 
 const SELF_FILE = path.basename(fileURLToPath(import.meta.url));
 const SCRIPTS_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -194,10 +211,20 @@ const STATS_FILES = Object.freeze([
   LEGACY_STATS_FILE,
 ]);
 
-/** 会往统计文件里写的那些调用（源码里出现即视为「写统计的自检」）。 */
+/** 会往统计文件里写的那些调用（源码里出现即视为「写统计的自检」；沿用原口径，探针模板里的写调用也算，保持既有 writer 不缩水）。 */
 const STATS_WRITER_PATTERN = /writeStatsResult|writeDisplayOrder|saveStore|writeSnapshot|saveToolUsageStats/;
-/** 「写到临时目录」的证据（源码里出现即视为「隔离过」）。 */
+/** 「写到临时目录」的证据：**只看剥掉注释/字符串/模板/正则后的代码级用法**（样板注释不再白送「已隔离」）。 */
 const TEMP_DIR_PATTERN = /mkdtemp|tmpdir|TMPDIR|DSH_SELFTEST|SELF_CHECK_DATA_DIR|DSH_TOOL_VISIBILITY_DIR/;
+
+/** 是否是「会写统计文件的自检」（沿用整份源码口径，含探针模板里的写调用）。 */
+function sourceIsStatsWriter(source) {
+  return STATS_WRITER_PATTERN.test(String(source ?? ''));
+}
+
+/** 代码级是否真有临时目录用法：先剥注释/字面量（scripts/lib/code-view.mjs），注释与样板文字不算。 */
+function sourceUsesTempDir(source) {
+  return TEMP_DIR_PATTERN.test(toCodeOnly(source));
+}
 
 /**
  * 静态防线：会写统计文件的每条自检，源码里都得有「临时目录」。
@@ -212,11 +239,76 @@ function checkStatsWritersUseTempDir(scripts) {
     const full = path.isAbsolute(name) ? name : path.join(SCRIPTS_DIR, name);
     let source = '';
     try { source = fs.readFileSync(full, 'utf8'); } catch { continue; }
-    if (!STATS_WRITER_PATTERN.test(source)) continue;
+    if (!sourceIsStatsWriter(source)) continue;
     writers.push(path.basename(full));
-    if (!TEMP_DIR_PATTERN.test(source)) offenders.push(path.basename(full));
+    if (!sourceUsesTempDir(source)) offenders.push(path.basename(full));
   }
   return { checked: writers.length, writers, offenders };
+}
+
+/**
+ * 静态防线的正反例自测（仓库内建；--fixtures 与正常模式都会跑）：
+ *   正例：真实代码级 mkdtemp/os.tmpdir/DSH_TOOL_VISIBILITY_DIR 仍被认作「已隔离」；
+ *   反例：只有 t5 样板注释、或字符串里写着 mkdtemp/tmpdir ⇒ 不算，writer 必须被判违规；
+ *   真实 writer：现有 4 个都通过；把某个真实 writer 的临时目录用法去掉（保留写统计调用）⇒ 必须变红。
+ */
+function runStaticDefenseFixtures() {
+  console.log('== 静态防线自测（TEMP_DIR_PATTERN 只看剥掉注释/字面量后的代码）==');
+  let ok = true;
+  const show = (label, pass, detail = '') => {
+    if (!pass) ok = false;
+    console.log(`  [${pass ? '过' : '不过'}] ${label}${detail ? ` —— ${detail}` : ''}`);
+  };
+  const cases = [
+    {
+      label: '正例：真实代码级 fs.mkdtempSync(path.join(os.tmpdir(), …)) ⇒ 满足',
+      source: "import fs from 'node:fs';\nimport os from 'node:os';\nimport path from 'node:path';\nconst d = fs.mkdtempSync(path.join(os.tmpdir(), 'x-'));\nsaveStore(d, {});\n",
+      expectTemp: true,
+    },
+    {
+      label: '正例：真实代码引用 process.env.DSH_TOOL_VISIBILITY_DIR ⇒ 满足',
+      source: "const iso = process.env.DSH_TOOL_VISIBILITY_DIR;\nsaveStore(iso, {});\n",
+      expectTemp: true,
+    },
+    {
+      label: '反例：只有 t5 样板注释写着 os.tmpdir()/mkdtemp ⇒ 不算隔离（writer 必须判违规）',
+      source: "// 之后 os.tmpdir()/mkdtemp 都落在本根的 os-temp 里\n/* mkdtempSync TMPDIR */\nsaveStore(dataDir, {});\n",
+      expectTemp: false,
+    },
+    {
+      label: '反例：字符串字面量里写着 mkdtemp/tmpdir/TMPDIR ⇒ 不算隔离（writer 必须判违规）',
+      source: "const note = 'mkdtemp tmpdir TMPDIR';\nwriteStatsResult(dataDir, {});\n",
+      expectTemp: false,
+    },
+  ];
+  for (const c of cases) {
+    const hasTemp = sourceUsesTempDir(c.source);
+    const writes = sourceIsStatsWriter(c.source);
+    const offender = writes && !hasTemp;
+    const pass = hasTemp === c.expectTemp && writes && (c.expectTemp ? !offender : offender);
+    show(c.label, pass, `hasTemp=${hasTemp} writesStats=${writes} offender=${offender}`);
+  }
+
+  const actualWriters = fs.readdirSync(SCRIPTS_DIR)
+    .filter((name) => /^verify-.*\.mjs$/.test(name))
+    .sort()
+    .map((name) => ({ name, source: fs.readFileSync(path.join(SCRIPTS_DIR, name), 'utf8') }))
+    .filter((item) => sourceIsStatsWriter(item.source));
+  const missingTemp = actualWriters.filter((item) => !sourceUsesTempDir(item.source)).map((item) => item.name);
+  show(`现有 ${actualWriters.length} 个统计写入自检在代码级都有真实临时目录用法（${actualWriters.map((item) => item.name).join('、') || '无'}）`,
+    actualWriters.length > 0 && missingTemp.length === 0, missingTemp.length ? `缺：${missingTemp.join('、')}` : '');
+
+  let demoTarget = null;
+  for (const item of actualWriters) {
+    const removed = item.source.replace(/mkdtempSync|mkdtemp|os\.tmpdir|tmpdir|TMPDIR|DSH_SELFTEST|SELF_CHECK_DATA_DIR|DSH_TOOL_VISIBILITY_DIR/g, 'plainValue');
+    if (sourceIsStatsWriter(removed) && !sourceUsesTempDir(removed)) {
+      demoTarget = item.name;
+      break;
+    }
+  }
+  show('真实 writer 去掉临时目录用法（保留写统计调用）⇒ 必须被判违规',
+    Boolean(demoTarget), demoTarget ? `${demoTarget}：去掉后 hasTemp=false、仍是 writer ⇒ offender` : '没能构造出违规样例');
+  return ok;
 }
 
 /**
@@ -497,7 +589,9 @@ function fixtures() {
     expectRed: true,
   });
 
-  let ok = true;
+  console.log('');
+  const staticOk = runStaticDefenseFixtures();
+  let ok = staticOk;
   for (const c of cases) {
     const verdict = judgePollution(c.pass, c.events);
     const gotRed = verdict.red.length > 0;
@@ -553,6 +647,12 @@ if (process.argv.includes('--fixtures')) {
 }
 
 // ── 正常模式 ──
+const staticDefenseOk = runStaticDefenseFixtures();
+console.log('');
+if (!staticDefenseOk) {
+  console.log('【不过】静态防线自测没按预期区分「样板注释/字符串」与「真实代码级临时目录用法」');
+  process.exit(1);
+}
 const scripts = listSelfCheckScripts(SCRIPTS_DIR, SELF_FILE);
 console.log('');
 console.log(`自检脚本：${scripts.length} 条（运行时枚举，不写死）`);

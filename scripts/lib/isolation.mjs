@@ -30,31 +30,50 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /** 本插件在 DSH_HOME 下的存储目录（相对路径）。 */
 export const PLUGIN_STORAGE_REL = path.join('storages', 'dsh-tool-visibility');
 
+// 共享沙箱的**本仓 vendored 副本**（规范源 support/dsh-test-sandbox，勿手改）：
+// 路径判断（isSandboxRoot/SCRATCH_ROOT）只认这一份，不另写第二套。
+// 变异自测会把本文件拷进临时仓库：实仓副本不在场时，用入口用 pathToFileURL 传下来的本仓副本地址。
+const __sandboxCopyPath = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'test', 'support', 'dsh-test-sandbox', 'index.mjs',
+);
+let __sandboxModuleUrl = fs.existsSync(__sandboxCopyPath) ? pathToFileURL(__sandboxCopyPath).href : '';
+if (!__sandboxModuleUrl) __sandboxModuleUrl = (process.env.DSH_TEST_SANDBOX_VENDOR_URL || '').trim();
+if (!__sandboxModuleUrl) {
+  throw new Error('scripts/lib/isolation.mjs 找不到本仓 vendored dsh-test-sandbox 副本（test/support/dsh-test-sandbox/index.mjs）；用规范源 vendor.mjs sync 同步');
+}
+const { SCRATCH_ROOT: SANDBOX_SCRATCH_ROOT, isSandboxRoot } = await import(__sandboxModuleUrl);
+
 /**
  * 临时根目录（**不写死任何绝对路径**）。
  *
- * ★ 口径：平台临时目录（os.tmpdir）→ 环境变量 TEMP/TMP → 用户主目录下的 .tmp。
- *   （有些沙箱里 os.tmpdir() 返回 undefined ⇒ 必须有兜底，不能炸在这儿。）
+ * ★ 唯一口径：必须是本轮 dsh-test-sandbox 运行根（DSH_SANDBOX_ROOT）内的 os-temp/。
+ *   缺失或不在 `~/.dsh-scratch/(test-runs|work)/<合法 id>/<合法 id>` 形状 ⇒ 显式抛错。
+ *   **绝不**回退 os.tmpdir() / TEMP / TMP / 家目录 .tmp —— 非沙箱调用者直接用它也不能再写共享 Temp。
+ *   路径判断复用共享沙箱导出的 isSandboxRoot（不另写一套）；本函数纯校验，不创建任何目录。
  *
  * @param {NodeJS.ProcessEnv} [env]
  * @returns {string}
  */
 export function tmpRoot(env = process.env) {
-  const candidates = [];
-  try { candidates.push(os.tmpdir?.() ?? ''); } catch { /* 某些沙箱里 os.tmpdir 会抛 */ }
-  candidates.push(env.TEMP ?? '', env.TMP ?? '');
-  for (const candidate of candidates) {
-    const value = typeof candidate === 'string' ? candidate.trim() : '';
-    // ★ 有些沙箱里 TEMP 是 "undefined\temp" 这种坏值 ⇒ 必须验一验再用。
-    if (!value || value.includes('undefined') || !path.isAbsolute(value)) continue;
-    return value;
+  const source = env && typeof env === 'object' ? env : {};
+  const raw = typeof source.DSH_SANDBOX_ROOT === 'string' ? source.DSH_SANDBOX_ROOT.trim() : '';
+  if (!raw) {
+    const error = new Error('[isolation] tmpRoot 必须在 dsh-test-sandbox 运行根内调用：缺少 DSH_SANDBOX_ROOT（入口先调用共享 createSandbox()）；绝不回退系统共享 Temp');
+    error.code = 'ERR_TMP_ROOT_NO_SANDBOX';
+    throw error;
   }
-  return path.join(os.homedir(), '.tmp');
+  const sandboxRoot = path.resolve(raw);
+  if (!path.isAbsolute(raw) || !isSandboxRoot(sandboxRoot)) {
+    const error = new Error(`[isolation] tmpRoot 拒绝 DSH_SANDBOX_ROOT=${JSON.stringify(raw)}：不是 ${SANDBOX_SCRATCH_ROOT} 下合法的 test-runs/<owner>/<runId> 或 work/<task>/<runId> 运行根；绝不回退系统共享 Temp`);
+    error.code = 'ERR_TMP_ROOT_BAD_SANDBOX';
+    throw error;
+  }
+  return path.join(sandboxRoot, 'os-temp');
 }
 
 /** 真机的 DSH_HOME（与生产代码同一口径：env 优先，否则 ~/.dsh）。 */
@@ -179,6 +198,7 @@ export function createIsolatedHome(options = {}) {
   const home = options.home ?? realDshHome();
   const label = options.label ?? 'dsh-selftest-iso';
   const copyProduction = options.copyProduction !== false;
+  // ★ tmpRoot() 强制要求有效 DSH_SANDBOX_ROOT：缺失/非法直接抛错，不退回系统 Temp。
   const tmp = tmpRoot();
   try { fs.mkdirSync(tmp, { recursive: true }); } catch { /* 建不了就让 mkdtemp 报真错 */ }
   const root = fs.mkdtempSync(path.join(tmp, `${label}-`));
