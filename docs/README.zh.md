@@ -4,7 +4,7 @@
 
 当前版本：0.1.8
 
-需要 DeepSeek Harness 0.2.2 或更新版本。宿主校验 `engines.dsh` 用的是 semver 的 `{ includePrerelease: true }` 口径（`@deepseek-ai/dsh-app-boot` 的 `plugin-compatibility.ts` 里这一行 `semver.satisfies(runtimeVersion, range, { includePrerelease: true })` 在 0.3.0-rc.5、0.4.0-alpha.1 与 0.4.0-alpha.2 三个已发布包里逐字相同），预发布版本按优先级直接参与比较，不再套用 node-semver 默认口径里「预发布只在同一 major.minor.patch 带预发布下界时才放行」的限制。声明的范围以 `package.json` 里的 `engines.dsh` 为权威：旧的 0.2.2 / 0.2.3 两线原样保留，0.3.x 段下界不变、上界收紧为 `<0.4.0-0`，并新增一段 `>=0.4.0-alpha.1 <0.4.1-0`。按宿主这个口径，0.1.7 的旧声明（`>=0.3.0-0 <0.4.0`）本来就放行 `0.4.0-alpha.1` 与 `0.4.0-alpha.2`，也放行包括 `0.4.0-alpha.0` 在内的全部 0.4.0 预发布，所以这两个 alpha 不是被版本声明挡住的；旧声明真正装不上的是 0.4.0 正式版以及之后的所有 0.4.x 版本（声明过窄）。0.1.8 把范围扩到 0.4.0 正式版（连同从 alpha.1 起的 0.4.0 预发布）为止：收紧后的 `<0.4.0-0` 继续放行 0.3.x 宿主、同时旧段不再顺带接受 0.4.0 预发布；新段上界 `<0.4.1-0` 拒绝 `0.4.0-alpha.0`、`0.4.1-alpha.1` 这类 0.4.1 预发布以及所有 0.5.0 预发布（`0.5.0-alpha.1`、`0.5.0` 本身都在外）—— 如果写成朴素的 `<0.5.0` 或 `<0.4.1`，按宿主口径会分别放行 `0.5.0-alpha.1` 或 `0.4.1-alpha.1`。插件按接口在不在自动选线，不看版本号：0.2.x 通过 `tools.view()` 读工具表，0.3.x 与 0.4.0 线通过注册表（`getAll()` / `get()`）读。插件每次处理网页请求之前，都要先问宿主一句「这道请求允不允许过」，而那道准入闸是 0.2.2 才有的；装在更老的宿主上，接口会一律拒绝（宁可拒绝，不可放行）。对 0.4.0-alpha.1/alpha.2 来说，唯一需要留意的宿主接口是浏览器客户端里的旧式点号 Cordis 子服务名 `remote.pluginInventory`：两个 alpha 仍把旧点号静默规范化成冒号形式，而 0.3.x 线只认旧点号，因此 0.1.8 刻意保留它。alpha.2 的 `std:timer`、事件选项与 `agentLoop.create` 变更不影响本插件。**0.1.8 的 0.4.0-alpha 兼容已完成三层核对：对已发布宿主包的静态核对、离线确定性守卫，以及隔离无头装载烟测。烟测在隔离的 `DSH_HOME` 下分别安装 `@deepseek-ai/dsh` 0.4.0-alpha.1 与 0.4.0-alpha.2，profile 用 link 指向本仓源码，两个宿主都成功加载插件 0.1.8（boot.json 实读：`version=0.1.8`、`enabled=true`、`narrow=true`、`hostLine=registry`、8 个注册全部 ok、`restrictFailed=null`、`ownership.ready=true`）。该烟测没有 LLM 凭据、也没有 Web/设置页交互，故 `restrictApplied=0`、`agentsSeen=0`：收窄没有实际触发，首条收窄请求、设置页 UI、设置/统计路由与浏览器端取数都未验。它只是隔离无头装载烟测，不是完整真机、界面、收窄或代理全链路验收；`0.4.0-alpha.1` 与 `0.4.0-alpha.2` 在 `docs/platform-matrix.md` 里对这些未测列仍标「未验」。0.1.4 是最后一次在真机验证 0.2.x 线的版本；0.1.5 起在 0.3.x 线上维护与验证。** 详见 [docs/upgrade-host-0.4.0.md](upgrade-host-0.4.0.md)。
+需要 DeepSeek Harness 0.2.2 或更新版本。宿主校验 `engines.dsh` 用的是 semver 的 `{ includePrerelease: true }` 口径（`@deepseek-ai/dsh-app-boot` 的 `plugin-compatibility.ts` 里这一行 `semver.satisfies(runtimeVersion, range, { includePrerelease: true })` 在 0.3.0-rc.5、0.4.0-alpha.1 与 0.4.0-alpha.2 三个已发布包里逐字相同），预发布版本按优先级直接参与比较，不再套用 node-semver 默认口径里「预发布只在同一 major.minor.patch 带预发布下界时才放行」的限制。声明的范围以 `package.json` 里的 `engines.dsh` 为权威：旧的 0.2.2 / 0.2.3 两线原样保留，0.3.x 段下界不变、上界收紧为 `<0.4.0-0`，并新增一段 `>=0.4.0-alpha.1 <0.4.1-0`。按宿主这个口径，0.1.7 的旧声明（`>=0.3.0-0 <0.4.0`）本来就放行 `0.4.0-alpha.1` 与 `0.4.0-alpha.2`，也放行包括 `0.4.0-alpha.0` 在内的全部 0.4.0 预发布，所以这两个 alpha 不是被版本声明挡住的；旧声明真正装不上的是 0.4.0 正式版以及之后的所有 0.4.x 版本（声明过窄）。0.1.8 把范围扩到 0.4.0 正式版（连同从 alpha.1 起的 0.4.0 预发布）为止：收紧后的 `<0.4.0-0` 继续放行 0.3.x 宿主、同时旧段不再顺带接受 0.4.0 预发布；新段上界 `<0.4.1-0` 拒绝 `0.4.0-alpha.0`、`0.4.1-alpha.1` 这类 0.4.1 预发布以及所有 0.5.0 预发布（`0.5.0-alpha.1`、`0.5.0` 本身都在外）—— 如果写成朴素的 `<0.5.0` 或 `<0.4.1`，按宿主口径会分别放行 `0.5.0-alpha.1` 或 `0.4.1-alpha.1`。插件按接口在不在自动选线，不看版本号：0.2.x 通过 `tools.view()` 读工具表，0.3.x 与 0.4.0 线通过注册表（`getAll()` / `get()`）读。插件每次处理网页请求之前，都要先问宿主一句「这道请求允不允许过」，而那道准入闸是 0.2.2 才有的；装在更老的宿主上，接口会一律拒绝（宁可拒绝，不可放行）。对 0.4.0-alpha.1/alpha.2 来说，唯一需要留意的宿主接口是浏览器客户端里的旧式点号 Cordis 子服务名 `remote.pluginInventory`：两个 alpha 仍把旧点号静默规范化成冒号形式，而 0.3.x 线只认旧点号，因此 0.1.8 刻意保留它。alpha.2 的 `std:timer`、事件选项与 `agentLoop.create` 变更不影响本插件。**0.1.8 的 0.4.0-alpha 兼容已完成三层核对：对已发布宿主包的静态核对、离线确定性守卫，以及隔离无头装载烟测。烟测在隔离的 `DSH_HOME` 下分别安装 `@deepseek-ai/dsh` 0.4.0-alpha.1 与 0.4.0-alpha.2，profile 用 link 指向本仓源码，两个宿主都成功加载插件 0.1.8（boot.json 实读：`version=0.1.8`、`enabled=true`、`narrow=true`、`hostLine=registry`、8 个注册全部 ok、`restrictFailed=null`、`ownership.ready=true`）。该烟测没有 LLM 凭据、也没有 Web/设置页交互，故 `restrictApplied=0`、`agentsSeen=0`：收窄没有实际触发，首条收窄请求、设置页 UI、设置/统计路由与浏览器端取数都未验。它只是隔离无头装载烟测，不是完整真机、界面、收窄或代理全链路验收；`0.4.0-alpha.1` 与 `0.4.0-alpha.2` 在 `docs/platform-matrix.md` 里对这些未测列仍标「未验」。0.1.4 是最后一次在真机验证 0.2.x 线的版本；0.1.5 起在 0.3.x 线上维护与验证。** 详见 [docs/upgrade-host-0.4.0.md](upgrade-host-0.4.0.md)。**本机实际安装与加载的宿主事实（2026-12-27 更新）：** 本机安装并正在运行的桌面宿主实际是 DSH 0.4.0-rc.1（候选版，不是 0.4.0 正式版；也就是用户所说的 0.4.0），桌面应用本体（`app.asar` 与 `primary-runtime`）以及已安装的 `@deepseek-ai/dsh`、`dsh-app-boot`、`dsh-base`、`dsh-web-app`、`dsh-desktop-host` 等包均为 0.4.0-rc.1，运行中的宿主从主仓检出加载了插件 0.1.8（boot.json / runtime.json 实读：`version=0.1.8`、`hostLine=registry`、`restrictFailed=null`、`restrictApplied=41`、`denyCount=189`、`keptCount=38`、`agentsInstalled=6`；其中 `restrictApplied=41`、`denyCount=189`、`keptCount=38`、`agentsInstalled=6` 是 t1 在 `loadedAt=2026-12-27T11:36:29.427Z` 加载时刻实读的时点快照，运行期计数会随会话变化，不是固定值）。这只是 rc.1 上当前真机加载的读数；本轮设置页包标题简化与客户端清单/依赖清理改动还需队长集成回主仓、重载宿主并在网页端做最终点验，尚未完成。版本门槛是另一件事，由离线守卫按宿主口径核对，`engines.dsh` 声明范围未改：矩阵接受 `0.4.0-alpha.1`、`0.4.0-alpha.2`、`0.4.0-alpha.3`、`0.4.0-rc.1` 与 `0.4.0` 正式版，拒绝 0.4.1 预发布与所有 0.5。实际加载运行的区分是：`0.4.0-alpha.1` 与 `0.4.0-alpha.2` 只做过隔离无头装载烟测（仅启动加载/注册，无 UI、无收窄），`0.4.0-alpha.3` 未单独启动、只有离线守卫的版本矩阵核对，`0.4.0-rc.1` 是当前真机加载环境，`0.4.0` 正式版仅矩阵可接受、未安装。旧式点号 Cordis 子服务键 `remote.pluginInventory` 是故意保留的：0.3.x 需要点号写法，0.4.0-rc.1 仍接受它，这属于将来升级宿主的迁移风险，不是当前故障。客户端清单 `package.json` 的 `dsh.client.inject` 不再声明已被宿主删除的旧设置客户端包 `@deepseek-ai/dsh-client-ui-settings-plugins`，只保留实际使用的四个包（`ui-slots`、`locale`、`ui-settings`、`api-remotes`）；会把旧声明写回且写死主仓绝对路径的历史一次性脚本 `scripts/fix-client-inject.cjs` 已删除，`scripts/verify-no-local-paths.mjs` 里它的白名单例外也一并移除（其余 18 条白名单保留）。
 
 > 一句话：**把不常用的工具从模型眼前收起来省 token，需要时一句话就能取回来。**
 
@@ -33,6 +33,10 @@
 | **统计不参与判定** | 常驻与否只由设置页勾选决定；统计文件缺失 / 损坏 / 过期**不改变任何工具的可见性**。统计只用来在设置页显示调用次数给人看 |
 | **被收起来也能调** | 被收起的工具经 `tool_visibility_invoke(name, args)` **照常执行**；执行走宿主自己的调用管线（权限、守卫、审批一条都不少），不是插件绕过 |
 | **收窄失败就放行** | `restrict` 抛错 / 拿不到会话 / 人数算不出来时，一律**不收窄**（保留全部工具），绝不出现「收了一半把会话弄瘫」 |
+
+## 插件图标
+
+仓库根的 `icon.svg` 是用户选定的原创插件图标（方案 9「工具箱 + 对勾」）：透明底 36×36 SVG，蓝色工具箱配暖金提手与暖金对勾 —— 代表从整套工具里勾选常驻的那几个。`package.json` 通过 `exports["./icon"]`（→ `./icon.svg`）导出它，并把它列入 `files`，Plugin Manager 因此可以经 `./icon` 导出读取图标。设置页导航入口使用同一母题的单色线性版本（`currentColor`，由 `createNavIcon` 绘制），旧的双滑杆图标已删除。资源、生成产物与自动化守卫见下文；真机插件列表与设置页里图标在屏幕上实际显示成什么样，尚未点验，留待队长在集成并重载宿主后补验。
 
 ## 安装
 
@@ -68,16 +72,19 @@ dsh plugin --profile <profile> add dsh-tool-visibility
 
 ### 2. 组头显示中文包名
 
-「常驻勾选」里每个组是一行，组头是这样：
+「常驻勾选」里每个组是一行。有生效统计结果时，组头是这样：
 
 ```
-中文包名 · 前缀 · N 个工具 · M 次调用 · 已勾 n
+中文包名 · 前缀 · N 个工具 · 已勾 n · 已勾合计 K 次调用
 ```
+
+没有统计结果时，组头到「已勾 n」为止，不显示调用合计。
 
 - **中文包名** —— 查得到包名时显示中文名；**查不到就只显示前缀**，不编一个包名出来。
 - **前缀** —— 工具名的前缀（`codekg_` / `ops_` / …），**这就是勾选的单位**。
-- **N 个工具 / M 次调用** —— 组内工具数与这组的调用次数。
+- **N 个工具** —— 组内工具数。
 - **已勾 n** —— 组里已经勾上的工具数。
+- **已勾合计 K 次调用** —— 只在有生效统计结果时显示：组内**已勾选**工具的调用次数之和。组头不再单独显示整组总调用次数：全勾时它会和已勾合计重复成同一个数，部分勾选或全未勾时它还会把没勾的工具算进来。工具行各自的调用次数、排序口径、统计与显隐规则都不变。
 
 ### 3. 每行带调用次数
 
@@ -267,7 +274,7 @@ node scripts/verify-config-schema.mjs             # 守住「插件必须向宿�
 node scripts/verify-default-all-resident.mjs      # 出厂默认必须是「全部工具都常驻」，并能自动发现窄名单
 node scripts/verify-diagnostics-contract.mjs     # 诊断字段契约：读的键必须在契约里、不许静默默认（?? 0）、读错来源段当场判红
 node scripts/verify-display-order.mjs            # 设置页的显示顺序快照：打开只读落盘那份（不重算、不写盘）；点「统计」「保存」才重算并落盘；数据刷新不重排
-node scripts/verify-host-compat.mjs               # 宿主 0.4.0-alpha.1/alpha.2 兼容守卫（离线，semver 口径 includePrerelease:true）：版本范围矩阵、保留旧点号 remote.pluginInventory、无宿主 timer 注入 / ctx.on 无第三参 / 不创建代理、README / docs/platform-matrix.md / 升级对照 / CHANGELOG 的精确原文口径（含「隔离无头烟测已做」与「未做完整真机验收」的分层边界）
+node scripts/verify-host-compat.mjs               # 宿主 0.4.0 线兼容守卫（alpha.1/.2/.3、rc.1 与 0.4.0 正式版；离线，semver 口径 includePrerelease:true）：版本范围矩阵、客户端清单清理、保留旧点号 remote.pluginInventory、无宿主 timer 注入 / ctx.on 无第三参 / 不创建代理、README / docs/platform-matrix.md / 升级对照 / CHANGELOG / 实测记录的精确原文口径、插件图标资源守卫（icon.svg 方案 9 + exports["./icon"] + files），以及「隔离无头烟测已做」与「未做完整真机验收」的分层边界
 node scripts/verify-host-link.mjs                 # 宿主加载的是软链、且那份与仓库哈希一致（改完生效的前提）
 node scripts/verify-host-restrict-report.mjs      # 「宿主拒绝收窄」那条路 + 老字段读时迁移：一个名字收不掉不许拖垮全部收窄
 node scripts/verify-host-table-epoch.mjs          # 宿主工具表「纪元口径」（不拿子代理的窄表当权威）
@@ -306,7 +313,7 @@ node scripts/verify-save-reason.mjs               # 保存失败时 reason 说�
 node scripts/verify-selftest-isolation.mjs        # 自检隔离：全部自检跑完后生产目录逐文件哈希不变
 node scripts/verify-settings-count.mjs            # 设置页「计数」：包行显示的工具数对不对
 node scripts/verify-settings-groups.mjs           # 设置页按前缀分组、组可展开逐个取消、名单来自宿主工具表
-node scripts/verify-settings-newtool-ui.mjs       # 设置页：「新工具默认」开关（默认常驻）、归属缺失提示只在独立组出现、「可能改过名」徽标只在 ambiguous 非空时出现
+node scripts/verify-settings-newtool-ui.mjs       # 设置页：「新工具默认」开关（默认常驻）、归属缺失提示只在独立组出现、「可能改过名」徽标只在 ambiguous 非空时出现，以及导航图标（currentColor 单色工具箱+对勾；旧双滑杆已删；两个生成产物都核对）
 node scripts/verify-settings-route.mjs            # 宿主侧设置路由真注册到 webServer；工具全集 = 宿主完整注册表（并所有在线会话的作用域），收窄后可见集是另一个字段
 node scripts/verify-stats-filter-ui.mjs            # 排行榜：「已移除」徽标 + 「所有工具 / 当前生效工具」筛选
 node scripts/verify-source-identity.mjs           # 宿主跑的是不是当前这份字节（插件自己算自身源文件 sha256；对不上 ⇒ 先重启再复测）

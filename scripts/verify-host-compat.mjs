@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * scripts/verify-host-compat.mjs —— 宿主 0.4.0-alpha.1 / alpha.2 双兼容守卫（离线、确定性）。
+ * scripts/verify-host-compat.mjs —— 宿主 0.4.0 线兼容守卫（0.4.0-alpha.1/.2/.3、0.4.0-rc.1 与 0.4.0 正式版矩阵、客户端清单与旧点号、历史脚本清理、运行时、设置页包标题口径、文档口径；离线、确定性）。
  *
  * 事实基线（2026-12-26 回修第 2 轮按宿主真实口径重写）：
  *   宿主在 @deepseek-ai/dsh-app-boot 的 src/plugin-compatibility.ts 里判定 engines.dsh：
@@ -14,12 +14,21 @@
  *     · 0.1.8 采用队长批准的保守范围：0.2.2 / 0.2.3 两线原样，0.3.x 段收紧为
  *       `>=0.3.0-0 <0.4.0-0`，新增 `>=0.4.0-alpha.1 <0.4.1-0`。
  *
- * 它守住四组事实：
+ * 它守住五组事实：
  *   ① 版本声明矩阵（宿主口径 includePrerelease: true）：旧声明的真实放行/拒绝、草稿上界的反例、
  *      收紧后的 0.3.x 段与新段各自单独的结果、0.1.8 整张放行/拒绝矩阵。
  *   ② 浏览器客户端 inject 仍声明旧式点号子服务名 `remote.pluginInventory`：
  *      alpha.1/alpha.2 的 Cordis（4.2.2-alpha.3 / alpha.4）仍静默把旧点号规范化成冒号；
  *      0.3.x 的 Cordis 4.2.1 只认点号 ⇒ 本版不许偷换成冒号写法。
+ *      同时守住客户端清单（package.json 的 dsh.client.inject）：旧设置包
+ *      `@deepseek-ai/dsh-client-ui-settings-plugins` 早已被宿主删除（0.2.2-rc.3 升级说明已移除，
+ *      真实 0.4.0-rc.1 安装里不存在该包），0.1.8 的过期声明已清理，清单里不得再出现它；
+ *      实际使用的四个客户端注入包（ui-slots / locale / ui-settings / api-remotes）必须保留。
+ *      守卫自带纯内存变异自检（把旧名加回清单副本 ⇒ 同一条禁令必须报违规）；另有临时副本上的
+ *      整脚本变异演练作为验收证据，真仓与真实 profile 一个字都不写。
+ *      ②-c 同步守住清理结果：会写回旧声明且写死主仓路径的历史一次性脚本 scripts/fix-client-inject.cjs
+ *      必须不存在；scripts/verify-no-local-paths.mjs 不得再引用它，它的 LEGACY-SCRATCH 白名单例外已移除
+ *      （其余 18 条白名单保留）。
  *   ③ 运行时源码对 0.4.0-alpha.2 三类变更的「不受影响」事实（读 lib/*.js 源码，去注释后检测）：
  *      插件服务注入只有 ['tools']，不访问 ctx.setTimeout / ctx.timer / std:timer；
  *      全部 ctx.on(...) 调用都没有第三参；运行时代码不创建代理（无 agentLoop / agents.create 等）。
@@ -44,6 +53,28 @@
  *        （如 72 / 118 / 150 或与 162−46 不符的表述）必红；保存信号与竞态的用户口径也必须两段都写明：
  *        只有真正保存了工具常驻名单才按用户名单定档；只改开关键或打开/刷新页面不会误取消待定；
  *        自动补记途中用户保存则整批在途补记作废、不覆盖用户刚保存的名单。
+ *      - t4（2026-12-27）新增锚点：
+ *        · 设置页包标题新口径：README 中英文只写「有统计时 N 个工具 · 已勾 n · 已勾合计 K 次调用，
+ *          无统计时只到已勾 n」，不再显示整组总调用次数；旧模板（M calls / M 次调用）出现即红；
+ *        · 宿主事实：本机实际安装并运行的是 DSH 0.4.0-rc.1（候选版，不是 0.4.0 正式版；用户所说的 0.4.0），
+ *          boot.json / runtime.json 读数（version=0.1.8、restrictApplied=41、denyCount=189、keptCount=38、
+ *          agentsInstalled=6 等）；engines.dsh 不变，矩阵接受 alpha.1/.2/.3、rc.1 与 0.4.0 正式版，
+ *          拒绝 0.4.1 预发布及所有 0.5；alpha.1/.2 仅隔离无头装载、alpha.3 未单独启动、rc.1 为当前
+ *          真机加载环境、0.4.0 正式版仅矩阵可接受未安装；集成后重载与网页端最终点验由队长收尾；
+ *        · 旧点号 remote.pluginInventory 是 0.3 兼容需要且 rc.1 仍接受，属未来迁移风险不是当前故障；
+ *        · 客户端清单不再声明已被宿主删除的旧设置客户端包；会写回它的脚本与白名单例外已删除；
+ *        · CHANGELOG 0.1.8 中英两段补本轮三项合并内容与「尚未推送远端的合并补丁、仍为 0.1.8」；
+ *        · 新增实测记录 docs/measurements/2026-12-27-0.1.8-宿主0.4与包标题简化.md 及索引。
+ *      - t11（2026-12-27）新增 ⑤ 插件图标资源守卫：
+ *        · 仓库根 icon.svg = 用户选定的方案9「工具箱 + 对勾」彩色母版（36×36、透明底、自包含、≤256 KiB）：
+ *          根 xmlns/width=36/height=36/viewBox="0 0 36 36"；仅白名单标签（无 script/style/text/image/foreignObject 等）；
+ *          无事件处理器/内联 style/href/外部 url()/javascript:/整画布底板；保留 title/desc；
+ *          两个渐变 id（tv-tb-body / tv-tb-gold）、蓝箱暖金勾配色与提手/圆角箱体/箱口线/对勾/两颗铆钉几何都在；
+ *        · package.json 无 BOM、可解析、version 仍 0.1.8；exports["./icon"] === "./icon.svg"，files 含 icon.svg
+ *          且原有打包项保留；同时保留 ② 的旧式点号服务键、②-b 的旧设置包清理与 ②-c 的旧脚本删除断言；
+ *        · 纯内存变异自检覆盖：删导出/改指向/files 漏项；注入 script/style/text/image/href/外链 url()/整画布底板、
+ *          超 256 KiB、改小尺寸、改渐变 id、对勾几何换成旧滑杆路径。
+ *        · 设置页导航图标（createNavIcon）回退旧双滑杆由 scripts/verify-settings-newtool-ui.mjs ⑬ 守卫。
  *
  * 为什么不用 npm 的 semver 包：本脚本必须离线确定性运行、不装包不联网；自建匹配器只覆盖本仓
  * engines.dsh 用到的语法（比较符 + 空格合取 + || 析取）。开发时已用 node-semver 7.8.5 按
@@ -201,14 +232,15 @@ const OLD_ACCEPTED = [
   ['0.2.3-alpha.1', '0.2.3 预发布（第二段存在的原因）'],
   ['0.2.9', '0.2.x 正式版'],
   ['0.3.0-0', '0.3.x 预发布起点'],
-  ['0.3.0-rc.5', '当前桌面运行宿主'],
+  ['0.3.0-rc.5', '0.3.x 线桌面宿主（历史）'],
   ['0.3.0', '0.3.0 正式版'],
   ['0.3.9', '0.3.x 正式版'],
   ['0.4.0-0', '0.4.0 优先级最低的预发布'],
   ['0.4.0-alpha.0', '比 alpha.1 更早的 0.4.0 预发布'],
   ['0.4.0-alpha.1', '旧第三段顺带放行的 alpha.1'],
   ['0.4.0-alpha.2', '旧第三段顺带放行的 alpha.2'],
-  ['0.4.0-rc.1', '0.4.0 候选版'],
+  ['0.4.0-alpha.3', '旧第三段顺带放行的 alpha.3'],
+  ['0.4.0-rc.1', '0.4.0 候选版（本机当前真机加载环境，不是正式版）'],
 ];
 for (const [version, why] of OLD_ACCEPTED) {
   const actual = satisfiesHost(version, OLD_DECLARED_RANGE);
@@ -234,7 +266,7 @@ check('旧声明的问题被定性为「声明过窄 → 0.4.0 正式版/后续 
   && satisfiesHost('0.4.1', OLD_DECLARED_RANGE) === false);
 
 // —— 第二层：旧第三段单独就放行全部 0.4.0 预发布（证明确实是「旧段顺带接受」）——
-for (const version of ['0.4.0-0', '0.4.0-alpha.0', '0.4.0-alpha.1', '0.4.0-alpha.2', '0.4.0-rc.1']) {
+for (const version of ['0.4.0-0', '0.4.0-alpha.0', '0.4.0-alpha.1', '0.4.0-alpha.2', '0.4.0-alpha.3', '0.4.0-rc.1']) {
   const actual = satisfiesHost(version, '>=0.3.0-0 <0.4.0');
   check(`旧第三段 \`>=0.3.0-0 <0.4.0\` 单独就放行 ${version}（0.4.0 预发布被旧段顺带接受）`, actual === true, `satisfies=${actual}`);
 }
@@ -261,14 +293,17 @@ const NEW_SEGMENT_EXPECT = [
   ['0.4.0-alpha.0', false, '早于 alpha.1 的预发布被新段下界拒绝'],
   ['0.4.0-alpha.1', true, '已核实的 alpha.1'],
   ['0.4.0-alpha.2', true, '已核实的 alpha.2'],
-  ['0.4.0-rc.1', true, '0.4.0 候选版'],
-  ['0.4.0', true, '0.4.0 正式版'],
+  ['0.4.0-alpha.3', true, '已批准的 alpha.3（未单独启动，只核对版本矩阵）'],
+  ['0.4.0-rc.1', true, '0.4.0 候选版（本机当前真机加载环境）'],
+  ['0.4.0', true, '0.4.0 正式版（仅矩阵可接受，本机未安装）'],
   ['0.4.1-alpha.0', false, '0.4.1 预发布被上界 <0.4.1-0 拒绝'],
   ['0.4.1-alpha.1', false, '0.4.1 预发布被上界 <0.4.1-0 拒绝'],
+  ['0.4.1-rc.1', false, '0.4.1 候选版被上界 <0.4.1-0 拒绝'],
   ['0.4.1', false, '0.4.1 正式版不在已批准范围'],
   ['0.5.0-0', false, '0.5.0 最低预发布也被拒绝'],
   ['0.5.0-alpha.0', false, '0.5.0 预发布被拒绝'],
   ['0.5.0-alpha.1', false, '0.5.0 预发布被拒绝'],
+  ['0.5.0-rc.1', false, '0.5.0 候选版被拒绝'],
   ['0.5.0', false, '0.5.0 正式版被拒绝'],
 ];
 for (const [version, expected, why] of NEW_SEGMENT_EXPECT) {
@@ -284,13 +319,14 @@ const ACCEPTED = [
   ['0.2.3-alpha.1', '0.2.3 预发布（第二段存在的原因）'],
   ['0.2.9', '0.2.x 正式版'],
   ['0.3.0-0', '0.3.x 预发布起点'],
-  ['0.3.0-rc.5', '当前桌面运行宿主'],
+  ['0.3.0-rc.5', '0.3.x 线桌面宿主（历史）'],
   ['0.3.0', '0.3.0 正式版'],
   ['0.3.9', '0.3.x 正式版'],
-  ['0.4.0-alpha.1', '本次新增支持的 alpha.1'],
-  ['0.4.0-alpha.2', '本次新增支持的 alpha.2'],
-  ['0.4.0-rc.1', '0.4.0 候选版'],
-  ['0.4.0', '0.4.0 正式版（旧声明拒绝、新声明放行）'],
+  ['0.4.0-alpha.1', '本次新增支持的 alpha.1（仅隔离无头装载烟测）'],
+  ['0.4.0-alpha.2', '本次新增支持的 alpha.2（仅隔离无头装载烟测）'],
+  ['0.4.0-alpha.3', '已批准支持的 alpha.3（未单独启动，只核对版本矩阵）'],
+  ['0.4.0-rc.1', '本机当前真机加载环境（候选版，不是正式版；用户所说的 0.4.0）'],
+  ['0.4.0', '0.4.0 正式版（仅矩阵可接受，本机未安装；旧声明拒绝、新声明放行）'],
 ];
 for (const [version, why] of ACCEPTED) {
   const actual = satisfiesHost(version, declaredRange);
@@ -304,10 +340,12 @@ const REJECTED = [
   ['0.4.0-alpha.0', '早于 alpha.1 的 0.4.0 预发布（旧声明曾顺带放行，0.1.8 不再放行）'],
   ['0.4.1-alpha.0', '0.4.1 预发布'],
   ['0.4.1-alpha.1', '0.4.1 预发布（草稿 <0.5.0 会误放）'],
+  ['0.4.1-rc.1', '0.4.1 候选版（上界 <0.4.1-0 必须拒绝）'],
   ['0.4.1', '0.4.1 正式版（不在已批准范围）'],
   ['0.5.0-0', '0.5.0 最低预发布'],
   ['0.5.0-alpha.0', '0.5.0 预发布'],
   ['0.5.0-alpha.1', '下一主线的预发布，必须拒绝'],
+  ['0.5.0-rc.1', '0.5.0 候选版（必须拒绝）'],
   ['0.5.0', '下一主线的正式版，必须拒绝'],
 ];
 for (const [version, why] of REJECTED) {
@@ -315,6 +353,28 @@ for (const [version, why] of REJECTED) {
   const matchesApproved = satisfiesHost(version, EXPECTED_DECLARED_RANGE);
   check(`0.1.8 拒绝 ${version}（${why}）`, actual === false && matchesApproved === false, `package.json=${actual} 期望范围=${matchesApproved}`);
 }
+
+// —— 第六层：t4 汇总断言（把「矩阵接受哪些、拒绝哪些」钉成一张可一眼核对的清单）——
+const REQUIRED_ACCEPTED_040 = ['0.4.0-alpha.1', '0.4.0-alpha.2', '0.4.0-alpha.3', '0.4.0-rc.1', '0.4.0'];
+check(
+  't4 版本矩阵汇总：0.4.0 线接受 alpha.1 / alpha.2 / alpha.3 / rc.1 / 0.4.0 正式版（package.json 现读与期望范围一致）',
+  REQUIRED_ACCEPTED_040.every((version) => satisfiesHost(version, declaredRange) === true && satisfiesHost(version, EXPECTED_DECLARED_RANGE) === true),
+  REQUIRED_ACCEPTED_040.map((version) => `${version}=${satisfiesHost(version, declaredRange)}`).join(' '),
+);
+const REQUIRED_REJECTED_040 = ['0.4.1-alpha.0', '0.4.1-alpha.1', '0.4.1-rc.1', '0.4.1', '0.5.0-0', '0.5.0-alpha.0', '0.5.0-alpha.1', '0.5.0-rc.1', '0.5.0'];
+check(
+  't4 版本矩阵汇总：拒绝 0.4.1 预发布/候选版/正式版与所有 0.5（含 0.5.0-rc.1）',
+  REQUIRED_REJECTED_040.every((version) => satisfiesHost(version, declaredRange) === false && satisfiesHost(version, EXPECTED_DECLARED_RANGE) === false),
+  REQUIRED_REJECTED_040.map((version) => `${version}=${satisfiesHost(version, declaredRange)}`).join(' '),
+);
+// 变异自检：把上界放宽成 <0.5.0（放 0.5 进来的典型改法）时，同一条汇总判据必须报出违规版本（守卫有牙）。
+const laxRange = declaredRange.replace('<0.4.1-0', '<0.5.0');
+const laxViolations = REQUIRED_REJECTED_040.filter((version) => satisfiesHost(version, laxRange) !== false);
+check(
+  't4 版本矩阵变异自检：把上界放宽为 <0.5.0 后，同一张拒绝清单会抓出 0.4.1 预发布与 0.5 预发布被误放行（守卫有牙）',
+  laxRange !== declaredRange && laxViolations.includes('0.5.0-alpha.1') && laxViolations.includes('0.4.1-alpha.1') && laxViolations.includes('0.5.0-rc.1'),
+  `被误放行：${JSON.stringify(laxViolations)}`,
+);
 
 /* ───────────────────────── JS 源码扫描工具（只读，去注释后检测） ───────────────────────── */
 
@@ -474,6 +534,112 @@ check("客户端 inject 仍含旧式点号子服务名 'remote.pluginInventory'"
 check("客户端 inject 仍含基础服务 'remote'（子服务名的另一半）", clientInject.includes('remote'));
 check("客户端 inject 不含仅新式冒号键 'remote:pluginInventory'", !clientInject.includes('remote:pluginInventory'));
 check('客户端 inject 里没有任何带冒号的服务键（0.3.x Cordis 4.2.1 只认点号）', clientInject.every((entry) => !entry.includes(':')), JSON.stringify(clientInject.filter((entry) => entry.includes(':'))));
+
+/* ───────────────────────── ②-b 客户端清单（package.json 的 dsh.client.inject）：已被宿主删除的旧设置包不得回流 ───────────────────────── */
+
+/*
+ * 历史说明（为什么这里专门点名一个「不能出现」的包，而不是只做一次清理）：
+ *   · `@deepseek-ai/dsh-client-ui-settings-plugins` 是宿主 0.2.x 时代的设置页插件包；按宿主 0.2.2-rc.3
+ *     的升级说明，该包早已被宿主删除，真实 0.4.0-rc.1 安装里已不存在它。
+ *   · 本插件 0.1.8 的 package.json 曾长期保留这条过期声明（0.3 旧清单的遗留，不是运行时实际依赖：
+ *     设置页的槽位/表单/远端取数分别由 lib/settings-page.js 的 inject（slots / locale / configForms /
+ *     remote / remote.pluginInventory）与下面四个真实客户端包承担）。
+ *   · 清理只从 package.json 的 dsh.client.inject 删掉这一个旧包名；lib/settings-page.js 里的旧式点号
+ *     服务键写法保持不动（0.3.x 需要、0.4.0-rc.1 仍兼容，见上文 ②）。version 仍为 0.1.8，engines.dsh 不变。
+ *   · 光删一次不够：用同一个判定函数做变异自检 —— 把旧名加回清单副本，禁令必须报违规；否则这条检查就是摆设。
+ */
+
+const OBSOLETE_CLIENT_INJECT_PACKAGE = '@deepseek-ai/dsh-client-ui-settings-plugins';
+// 实际仍在使用的四个客户端注入包（按 package.json 现值的逐项顺序）；被删的旧包之外，少一个都不行。
+const EXPECTED_CLIENT_MANIFEST_INJECT = [
+  '@deepseek-ai/dsh-client-ui-slots',
+  '@deepseek-ai/dsh-client-locale',
+  '@deepseek-ai/dsh-client-ui-settings',
+  '@deepseek-ai/dsh-api-remotes',
+];
+
+/**
+ * 客户端清单禁令：返回 dsh.client.inject 里违规的条目。
+ * 清单不是数组本身也算违规（返回一条说明），免得 package.json 写坏时这条检查静默变绿。
+ */
+function obsoleteClientInjectViolations(manifest) {
+  const list = manifest?.dsh?.client?.inject;
+  if (!Array.isArray(list)) return ['dsh.client.inject 不是数组'];
+  return list.filter((entry) => entry === OBSOLETE_CLIENT_INJECT_PACKAGE);
+}
+
+const manifestClientInject = pkg?.dsh?.client?.inject;
+const manifestInjectViolations = obsoleteClientInjectViolations(pkg);
+check(
+  'package.json 的 dsh.client.inject 是字符串数组',
+  Array.isArray(manifestClientInject) && manifestClientInject.every((entry) => typeof entry === 'string'),
+  JSON.stringify(manifestClientInject),
+);
+check(
+  'package.json 的客户端 inject 清单逐项等于实际使用的四个客户端包 [ui-slots, locale, ui-settings, api-remotes]',
+  Array.isArray(manifestClientInject) && JSON.stringify(manifestClientInject) === JSON.stringify(EXPECTED_CLIENT_MANIFEST_INJECT),
+  JSON.stringify(manifestClientInject),
+);
+check(
+  `package.json 的客户端 inject 清单不含已被宿主删除的旧设置包 ${OBSOLETE_CLIENT_INJECT_PACKAGE}`,
+  manifestInjectViolations.length === 0,
+  `违规项：${JSON.stringify(manifestInjectViolations)}`,
+);
+for (const dependency of EXPECTED_CLIENT_MANIFEST_INJECT) {
+  check(
+    `package.json 的客户端 inject 清单仍保留实际依赖 ${dependency}`,
+    Array.isArray(manifestClientInject) && manifestClientInject.includes(dependency),
+    JSON.stringify(manifestClientInject),
+  );
+}
+// 纯内存变异自检：把已删除的旧名加回清单的副本（三种常见回流的写法都试），同一条禁令必须变红。
+const manifestInjectMutations = {
+  '追加到末尾': [...EXPECTED_CLIENT_MANIFEST_INJECT, OBSOLETE_CLIENT_INJECT_PACKAGE],
+  '插到开头': [OBSOLETE_CLIENT_INJECT_PACKAGE, ...EXPECTED_CLIENT_MANIFEST_INJECT],
+  '替换掉 ui-settings': EXPECTED_CLIENT_MANIFEST_INJECT.map((entry) => (entry === '@deepseek-ai/dsh-client-ui-settings' ? OBSOLETE_CLIENT_INJECT_PACKAGE : entry)),
+};
+for (const [how, list] of Object.entries(manifestInjectMutations)) {
+  const violations = obsoleteClientInjectViolations({ dsh: { client: { inject: list } } });
+  check(
+    `变异自检（${how}）：把已删除的旧设置包加回清单副本时，禁令必须报违规（守卫有牙）`,
+    violations.length === 1 && violations[0] === OBSOLETE_CLIENT_INJECT_PACKAGE,
+    `违规项：${JSON.stringify(violations)}`,
+  );
+}
+check(
+  '变异自检对照：四个真实使用的客户端包都保留时，同一条禁令不报违规（不是一律报红）',
+  obsoleteClientInjectViolations({ dsh: { client: { inject: [...EXPECTED_CLIENT_MANIFEST_INJECT] } } }).length === 0,
+);
+
+/* ───────────────────────── ②-c 历史一次性脚本与本地路径白名单例外：不得回流 ───────────────────────── */
+
+/*
+ * t3 清掉旧设置客户端包声明后，历史一次性脚本 scripts/fix-client-inject.cjs 仍会把它 push 回 package.json
+ * （还硬编码主仓绝对路径）；t10 删除了该脚本，并移除 scripts/verify-no-local-paths.mjs 里给它的 LEGACY-SCRATCH
+ * 白名单例外。这里把清理结果钉住：脚本不存在、本地路径守卫不再引用它/旧包名，否则回退必红。
+ */
+const FIX_CLIENT_INJECT_SCRIPT = 'scripts/fix-client-inject.cjs';
+check(
+  `会写回旧设置客户端包且写死主仓路径的历史一次性脚本 ${FIX_CLIENT_INJECT_SCRIPT} 已删除（不得回流）`,
+  !fs.existsSync(path.join(ROOT, FIX_CLIENT_INJECT_SCRIPT)),
+  fs.existsSync(path.join(ROOT, FIX_CLIENT_INJECT_SCRIPT)) ? '脚本仍在' : '不存在',
+);
+const noLocalPathsSrc = readOptional('scripts/verify-no-local-paths.mjs');
+check('scripts/verify-no-local-paths.mjs 存在（本地路径守卫在）', typeof noLocalPathsSrc === 'string' && noLocalPathsSrc.length > 0);
+check(
+  'scripts/verify-no-local-paths.mjs 不再引用 fix-client-inject（它的 LEGACY-SCRATCH 白名单例外已随脚本删除）',
+  typeof noLocalPathsSrc === 'string' && !noLocalPathsSrc.includes('fix-client-inject'),
+  typeof noLocalPathsSrc === 'string' ? (noLocalPathsSrc.match(/[^\n]*fix-client-inject[^\n]*/g) ?? []).join(' | ') : '读不到',
+);
+check(
+  `scripts/verify-no-local-paths.mjs 不再残留旧设置客户端包名 ${OBSOLETE_CLIENT_INJECT_PACKAGE} 的白名单豁免`,
+  typeof noLocalPathsSrc === 'string' && !noLocalPathsSrc.includes(OBSOLETE_CLIENT_INJECT_PACKAGE),
+);
+check(
+  'scripts/verify-no-local-paths.mjs 的白名单条目仍然保留（t10 后其余 18 条原样；守卫没有借清理之名把整张白名单删空）',
+  typeof noLocalPathsSrc === 'string' && (noLocalPathsSrc.match(/marker:\s*'/g) ?? []).length >= 18,
+  typeof noLocalPathsSrc === 'string' ? `${(noLocalPathsSrc.match(/marker:\s*'/g) ?? []).length} 条白名单 marker` : '读不到',
+);
 
 /* ───────────────────────── ③ 运行时源码：alpha.2 三类变更不受影响 ───────────────────────── */
 
@@ -668,6 +834,81 @@ for (const [label, anchor] of README_ZH_ANCHORS) {
   check(`docs/README.zh.md 顶部段落锚点：${label}`, typeof readmeZhTop === 'string' && readmeZhTop.includes(anchor));
 }
 
+// —— t4：本机实际宿主事实（0.4.0-rc.1 候选版，不是 0.4.0 正式版）与客户端清单/历史脚本清理口径 ——
+const README_T4_EN_ANCHORS = [
+  ['本机实际安装运行的桌面宿主是 DSH 0.4.0-rc.1 候选版、不是 0.4.0 正式版（用户所说的 0.4.0）', 'the desktop host installed and running here is actually DSH 0.4.0-rc.1 — a release candidate, not the 0.4.0 final release (the user calls it 0.4.0)'],
+  ['运行中的宿主从主仓检出加载了插件 0.1.8', 'the running host loaded plugin 0.1.8 from the main checkout'],
+  ['桌面应用本体 app.asar / primary-runtime 与已安装的 dsh 系列包均为 0.4.0-rc.1（t8 更正：本机没有 dsh-desktop-runtime / dsh-desktop 已安装包名）', 'the desktop application itself — its `app.asar` and `primary-runtime` — and the installed packages `@deepseek-ai/dsh`, `dsh-app-boot`, `dsh-base`, `dsh-web-app` and `dsh-desktop-host` are all 0.4.0-rc.1'],
+  ['boot.json / runtime.json 实读读数', 'boot.json and runtime.json read `version=0.1.8`, `hostLine=registry`, `restrictFailed=null`, `restrictApplied=41`, `denyCount=189`, `keptCount=38`, `agentsInstalled=6`'],
+  ['运行期计数标明为加载时刻实读快照、非固定值', 'the runtime counters are a snapshot read at the load recorded in `loadedAt=2026-12-27T11:36:29.427Z`, change as sessions run and are not fixed values'],
+  ['本轮改动仍需队长集成、重载宿主与网页端点验', "the settings-page wording and the client-manifest/dependency cleanup in this round still need the captain's integration, a host reload and the final Web-side point check"],
+  ['版本门槛是另一件事，engines.dsh 范围未改', 'The version gate checked by the offline guard is a separate matter and the `engines.dsh` range is unchanged'],
+  ['矩阵接受 alpha.1/.2/.3/rc.1/0.4.0 正式版并拒绝 0.4.1 预发布与所有 0.5', 'the accepted matrix covers `0.4.0-alpha.1`, `0.4.0-alpha.2`, `0.4.0-alpha.3`, `0.4.0-rc.1` and `0.4.0` final, and rejects 0.4.1 prereleases and every 0.5 release'],
+  ['alpha.1/.2 只做过隔离无头装载烟测（仅启动/注册，无 UI、无收窄）', '`0.4.0-alpha.1` and `0.4.0-alpha.2` were only isolated headless load smoke tests (boot/registration only, no UI or narrowing)'],
+  ['alpha.3 未单独启动，只有离线守卫版本矩阵核对', "`0.4.0-alpha.3` was not launched separately, so for it only the offline guard's version matrix check exists"],
+  ['rc.1 是当前真机加载环境', '`0.4.0-rc.1` is the current real-machine load described above'],
+  ['0.4.0 正式版仅矩阵可接受、未安装', '`0.4.0` final is accepted by the matrix only and is not installed'],
+  ['旧点号保留原因：0.3.x 需要、rc.1 仍接受；是未来迁移风险不是当前故障', '0.3.x needs the dotted form and 0.4.0-rc.1 still accepts it; it is a migration risk for a future host, not a current failure'],
+  ['客户端清单不再声明已被宿主删除的旧设置包，只保留四个实际包', 'no longer declares the removed old settings client package `@deepseek-ai/dsh-client-ui-settings-plugins`; it lists only the four packages actually used (`ui-slots`, `locale`, `ui-settings`, `api-remotes`)'],
+  ['会写回旧声明的历史一次性脚本与本地路径白名单例外已删除（其余 18 条保留）', "The historical one-off script `scripts/fix-client-inject.cjs`, which would have pushed that old declaration back and hardcoded the main checkout's absolute path, has been deleted together with its whitelist exception in `scripts/verify-no-local-paths.mjs` (the other 18 whitelist entries stay)"],
+];
+for (const [label, anchor] of README_T4_EN_ANCHORS) {
+  check(`README.md 顶部段落 t4 锚点：${label}`, typeof readmeTop === 'string' && readmeTop.includes(anchor));
+}
+const README_T4_ZH_ANCHORS = [
+  ['本机安装并运行的桌面宿主实际是 DSH 0.4.0-rc.1 候选版、不是正式版（用户所说的 0.4.0）', '本机安装并正在运行的桌面宿主实际是 DSH 0.4.0-rc.1（候选版，不是 0.4.0 正式版；也就是用户所说的 0.4.0）'],
+  ['桌面应用本体 app.asar / primary-runtime 与已安装的 dsh 系列包均为 0.4.0-rc.1（t8 更正：本机没有 dsh-desktop-runtime / dsh-desktop 已安装包名）', '桌面应用本体（`app.asar` 与 `primary-runtime`）以及已安装的 `@deepseek-ai/dsh`、`dsh-app-boot`、`dsh-base`、`dsh-web-app`、`dsh-desktop-host` 等包均为 0.4.0-rc.1'],
+  ['运行中的宿主从主仓检出加载了插件 0.1.8', '运行中的宿主从主仓检出加载了插件 0.1.8'],
+  ['boot.json / runtime.json 实读读数', '`version=0.1.8`、`hostLine=registry`、`restrictFailed=null`、`restrictApplied=41`、`denyCount=189`、`keptCount=38`、`agentsInstalled=6`'],
+  ['运行期计数标明为 t1 在加载时刻实读的时点快照、非固定值', '其中 `restrictApplied=41`、`denyCount=189`、`keptCount=38`、`agentsInstalled=6` 是 t1 在 `loadedAt=2026-12-27T11:36:29.427Z` 加载时刻实读的时点快照，运行期计数会随会话变化，不是固定值'],
+  ['本轮改动仍需队长集成回主仓、重载宿主并在网页端最终点验，尚未完成', '还需队长集成回主仓、重载宿主并在网页端做最终点验，尚未完成'],
+  ['engines.dsh 声明范围未改，矩阵接受 alpha.1/.2/.3/rc.1/0.4.0 正式版、拒绝 0.4.1 预发布与所有 0.5', '`engines.dsh` 声明范围未改：矩阵接受 `0.4.0-alpha.1`、`0.4.0-alpha.2`、`0.4.0-alpha.3`、`0.4.0-rc.1` 与 `0.4.0` 正式版，拒绝 0.4.1 预发布与所有 0.5'],
+  ['alpha.1/.2 只做过隔离无头装载烟测、alpha.3 未单独启动、rc.1 是当前真机加载环境、0.4.0 正式版仅矩阵可接受未安装', '`0.4.0-alpha.1` 与 `0.4.0-alpha.2` 只做过隔离无头装载烟测（仅启动加载/注册，无 UI、无收窄），`0.4.0-alpha.3` 未单独启动、只有离线守卫的版本矩阵核对，`0.4.0-rc.1` 是当前真机加载环境，`0.4.0` 正式版仅矩阵可接受、未安装'],
+  ['旧点号保留原因：0.3.x 需要、rc.1 仍接受；是未来迁移风险不是当前故障', '0.3.x 需要点号写法，0.4.0-rc.1 仍接受它，这属于将来升级宿主的迁移风险，不是当前故障'],
+  ['客户端清单不再声明已被宿主删除的旧设置包，只保留四个实际包', '不再声明已被宿主删除的旧设置客户端包 `@deepseek-ai/dsh-client-ui-settings-plugins`，只保留实际使用的四个包（`ui-slots`、`locale`、`ui-settings`、`api-remotes`）'],
+  ['会写回旧声明的历史一次性脚本与本地路径白名单例外已删除（其余 18 条保留）', '会把旧声明写回且写死主仓绝对路径的历史一次性脚本 `scripts/fix-client-inject.cjs` 已删除，`scripts/verify-no-local-paths.mjs` 里它的白名单例外也一并移除（其余 18 条白名单保留）'],
+];
+for (const [label, anchor] of README_T4_ZH_ANCHORS) {
+  check(`docs/README.zh.md 顶部段落 t4 锚点：${label}`, typeof readmeZhTop === 'string' && readmeZhTop.includes(anchor));
+}
+
+// —— t4：设置页包标题新口径（只保留已勾合计，不再重复整组总调用次数）——
+const README_UI_EN_ANCHORS = [
+  ['有统计结果时的组头模板只含已勾合计', 'Chinese package name · prefix · N tools · n selected · ticked total K calls'],
+  ['无统计结果时组头到 n selected 为止、不显示调用合计', 'Without a stats result the header stops after `n selected` and shows no call total.'],
+  ['已勾合计只在有统计结果时显示，是已勾工具次数之和', '**ticked total K calls** — shown only when a stats result is in effect: the sum of call counts of the **ticked** tools in the group.'],
+  ['组头不再单独显示整组总调用次数及原因', 'The group header no longer shows a separate whole-group total call count: with everything ticked it would repeat the same number, and with a partial tick or nothing ticked it would count tools you did not tick.'],
+  ['工具行次数、排序、统计、显隐不变', 'Call counts on the tool rows, sorting, statistics and visibility rules are unchanged.'],
+];
+for (const [label, anchor] of README_UI_EN_ANCHORS) {
+  check(`README.md 设置页包标题新口径锚点：${label}`, readme.includes(anchor));
+}
+const README_UI_ZH_ANCHORS = [
+  ['有统计结果时的组头模板只含已勾合计', '中文包名 · 前缀 · N 个工具 · 已勾 n · 已勾合计 K 次调用'],
+  ['无统计结果时组头到已勾 n 为止、不显示调用合计', '没有统计结果时，组头到「已勾 n」为止，不显示调用合计。'],
+  ['已勾合计只在有统计结果时显示，是已勾选工具次数之和', '**已勾合计 K 次调用** —— 只在有生效统计结果时显示：组内**已勾选**工具的调用次数之和。'],
+  ['组头不再单独显示整组总调用次数及原因', '组头不再单独显示整组总调用次数：全勾时它会和已勾合计重复成同一个数，部分勾选或全未勾时它还会把没勾的工具算进来。'],
+  ['工具行次数、排序、统计、显隐不变', '工具行各自的调用次数、排序口径、统计与显隐规则都不变。'],
+];
+for (const [label, anchor] of README_UI_ZH_ANCHORS) {
+  check(`docs/README.zh.md 设置页包标题新口径锚点：${label}`, readmeZh.includes(anchor));
+}
+for (const [rel, text, oldForms] of [
+  ['README.md', readme, ['N tools · M calls', 'N tools / M calls']],
+  ['docs/README.zh.md', readmeZh, ['N 个工具 · M 次调用', 'N 个工具 / M 次调用']],
+]) {
+  for (const oldForm of oldForms) {
+    check(`${rel} 不再出现旧组头模板「${oldForm}」（只保留已勾合计，不重复整组总次数）`, !text.includes(oldForm), oldForm);
+  }
+}
+
+// —— t4：宿主事实口径的禁回退断言（把 rc.1 写成 0.4.0 正式版既验 ⇒ 必红；与正向锚点互补）——
+const RC_AS_FINAL_ZH = /(?:0\.4\.0-rc\.1|rc\.1)[^\n。；]{0,16}(?:就是|即|等同于|属于|(?<!不)(?<!非)是)[`\s]*(?:DSH[`\s]*)?(?:0\.4\.0)?[`\s]*正式版/;
+const RC_AS_FINAL_EN = /\b0\.4\.0-rc\.1\b[^\n.]{0,30}\b(?:is|as)\s+(?:the\s+)?(?:0\.4\.0\s+)?final(?:\s+release)?\b/i;
+check('t4 否定断言自检：把 rc.1 写成 0.4.0 正式版的中文句子会被判红', RC_AS_FINAL_ZH.test('0.4.0-rc.1 就是 0.4.0 正式版') && RC_AS_FINAL_ZH.test('本机实际宿主 rc.1 即 0.4.0 正式版'));
+check('t4 否定断言对照：候选版不是正式版的中文句子不误伤', !RC_AS_FINAL_ZH.test('DSH 0.4.0-rc.1（候选版，不是 0.4.0 正式版；用户所说的 0.4.0）'));
+check('t4 否定断言自检：把 rc.1 写成 0.4.0 final 的英文句子会被判红', RC_AS_FINAL_EN.test('DSH 0.4.0-rc.1 is the 0.4.0 final release'));
+check('t4 否定断言对照：a release candidate, not the 0.4.0 final release 不误伤', !RC_AS_FINAL_EN.test('the host is actually DSH 0.4.0-rc.1 — a release candidate, not the 0.4.0 final release'));
 // 否定断言：顶部段落不得出现任何正向「已在真机验证」措辞。
 for (const [label, re] of EN_REAL_CLAIM_PATTERNS) {
   check(`README.md 顶部段落否定断言：不出现「${label}」类措辞`, typeof readmeTop === 'string' && !re.test(readmeTop));
@@ -702,8 +943,16 @@ check('docs/README.zh.md 顶部段落不再出现旧的「只来自静态核对�
   !/只来自对已发布宿主包的静态核对与离线确定性守卫|尚未在 0\.4\.0-alpha 真机上运行/.test(readmeZhTop ?? ''));
 
 // —— docs/platform-matrix.md：事实来源同步 + 旧口径清理 ——
-const matrixDateOk = /^最后更新：\*\*2026-12-26\*\*（对应 0\.1\.8；/m.test(platformMatrix);
-check('docs/platform-matrix.md「最后更新」是 2026-12-26（对应 0.1.8）', matrixDateOk);
+const matrixDateOk = /^最后更新：\*\*2026-12-27\*\*（对应 0\.1\.8；/m.test(platformMatrix);
+check('docs/platform-matrix.md「最后更新」是 2026-12-27（对应 0.1.8，含 rc.1 实机加载补记）', matrixDateOk);
+const matrixDateLine = platformMatrix.split(/\r?\n/).find((line) => line.startsWith('最后更新：**2026-12-27**（对应 0.1.8；')) ?? '';
+for (const [label, anchor] of [
+  ['本机桌面实际安装并运行的是 DSH 0.4.0-rc.1（候选版，不是 0.4.0 正式版；用户所说的 0.4.0）', '本机桌面实际安装并运行的是 DSH 0.4.0-rc.1（候选版，不是 0.4.0 正式版；用户所说的 0.4.0）'],
+  ['运行中的宿主从主仓检出加载了插件 0.1.8，boot/runtime 实读六项', '运行中的宿主从主仓检出加载了插件 0.1.8，boot.json / runtime.json 实读 version=0.1.8、hostLine=registry、restrictFailed=null、restrictApplied=41、denyCount=189、keptCount=38、agentsInstalled=6'],
+  ['本轮 worktree 改动集成后的重载与网页端最终点验尚未进行，由队长收尾', '本轮 worktree 改动集成后的重载与网页端最终点验尚未进行，由队长收尾'],
+]) {
+  check(`docs/platform-matrix.md 最后更新行 t4 锚点：${label}`, matrixDateLine.includes(anchor));
+}
 // t19：platform-matrix 两行必须如实分层 —— 加载列只记隔离无头装载烟测（仅启动加载/注册，不是完整真机验收），
 // 收窄列与 UI 列仍为「未验」（无 LLM 凭据/无 Web 设置页交互）。任何一列被改回「从未运行」或写成「完整已验」都必红。
 const SMOKE_LOAD_CELL = '隔离无头装载烟测通过（仅启动加载/注册：boot.json version=0.1.8、enabled/narrow=true、hostLine=registry、8 个注册全部 ok、restrictFailed=null、ownership.ready=true；不是完整真机验收）';
@@ -750,6 +999,51 @@ check('docs/platform-matrix.md 0.1.8 边界段写明「声明覆盖不等于完�
 const matrixClaimText = `${matrixAlphaRows.join('\n')}\n${matrixBoundaryLine}`;
 const matrixClaimHits = realClaimHits(matrixClaimText, ZH_REAL_CLAIM_PATTERNS).concat(realClaimHits(matrixClaimText, EN_REAL_CLAIM_PATTERNS));
 check('docs/platform-matrix.md 两 alpha 行与 0.1.8 边界段否定断言：不出现完整真机/界面/全链路验收通过等过称措辞', matrixClaimHits.length === 0, matrixClaimHits.join(' | '));
+
+// —— t4：rc.1 本机真机加载行、alpha.3 未单独启动行、0.4.0 正式版仅矩阵可接受行 ——
+const findMatrixRow = (prefix) => platformMatrix.split(/\r?\n/).find((line) => line.startsWith(prefix)) ?? '';
+const matrixCellsOf = (row) => (row ? row.split('|').slice(1, -1).map((cell) => cell.trim()) : []);
+const MATRIX_RC_PREFIX = '| **DSH 0.4.0-rc.1（0.4.0 线候选版；本机当前真实桌面加载环境，2026-12-27 读数）** |';
+const matrixRcRow = findMatrixRow(MATRIX_RC_PREFIX);
+const matrixRcCells = matrixCellsOf(matrixRcRow);
+check('docs/platform-matrix.md 有 DSH 0.4.0-rc.1 本机当前真实桌面加载行', Boolean(matrixRcRow), matrixRcRow || '缺行');
+check('docs/platform-matrix.md rc.1 行装法列如实写真实桌面 profile link: 主仓检出、当前加载主仓 93a6f5d 的 0.1.8 字节、本轮 worktree 改动未集成重载',
+  matrixRcCells.length === 5 && matrixRcCells[1] === '真实桌面 profile `link:` 主仓检出（当前加载的是主仓 `93a6f5d` 的 0.1.8 字节；本轮 worktree 改动尚未集成重载）', matrixRcCells[1] ?? '缺行');
+check('docs/platform-matrix.md rc.1 行加载列如实写「已验（rc.1 真机加载读数）」、boot/runtime 实读、源码指纹一致、是候选版不是正式版、集成后重载与最终点验尚未进行',
+  matrixRcCells.length === 5 && matrixRcCells[2].startsWith('**已验（rc.1 真机加载读数）**')
+  && matrixRcCells[2].includes('`version=0.1.8`、`hostLine=registry`、`restrictFailed=null`、`restrictApplied=41`、`denyCount=189`、`keptCount=38`、`agentsInstalled=6`')
+  && matrixRcCells[2].includes('`verify-source-identity.mjs --require` 退出码 0')
+  && matrixRcCells[2].includes('这是 rc.1 候选版上的当前真机加载，不是 0.4.0 正式版')
+  && matrixRcCells[2].includes('集成本轮改动后的重载与网页端最终点验由队长收尾、尚未进行'), matrixRcCells[2] ?? '缺行');
+check('docs/platform-matrix.md rc.1 行收窄列如实标未验（仅运行时诊断计数已落盘且标明为加载时刻实读快照、非固定值，会话请求头/首条收窄请求未逐条复验）',
+  matrixRcCells.length === 5 && matrixRcCells[3] === '未验（仅运行时诊断计数：`restrictApplied=41`、`denyCount=189`、`keptCount=38`、`restrictFailed=null` 为加载时刻实读快照、非固定值、已落盘；会话请求头/首条收窄请求未逐条复验）', matrixRcCells[3] ?? '缺行');
+check('docs/platform-matrix.md rc.1 行设置页 UI 列如实标未验（rc.1 设置页实际点选尚未做；本轮集成后的网页端最终点验由队长收尾、尚未进行）',
+  matrixRcCells.length === 5 && matrixRcCells[4] === '未验（rc.1 设置页实际点选尚未做；本轮包标题简化集成后的网页端最终点验由队长收尾、尚未进行）', matrixRcCells[4] ?? '缺行');
+
+const MATRIX_ALPHA3_PREFIX = '| **DSH 0.4.0-alpha.3（0.4.0 线；未单独启动，仅离线版本矩阵核对）** |';
+const matrixAlpha3Cells = matrixCellsOf(findMatrixRow(MATRIX_ALPHA3_PREFIX));
+check('docs/platform-matrix.md 有 DSH 0.4.0-alpha.3 行并如实写未单独启动、仅离线版本矩阵核对（仅矩阵接受，未启动加载；收窄/UI 未验）',
+  matrixAlpha3Cells.length === 5 && matrixAlpha3Cells[1].startsWith('—（未单独安装') && matrixAlpha3Cells[2] === '未验（仅离线守卫的版本矩阵接受；未启动加载）'
+  && matrixAlpha3Cells[3] === '未验（未启动）' && matrixAlpha3Cells[4] === '未验（未启动）', matrixAlpha3Cells.join(' | ') || '缺行');
+const MATRIX_040FINAL_PREFIX = '| **DSH 0.4.0 正式版（0.4.0 线；仅矩阵可接受，本机未安装）** |';
+const matrix040FinalCells = matrixCellsOf(findMatrixRow(MATRIX_040FINAL_PREFIX));
+check('docs/platform-matrix.md 有 DSH 0.4.0 正式版行并如实写本机未安装、仅矩阵可接受（未安装/未加载；收窄/UI 未验）',
+  matrix040FinalCells.length === 5 && matrix040FinalCells[1].startsWith('—（本机未安装）') && matrix040FinalCells[2] === '未验（仅离线守卫的版本矩阵接受；未安装、未加载）'
+  && matrix040FinalCells[3] === '未验（未安装）' && matrix040FinalCells[4] === '未验（未安装）', matrix040FinalCells.join(' | ') || '缺行');
+
+// 新边界段仍属 matrixClaimText 的否定断言范围；另钉 rc.1 加载读数、版本门槛/实际加载区分、旧点号与清理口径。
+for (const [label, anchor] of [
+  ['rc.1 当前真机加载读数（不是完整真机验收；集成后重载与网页端最终点验由队长收尾、尚未进行）', '运行中的宿主从主仓检出加载了插件 0.1.8（boot.json / runtime.json 实读 version=0.1.8、hostLine=registry、restrictFailed=null、restrictApplied=41、denyCount=189、keptCount=38、agentsInstalled=6）—— 这是 rc.1 上当前真机加载的读数，不是完整真机验收；本轮 worktree 改动集成后的重载与网页端设置页最终点验尚未进行，由队长收尾'],
+  ['版本门槛与实际加载分开看：矩阵接受 alpha.1/.2/.3/rc.1/0.4.0 正式版，拒绝 0.4.1 预发布及所有 0.5', '离线守卫矩阵接受 0.4.0-alpha.1、0.4.0-alpha.2、0.4.0-alpha.3、0.4.0-rc.1 与 0.4.0 正式版，拒绝 0.4.1 预发布及所有 0.5'],
+  ['实际加载分层：alpha.1/.2 仅隔离无头装载，alpha.3 未单独启动，rc.1 当前真机加载，0.4.0 正式版仅矩阵可接受未安装', '实际加载上 0.4.0-alpha.1 / alpha.2 只做过隔离无头装载烟测，alpha.3 未单独启动，rc.1 是本机当前真机加载环境，0.4.0 正式版仅矩阵可接受、未安装'],
+  ['旧点号保留是 0.3 兼容需要且 rc.1 仍接受，属未来迁移风险而非当前故障', '旧式点号服务键 remote.pluginInventory 保留是 0.3 兼容需要且 0.4.0-rc.1 仍接受它，属于未来迁移风险而非当前故障'],
+  ['旧设置包声明、会写回它的历史脚本与本地路径白名单例外均已删除（其余 18 条保留）', '客户端清单不再保留已被宿主删除的旧设置包声明；会把它写回且写死主仓路径的历史一次性脚本 scripts/fix-client-inject.cjs 已删除，scripts/verify-no-local-paths.mjs 的本地路径白名单例外也已移除（其余 18 条白名单保留）'],
+]) {
+  check(`docs/platform-matrix.md 0.1.8 读数边界 t4 锚点：${label}`, matrixBoundaryLine.includes(anchor));
+}
+const matrixT4Text = `${matrixRcRow}\n${matrixBoundaryLine}`;
+const matrixT4ClaimHits = realClaimHits(matrixT4Text, ZH_REAL_CLAIM_PATTERNS).concat(realClaimHits(matrixT4Text, EN_REAL_CLAIM_PATTERNS));
+check('docs/platform-matrix.md rc.1 行与边界段 t4 否定断言：不出现完整真机/界面/全链路验收通过等过称措辞', matrixT4ClaimHits.length === 0, matrixT4ClaimHits.join(' | '));
 
 // —— 旧口径扫描：README.md / docs/README.zh.md / docs/upgrade-host-0.4.0.md / docs/platform-matrix.md ——
 const OLD_SCOPE_PHRASES = [
@@ -899,6 +1193,42 @@ const s5DoneHits = realClaimHits(donePart, ZH_REAL_CLAIM_PATTERNS).concat(realCl
 check('升级对照 §5「已经做的」没有出现「真机」或任何完整真机/界面已验过称措辞', !/真机/.test(donePart) && s5DoneHits.length === 0, s5DoneHits.join(' | '));
 const upgradeOverclaimHits = realClaimHits(upgradeDoc, ZH_REAL_CLAIM_PATTERNS).concat(realClaimHits(upgradeDoc, EN_REAL_CLAIM_PATTERNS));
 check('升级对照全文否定断言：不出现任何真机已验/完整验收通过类过称措辞', upgradeOverclaimHits.length === 0, upgradeOverclaimHits.join(' | '));
+
+// —— t4：§7 rc.1 本机实际加载补记、版本门槛/实际加载分层、旧点号与客户端清单/历史脚本清理、包标题新口径 ——
+const up7 = sectionBody(upgradeDoc, /^##\s+7\.\s/);
+check('升级对照有 §7（2026-12-27 补记：本机实际升级到 DSH 0.4.0-rc.1 与客户端清单清理）', Boolean(up7 && up7.heading.includes('2026-12-27 补记：本机实际升级到 DSH 0.4.0-rc.1（用户所说的 0.4.0）与客户端清单清理')), up7 ? up7.heading : '缺 §7');
+const UP7_ANCHORS = [
+  ['桌面应用本体与已安装的 dsh 系列包均为 0.4.0-rc.1（候选版，不是 0.4.0 正式版；t8 更正：本机没有 dsh-desktop-runtime / dsh-desktop 已安装包名）', '本机桌面应用本体（`app.asar` 与 `primary-runtime`）以及已安装的 `@deepseek-ai/dsh`、`dsh-app-boot`、`dsh-base`、`dsh-web-app`、`dsh-desktop-host` 等包均为 `0.4.0-rc.1`（候选版，不是 `0.4.0` 正式版；t8 复核更正：本机没有名为 `dsh-desktop-runtime` / `dsh-desktop` 的已安装包名）'],
+  ['profile link: 主仓检出、宿主加载 0.1.8、lib/index.js sha256 与软链逐字节一致', 'profile 里 `dsh-tool-visibility` 以 `link:` 指向主仓检出，运行中的宿主加载的是插件 `0.1.8`（`lib/index.js` 与 profile 软链逐字节一致，sha256 `CE5D0A41EF68AC8BE71F6EC3A87201F499E5E79BAE9587CD468BB698B7877FC`）'],
+  ['boot.json / runtime.json 实读（version/sourceFingerprint/loadedAt/instanceId/hostLine/restrictFailed/restrictApplied/denyCount/keptCount/agentsInstalled）', 'boot.json / runtime.json 实读：`version=0.1.8`、`sourceFingerprint=sha256:2fde16f4f574ddb4890cc10f448592f3bc8de008f555944929515540e78747c8`、`loadedAt=2026-12-27T11:36:29.427Z`、`instanceId=11992@2026-12-27T11:36:28.627Z#1`、`hostLine=registry`、`restrictFailed=null`、`restrictApplied=41`、`denyCount=189`、`keptCount=38`、`agentsInstalled=6`'],
+  ['verify-source-identity.mjs --require 经共享沙箱退出码 0', '`verify-source-identity.mjs --require` 经共享沙箱退出码 0（boot/runtime 落盘指纹均与当前源码一致）'],
+  ['当前是主仓 93a6f5d 的字节；本轮 worktree 改动尚未集成、尚未重载', '这是主仓 `93a6f5d` 的字节；本轮 worktree 里的设置页文案与客户端清单改动尚未集成、尚未重载，宿主当前加载的还不是本轮改动后的字节'],
+  ['集成后的真机重载、网页端设置页最终点验由队长收尾，尚未进行，不预先声称通过', '集成后的真机重载、网页端设置页最终点验由队长收尾，尚未进行，本记录不预先声称通过'],
+  ['engines.dsh 保持原值不改动', '`engines.dsh` 保持原值不改动，仍为 0.2.2 / 0.2.3 两线原样 + 0.3.x 段 `>=0.3.0-0 <0.4.0-0` + 新段 `>=0.4.0-alpha.1 <0.4.1-0`'],
+  ['矩阵接受 alpha.1/.2/.3/rc.1 与 0.4.0 正式版；拒绝 0.4.1-alpha.0/.1/rc.1/正式版与 0.5.0-0/alpha.0/alpha.1/rc.1/正式版', '接受 `0.4.0-alpha.1`、`0.4.0-alpha.2`、`0.4.0-alpha.3`、`0.4.0-rc.1` 与 `0.4.0` 正式版；拒绝 `0.4.1-alpha.0`、`0.4.1-alpha.1`、`0.4.1-rc.1`、`0.4.1` 等 0.4.1 预发布/正式版以及 `0.5.0-0`、`0.5.0-alpha.0`、`0.5.0-alpha.1`、`0.5.0-rc.1`、`0.5.0` 等所有 0.5'],
+  ['alpha.1/.2 只做隔离无头装载烟测（仅启动/注册，无 LLM 凭据、无 Web/设置页交互）', '`0.4.0-alpha.1` 与 `0.4.0-alpha.2` 只在隔离 `DSH_HOME` 下做过无头装载烟测（仅启动加载与注册，无 LLM 凭据、无 Web/设置页交互）'],
+  ['alpha.3 未单独启动，只有离线守卫的版本矩阵核对', '`0.4.0-alpha.3` 未单独启动，只有离线守卫的版本矩阵核对'],
+  ['rc.1 是本机当前真机加载环境', '`0.4.0-rc.1` 是本机当前真机加载环境'],
+  ['0.4.0 正式版仅矩阵可接受、本机未安装未加载；0.4.1 预发布及 0.5 被拒绝', '`0.4.0` 正式版仅矩阵可接受，本机未安装、未加载；`0.4.1` 预发布及 0.5 被声明范围拒绝'],
+  ['旧点号保留是 0.3 兼容需要且 rc.1 仍接受（实际加载带旧点号声明的 0.1.8，restrictApplied=41），是未来迁移风险不是当前故障', '0.3.x 的 Cordis 4.2.1 只认点号，保留它是 0.3 兼容的需要；本机 0.4.0-rc.1 实际加载了带该旧点号声明的 0.1.8（boot.json 读数见上，`restrictApplied=41`），与「0.4 仍接受旧点号」的静态结论一致。这是将来升级到不再兼容点号的新宿主时必须迁移的未来风险，不是当前故障，本轮不改'],
+  ['客户端清单不再保留已被宿主删除的旧设置客户端包', '`package.json` 的 `dsh.client.inject` 不再保留早已被宿主删除的旧设置客户端包 `@deepseek-ai/dsh-client-ui-settings-plugins`'],
+  ['四个实际客户端包', '只保留实际使用的四个客户端包 `@deepseek-ai/dsh-client-ui-slots`、`@deepseek-ai/dsh-client-locale`、`@deepseek-ai/dsh-client-ui-settings`、`@deepseek-ai/dsh-api-remotes`'],
+  ['历史一次性脚本 scripts/fix-client-inject.cjs 已删除；白名单例外已移除（其余 18 条原样）', '历史一次性脚本 `scripts/fix-client-inject.cjs` 已删除；`scripts/verify-no-local-paths.mjs` 里它的 LEGACY-SCRATCH 白名单例外已移除（其余 18 条白名单原样）'],
+  ['守卫增加客户端清单守卫：禁旧包回流、禁脚本回流、保留四个实际依赖逐项断言', '`scripts/verify-host-compat.mjs` 增加客户端清单守卫，禁止旧包名回流、禁止该脚本回流，并保留四个实际依赖的逐项断言'],
+  ['包标题新口径：有统计只显示 N 个工具 · 已勾 n · 已勾合计 K 次调用，无统计只显示 N 个工具 · 已勾 n；工具行/排序/统计/显隐/保存不变', '有生效统计结果时只显示「N 个工具 · 已勾 n · 已勾合计 K 次调用」，没有统计结果时只显示「N 个工具 · 已勾 n」。工具行调用次数、排序口径、统计行为、显隐判定与保存逻辑不变'],
+];
+for (const [label, anchor] of UP7_ANCHORS) {
+  check(`升级对照 §7 锚点：${label}`, Boolean(up7 && up7.body.includes(anchor)));
+}
+check('升级对照 §7 否定断言：不把 rc.1 写成 0.4.0 正式版', Boolean(up7) && !RC_AS_FINAL_ZH.test(up7.body) && !RC_AS_FINAL_EN.test(up7.body));
+const up7ClaimHits = realClaimHits(up7?.body ?? '', ZH_REAL_CLAIM_PATTERNS).concat(realClaimHits(up7?.body ?? '', EN_REAL_CLAIM_PATTERNS));
+check('升级对照 §7 否定断言：不出现真机已验/完整验收通过类过称措辞（只写实际加载读数与待验证边界）', up7ClaimHits.length === 0, up7ClaimHits.join(' | '));
+const s5NotDoneT4Hits = [['补记的待验证边界仍不得写成已通过', !/尚未进行[^\n。；]{0,20}(?:已|均)?通过|待验证边界[^\n。；]{0,10}通过/.test(notDonePart)]];
+for (const [label, ok] of s5NotDoneT4Hits) check(`升级对照 §5「没有做的」t4 边界：${label}`, ok);
+check('升级对照 §5「没有做的」包含 2026-12-27 补记（rc.1 真实加载只是当前主仓字节的读数；集成后重载与网页端最终点验由队长收尾、尚未进行；alpha.3 未单独启动、0.4.0 正式版未安装）',
+  notDonePart.includes('2026-12-27 补记：本机真实的桌面宿主是 DSH 0.4.0-rc.1（候选版，不是 0.4.0 正式版；用户所说的 0.4.0）')
+  && notDonePart.includes('本轮 worktree 里的设置页包标题简化与客户端清单/依赖清理改动尚未集成回主仓、尚未重载宿主，集成后的真机重载与网页端设置页最终点验由队长收尾、尚未进行')
+  && notDonePart.includes('`0.4.0-alpha.3` 未单独启动、只有离线守卫的版本矩阵核对，`0.4.0` 正式版仅矩阵可接受、未安装'));
 
 // —— CHANGELOG.md：0.1.8 中英文完整段与事实口径 ——
 const changelogTitle = /^## 0\.1\.8 - 2026-12-26\s*$/m.exec(changelog);
@@ -1051,6 +1381,346 @@ for (const [label, re] of STALE_SAVE_SEMANTICS) {
   check(`CHANGELOG 0.1.8 两段都不含过时的保存语义（${label}）`, !re.test(changelogZh) && !re.test(changelogEn));
 }
 
+// —— t4：CHANGELOG 0.1.8 中英两段补本轮三项合并内容与「尚未推送远端的合并补丁、仍为 0.1.8」——
+const CHANGELOG_T4_ZH = [
+  ['本轮合并补丁日期与版本仍为 0.1.8', '本轮合并补丁（2026-12-27，版本仍为 0.1.8）'],
+  ['有统计时只显示「N 个工具 · 已勾 n · 已勾合计 K 次调用」，无统计时只显示「N 个工具 · 已勾 n」', '有生效统计结果时是「N 个工具 · 已勾 n · 已勾合计 K 次调用」，没有统计结果时是「N 个工具 · 已勾 n」'],
+  ['全勾 14 个工具时已勾合计 2,169 只出现一次', '全勾 14 个工具时「已勾合计 2,169 次调用」只出现一次'],
+  ['部分勾选 14 个工具已勾 6 个时显示已勾合计 110', '部分勾选 14 个工具、已勾 6 个时显示「已勾合计 110 次调用」'],
+  ['全未勾显示已勾合计 0 次调用', '全未勾时显示「已勾合计 0 次调用」'],
+  ['工具行次数、排序、统计计算缓存、显隐判定与保存不变', '工具行各自的调用次数、排序口径、统计计算与缓存、显隐判定和勾选保存都不变'],
+  ['客户端清单删除旧设置包 @deepseek-ai/dsh-client-ui-settings-plugins', '`dsh.client.inject` 删除了 `@deepseek-ai/dsh-client-ui-settings-plugins`'],
+  ['清单只保留四个实际客户端包', '清单只保留实际使用的四个客户端包：`@deepseek-ai/dsh-client-ui-slots`、`@deepseek-ai/dsh-client-locale`、`@deepseek-ai/dsh-client-ui-settings`、`@deepseek-ai/dsh-api-remotes`'],
+  ['旧点号保留：0.3.x 需要、0.4.0-rc.1 仍接受；是迁移风险不是当前故障', '0.3.x 需要它、0.4.0-rc.1 仍接受它，这是将来迁移宿主时的风险，不是当前故障'],
+  ['本机实际安装并运行的是 0.4.0-rc.1 候选版、不是 0.4.0 正式版', '本机实际安装并运行的是 DSH 0.4.0-rc.1（候选版，用户所说的 0.4.0），不是 0.4.0 正式版'],
+  ['删除 scripts/fix-client-inject.cjs', '删除 `scripts/fix-client-inject.cjs`'],
+  ['从 verify-no-local-paths 的 LEGACY-SCRATCH 白名单移除它的豁免条目（其余 18 条保留）', '同时从 `scripts/verify-no-local-paths.mjs` 的 LEGACY-SCRATCH 白名单里移除它的豁免条目（其余 18 条白名单保留）'],
+  ['版本保持 0.1.8、不抬为 0.1.9', '0.1.8 版本号保持不变，不抬为 0.1.9'],
+  ['是尚未推送远端的合并补丁', '这是一个尚未推送远端的合并补丁'],
+  ['尚未推送到远端仓库、也未发布到 npm', '目前尚未推送到远端仓库、也未发布到 npm'],
+];
+for (const [label, anchor] of CHANGELOG_T4_ZH) check(`CHANGELOG 0.1.8 中文段 t4 口径：${label}`, changelogZh.includes(anchor));
+const CHANGELOG_T4_EN = [
+  ['Merged patch date and still version 0.1.8', 'Merged patch for this round (2026-12-27, still version 0.1.8)'],
+  ['有统计读 N tools · n selected · ticked total K calls，无统计读 N tools · n selected', 'with a stats result in effect it reads `N tools · n selected · ticked total K calls`, and without a stats result it reads `N tools · n selected` with no call total at all'],
+  ['全勾 14 个工具时 ticked total 2,169 calls 只出现一次', 'with all 14 tools ticked, `ticked total 2,169 calls` appears exactly once'],
+  ['部分勾选 6/14 时 ticked total 110 calls', 'with a partial tick of 6 out of 14 tools it shows `ticked total 110 calls`'],
+  ['全未勾时 ticked total 0 calls', 'with nothing ticked it shows `ticked total 0 calls`'],
+  ['工具行次数、排序、统计计算缓存、显隐判定与保存不变', 'Call counts on the tool rows, the sorting rule, statistics calculation and caching, visibility decisions and saving a selection are all unchanged'],
+  ['客户端清单 drops 旧设置包 @deepseek-ai/dsh-client-ui-settings-plugins', '`dsh.client.inject` drops `@deepseek-ai/dsh-client-ui-settings-plugins`'],
+  ['清单只保留四个实际客户端包', 'the list keeps only the four client packages actually used: `@deepseek-ai/dsh-client-ui-slots`, `@deepseek-ai/dsh-client-locale`, `@deepseek-ai/dsh-client-ui-settings` and `@deepseek-ai/dsh-api-remotes`'],
+  ['旧点号保留：0.3.x 需要、0.4.0-rc.1 仍接受；是迁移风险不是当前故障', '0.3.x needs it and 0.4.0-rc.1 still accepts it, so it is a migration risk for a future host upgrade, not a current failure'],
+  ['本机实际安装并运行的是 0.4.0-rc.1 候选版、不是 0.4.0 正式版', 'The host actually installed and running on this machine is DSH 0.4.0-rc.1 (a release candidate, what the user calls 0.4.0), not the 0.4.0 final release'],
+  ['删除 scripts/fix-client-inject.cjs', '`scripts/fix-client-inject.cjs` is removed'],
+  ['从 verify-no-local-paths 的 LEGACY-SCRATCH 白名单移除它的豁免条目（其余 18 条保留）', 'Its LEGACY-SCRATCH whitelist exception is removed from `scripts/verify-no-local-paths.mjs` as well (the other 18 whitelist entries stay)'],
+  ['版本保持 0.1.8、不抬为 0.1.9', 'The version stays 0.1.8 and is not bumped to 0.1.9'],
+  ['是尚未推送远端的合并补丁', 'This is a merged patch not yet pushed to a remote'],
+  ['尚未推送到远端仓库、也未发布到 npm', 'has not yet been pushed to a remote repository and has not been published to npm'],
+];
+for (const [label, anchor] of CHANGELOG_T4_EN) check(`CHANGELOG 0.1.8 英文段 t4 口径：${label}`, changelogEn.includes(anchor));
+check('CHANGELOG 0.1.8 中英两段都不再出现旧组头模板（N 个工具 · M 次调用 / N tools · M calls）',
+  !changelogZh.includes('N 个工具 · M 次调用') && !changelogEn.includes('N tools · M calls'));
+check('CHANGELOG 0.1.8 中英两段都不把 rc.1 写成 0.4.0 正式版', !RC_AS_FINAL_ZH.test(changelogZh) && !RC_AS_FINAL_EN.test(changelogEn));
+
+// —— t4：宿主事实口径的禁回退断言（各文档都不得把 rc.1 写成 0.4.0 正式版；与正向锚点互补）——
+const HOST_FACT_DOCS = [
+  ['README.md 顶部', readmeTop ?? ''],
+  ['docs/README.zh.md 顶部', readmeZhTop ?? ''],
+  ['docs/upgrade-host-0.4.0.md', upgradeDoc],
+  ['docs/platform-matrix.md', platformMatrix],
+  ['CHANGELOG 0.1.8 中文段', changelogZh],
+  ['CHANGELOG 0.1.8 英文段', changelogEn],
+];
+for (const [rel, text] of HOST_FACT_DOCS) {
+  check(`t4 宿主事实否定断言：${rel} 不把 0.4.0-rc.1 写成 0.4.0 正式版`, !RC_AS_FINAL_ZH.test(text) && !RC_AS_FINAL_EN.test(text));
+}
+
+// —— t4：本轮实测记录与索引 ——
+const T4_MEASUREMENT_REL = 'docs/measurements/2026-12-27-0.1.8-宿主0.4与包标题简化.md';
+const t4Measurement = readOptional(T4_MEASUREMENT_REL);
+const measurementIndex = readOptional('docs/measurements/README.md') ?? '';
+check(`本轮实测记录 ${T4_MEASUREMENT_REL} 存在且非空`, typeof t4Measurement === 'string' && t4Measurement.trim().length > 500, typeof t4Measurement === 'string' ? `${t4Measurement.length} 字符` : '不存在');
+check('docs/measurements/README.md 索引已收录本轮记录（文件名 + 主题含 0.4.0-rc.1 与包标题简化）',
+  measurementIndex.includes('`2026-12-27-0.1.8-宿主0.4与包标题简化.md`') && measurementIndex.includes('0.4.0-rc.1') && measurementIndex.includes('包标题'));
+const T4_MEASUREMENT_ANCHORS = [
+  ['只写实测读数、待验证边界：集成后真机重载与网页端最终点验尚未进行，由队长收尾', '集成后真机重载与网页端最终点验尚未进行，由队长收尾'],
+  ['本机实际宿主 DSH 0.4.0-rc.1 候选版（用户所说的 0.4.0）', 'DSH 0.4.0-rc.1'],
+  ['rc.1 boot/runtime 实读（version=0.1.8、hostLine=registry、restrictFailed=null、restrictApplied=41、denyCount=189、keptCount=38、agentsInstalled=6）', '`version=0.1.8`、`hostLine=registry`、`restrictFailed=null`、`restrictApplied=41`、`denyCount=189`、`keptCount=38`、`agentsInstalled=6`'],
+  ['t2 全勾 14 工具已勾合计 2,169 只显示一次', '2,169'],
+  ['t2 部分勾选 14/6 已勾合计 110', '110'],
+  ['t2 变异 16/16 被抓住', '16/16'],
+  ['t3 守卫 330/330、原位变异 exit 1', '330/330'],
+  ['t10 删脚本与白名单例外、verify-no-local-paths 100 文本文件/未豁免命中 0 处/白名单 18 条', '100 个文本文件'],
+  ['尚未推送远端、版本保持 0.1.8', '尚未推送远端'],
+];
+for (const [label, anchor] of T4_MEASUREMENT_ANCHORS) {
+  check(`本轮实测记录锚点：${label}`, typeof t4Measurement === 'string' && t4Measurement.includes(anchor));
+}
+if (typeof t4Measurement === 'string') {
+  const t4MeasurementClaimHits = realClaimHits(t4Measurement, ZH_REAL_CLAIM_PATTERNS).concat(realClaimHits(t4Measurement, EN_REAL_CLAIM_PATTERNS));
+  check('本轮实测记录否定断言：不把未做的集成后重载/网页端最终点验写成已通过，不出现过称措辞', t4MeasurementClaimHits.length === 0, t4MeasurementClaimHits.join(' | '));
+  check('本轮实测记录明确写出待验证边界句子', t4Measurement.includes('集成后真机重载与网页端最终点验尚未进行，由队长收尾'));
+}
+
+// —— t12：用户选定图标（方案 9「工具箱 + 对勾」）的文档口径；真机页面显示只写待补验，不预先声称已显示 ——
+const README_ICON_EN_ANCHORS = [
+  ['有插件图标小节', '## Plugin icon'],
+  ['icon.svg 是用户选定的原创图标（方案 9 工具箱 + 对勾）', '`icon.svg` at the repository root is the original plugin icon chosen by the user (option 9, "toolbox + checkmark")'],
+  ['透明底 36×36 SVG、蓝色工具箱配暖金提手与对勾', 'a transparent-background 36×36 SVG with a blue toolbox, a warm-gold handle and a warm-gold checkmark'],
+  ['Plugin Manager 通过 ./icon 导出读取', 'Plugin Manager reads the icon via the `./icon` export'],
+  ['设置页导航用同母题 currentColor 单色线性版', 'monochrome line version of the same toolbox + checkmark in `currentColor`'],
+  ['真机显示未点验、留待队长集成重载后补验', "whether the real Plugin Manager list and settings page actually show the icon on screen has not been checked yet and is left to the captain's point check after integration and host reload"],
+];
+for (const [label, anchor] of README_ICON_EN_ANCHORS) check(`README.md t12 图标说明锚点：${label}`, readme.includes(anchor));
+const README_ICON_ZH_ANCHORS = [
+  ['有插件图标小节', '## 插件图标'],
+  ['icon.svg 是用户选定的原创图标（方案 9 工具箱 + 对勾）', '仓库根的 `icon.svg` 是用户选定的原创插件图标（方案 9「工具箱 + 对勾」）：透明底 36×36 SVG，蓝色工具箱配暖金提手与暖金对勾'],
+  ['Plugin Manager 通过 ./icon 导出读取', 'Plugin Manager 因此可以经 `./icon` 导出读取图标'],
+  ['设置页导航用同母题 currentColor 单色线性版、旧双滑杆已删', '设置页导航入口使用同一母题的单色线性版本（`currentColor`，由 `createNavIcon` 绘制），旧的双滑杆图标已删除'],
+  ['真机显示未点验、留待队长集成并重载宿主后补验', '真机插件列表与设置页里图标在屏幕上实际显示成什么样，尚未点验，留待队长在集成并重载宿主后补验'],
+];
+for (const [label, anchor] of README_ICON_ZH_ANCHORS) check(`docs/README.zh.md t12 图标说明锚点：${label}`, readmeZh.includes(anchor));
+const CHANGELOG_T12_ZH = [
+  ['新增由用户选定的原创插件图标「工具箱 + 对勾」', '新增由用户选定的原创插件图标「工具箱 + 对勾」'],
+  ['用户从多个方案中选定的方案 9', '用户从多个方案中选定的方案 9'],
+  ['透明底 36×36 SVG，蓝色工具箱配暖金提手与对勾', '透明底 36×36 SVG**，蓝色工具箱配暖金提手与对勾'],
+  ['package.json 新增 exports["./icon"] 指向 ./icon.svg 并列入 files', '`package.json` 新增 `exports["./icon"]` 指向 `./icon.svg`，并把 `icon.svg` 列入 `files`'],
+  ['Plugin Manager 通过 ./icon 导出读取', 'Plugin Manager 通过 `./icon` 导出读取它'],
+  ['设置页导航改为同母题单色线性版（currentColor、24×24、默认 16px、旧双滑杆已删）', '设置页导航入口改为同一母题的单色线性版本（`currentColor`、`viewBox 0 0 24 24`、默认 16 px，旧的「两根滑杆」图标已删）'],
+  ['真机图标肉眼显示尚未点验，待队长集成重载后补验', '真机插件列表/设置页里的图标肉眼显示尚未点验，待队长集成重载后补验'],
+];
+for (const [label, anchor] of CHANGELOG_T12_ZH) check(`CHANGELOG 0.1.8 中文段 t12 图标口径：${label}`, changelogZh.includes(anchor));
+const CHANGELOG_T12_EN = [
+  ['New original plugin icon chosen by the user — toolbox + checkmark', 'New original plugin icon chosen by the user — "toolbox + checkmark"'],
+  ['option 9 selected by the user from several proposals', 'option 9 selected by the user from several proposals'],
+  ['transparent-background 36×36 SVG, blue toolbox with warm-gold handle and checkmark', 'a **transparent-background 36×36 SVG** showing a blue toolbox with a warm-gold handle and a warm-gold checkmark'],
+  ['package.json adds exports["./icon"] and lists icon.svg in files', '`package.json` adds `exports["./icon"]` pointing at `./icon.svg` and lists `icon.svg` in `files`'],
+  ['Plugin Manager reads the icon through the ./icon export', 'Plugin Manager reads the icon through the `./icon` export'],
+  ['settings-page navigation switches to monochrome line version of same motif', 'the settings-page navigation entry switches to a monochrome line version of the same motif (`currentColor`, `viewBox 0 0 24 24`, default 16 px, with the old "two sliders" glyph removed)'],
+  ['on-screen appearance not checked yet; captain will verify after integration and host reload', 'The actual on-screen appearance of the icon in the real plugin list and settings page has not been checked yet; the captain will verify it after integration and host reload'],
+];
+for (const [label, anchor] of CHANGELOG_T12_EN) check(`CHANGELOG 0.1.8 英文段 t12 图标口径：${label}`, changelogEn.includes(anchor));
+if (typeof t4Measurement === 'string') {
+  const T12_MEASUREMENT_ANCHORS = [
+    ['有「选定图标与验证」一节', '## 7. 选定图标与验证'],
+    ['用户选定方案 9「工具箱 + 对勾」', '方案 9「工具箱 + 对勾」'],
+    ['原稿/最终 icon.svg 1,367 字节与 sha256', '**1,367 字节**，sha256 `64e9ce91a8c11fa28c1cae35e7f385bbc4c1bc44fdff4f3a4a8e50cd6eeaaf1e`'],
+    ['透明底 36×36 SVG 与自包含说明', '**透明底 36×36 SVG**'],
+    ['package.json exports["./icon"] 与 files 含 icon.svg', '`exports["./icon"]` = `"./icon.svg"`'],
+    ['files 含 icon.svg', '`files` 含 `"icon.svg"`'],
+    ['新产物 lib/client.js 492,909 B 与 sha256', '`lib/client.js` **492,909 B** sha256 `0a9decfcff3e5e21e3979041124b43e33094159771e6e585ae556b86736c40bf`'],
+    ['新产物 docs/settings-preview.html 533,996 B 与 sha256', '`docs/settings-preview.html` **533,996 B** sha256 `64d3bc7d3204f9a4fb56fb6b03e289a3a610a27a2eda9409cf402e8442e53fad`'],
+    ['host-compat 新总数 502', '**502 条断言通过**'],
+    ['newtool-ui 新总数 43', '**43 条断言通过**'],
+    ['t11 整脚本变异 7/7 CAUGHT', '**7/7 CAUGHT**'],
+    ['t8 复核更正宿主来源措辞', 't8 复核更正：本机没有名为 `dsh-desktop-runtime` / `dsh-desktop` 的已安装包名'],
+    ['真机插件列表/设置页图标肉眼显示尚未进行、由队长集成重载后补验，当前只完成资源/产物/自动化验证', '真机插件列表 / 设置页图标的肉眼显示尚未进行，由队长在集成重载后补验；当前只完成资源、生成产物与自动化验证，不预先声称真机页面已显示该图标'],
+  ];
+  for (const [label, anchor] of T12_MEASUREMENT_ANCHORS) check(`本轮实测记录 t12 图标/措辞锚点：${label}`, t4Measurement.includes(anchor));
+  check('本轮实测记录 t12：旧的不精确宿主来源措辞 dsh-desktop-runtime / dsh-desktop 只出现在更正说明里，不再被写成已安装包',
+    !/本机实际安装 `@deepseek-ai\/dsh` \/ `dsh-desktop-runtime` \/ `dsh-desktop` 均为/.test(t4Measurement)
+    && !/^- 安装包：`@deepseek-ai\/dsh`、`dsh-desktop-runtime`、`dsh-desktop` 均/m.test(t4Measurement));
+}
+
+/* ───────────────────────── ⑤ 插件图标资源：方案9「工具箱 + 对勾」icon.svg 与 package.json 导出/打包清单（2026-12-27 t11） ───────────────────────── */
+
+/*
+ * 用户选定的插件图标：仓库根 icon.svg = 方案9“工具箱 + 打勾”（彩色母版，36×36，透明底）。
+ *   · 自包含：只用白名单 SVG 标签；无 script/style/text/image/foreignObject 等，无事件处理器/内联 style，
+ *     无 href、无外部 url()；无覆盖整画布的底板 rect；体积 ≤ 256 KiB；
+ *   · 保留 <title>/<desc>，含选定方案的两个渐变 id（tv-tb-body / tv-tb-gold）与特征几何/配色；
+ *   · package.json 必须用 exports["./icon"] 指向它，并把它列进 files（随 npm 包发布）。
+ * 同时用纯内存变异自检证明守卫有牙（删导出/改指向/files 漏项；注入 script/style/text/href/外链 url()/
+ * 整画布底板/超 256KiB/改小尺寸/改掉特征几何或渐变 id）—— 真仓与真实 profile 一个字都不写。
+ * 旧双滑杆导航图标的回退由 scripts/verify-settings-newtool-ui.mjs ⑬ 守卫（见该脚本）。
+ */
+
+console.log('');
+console.log('== ⑤ 插件图标资源：icon.svg（方案9 工具箱+对勾，36×36 自包含）+ package.json 的 ./icon 导出与 files ==');
+
+const ICON_SVG_REL = 'icon.svg';
+const ICON_SVG_MAX_BYTES = 256 * 1024;
+const ICON_SVG_ALLOWED_TAGS = new Set(['svg', 'title', 'desc', 'defs', 'lineargradient', 'stop', 'path', 'rect', 'circle']);
+const ICON_SVG_ALLOWED_URL_REFS = new Set(['#tv-tb-body', '#tv-tb-gold']);
+
+/** 取一段标签属性里的值（双/单引号均可；取不到 ⇒ null）。 */
+function iconAttr(attrs, name) {
+  const m = String(attrs).match(new RegExp(`(?:^|\\s)${name}\\s*=\\s*["']([^"']*)["']`, 'i'));
+  return m ? m[1] : null;
+}
+
+/**
+ * icon.svg 结构/安全违规清单（空数组 = 通过）。
+ * 覆盖：体积上限、根声明（xmlns / 36×36 / viewBox 0 0 36 36）、标签白名单、事件处理器、
+ * 内联 style、href、url() 只许引用两个内部渐变、javascript:/@import、整画布底板 rect。
+ */
+function iconSvgViolations(svgText, bytes) {
+  const text = String(svgText ?? '');
+  const issues = [];
+  if (Number(bytes) > ICON_SVG_MAX_BYTES) issues.push(`体积 ${bytes} 字节超过 256 KiB（${ICON_SVG_MAX_BYTES}）`);
+  const root = text.match(/<svg\b([^>]*)>/i);
+  if (!root) {
+    issues.push('没有 <svg> 根');
+    return issues;
+  }
+  const rootAttrs = root[1];
+  if (iconAttr(rootAttrs, 'xmlns') !== 'http://www.w3.org/2000/svg') issues.push('根缺 xmlns="http://www.w3.org/2000/svg"');
+  if (iconAttr(rootAttrs, 'width') !== '36') issues.push(`根 width 不是 36（实际 ${JSON.stringify(iconAttr(rootAttrs, 'width'))}）`);
+  if (iconAttr(rootAttrs, 'height') !== '36') issues.push(`根 height 不是 36（实际 ${JSON.stringify(iconAttr(rootAttrs, 'height'))}）`);
+  if (iconAttr(rootAttrs, 'viewBox') !== '0 0 36 36') issues.push(`根 viewBox 不是 "0 0 36 36"（实际 ${JSON.stringify(iconAttr(rootAttrs, 'viewBox'))}）`);
+  for (const m of text.matchAll(/<\s*\/?\s*([A-Za-z][\w:-]*)\b/g)) {
+    const tag = m[1].toLowerCase();
+    if (!ICON_SVG_ALLOWED_TAGS.has(tag)) issues.push(`出现不允许的标签 <${m[1]}>`);
+  }
+  if (/\son[a-z]+\s*=/i.test(text)) issues.push('出现事件处理器属性 on*=…');
+  if (/\sstyle\s*=/i.test(text)) issues.push('出现内联 style 属性');
+  if (/\s(?:xlink:)?href\s*=/i.test(text)) issues.push('出现 href / xlink:href（不允许任何外链或引用）');
+  for (const m of text.matchAll(/url\(\s*['"]?([^)'"]*)['"]?\s*\)/gi)) {
+    const target = String(m[1] || '').trim();
+    if (!ICON_SVG_ALLOWED_URL_REFS.has(target)) issues.push(`url() 引用了非内部渐变（${target || '空'}）`);
+  }
+  if (/javascript\s*:/i.test(text)) issues.push('出现 javascript:');
+  if (/@import/i.test(text)) issues.push('出现 @import');
+  for (const m of text.matchAll(/<rect\b([^>]*)>/gi)) {
+    const attrs = m[1];
+    const w = Number.parseFloat(iconAttr(attrs, 'width') ?? '');
+    const h = Number.parseFloat(iconAttr(attrs, 'height') ?? '');
+    if (Number.isFinite(w) && Number.isFinite(h) && w >= 36 && h >= 36) issues.push('出现覆盖整画布的 rect（自带底板）');
+  }
+  return issues;
+}
+
+/** 选定方案9（icon.svg 母版）的特征：两个渐变 id、蓝箱/暖金勾配色、提手/圆角箱体/箱口线/对勾/两颗铆钉、title/desc。 */
+const ICON_SVG_FEATURE_MARKERS = [
+  ['渐变 id tv-tb-body', 'id="tv-tb-body"'],
+  ['渐变 id tv-tb-gold', 'id="tv-tb-gold"'],
+  ['蓝色箱体渐变起点 #4F8CFF', 'stop-color="#4F8CFF"'],
+  ['蓝色箱体渐变终点 #1F55DE', 'stop-color="#1F55DE"'],
+  ['暖金提手/对勾渐变起点 #FFD15C', 'stop-color="#FFD15C"'],
+  ['暖金提手/对勾渐变终点 #F59E0B', 'stop-color="#F59E0B"'],
+  ['提手路径 M12.8 13V10.9…', 'M12.8 13V10.9C12.8 8.75 14.35 7.2 16.5 7.2H19.5C21.65 7.2 23.2 8.75 23.2 10.9V13'],
+  ['圆角箱体 rect', 'x="5.1" y="12" width="25.8" height="19" rx="5"'],
+  ['箱口横线 M5.2 17.3H30.8', 'M5.2 17.3H30.8'],
+  ['箱身中央对勾 M11.2 23.1L15.5 27.2L24.2 18.5', 'M11.2 23.1L15.5 27.2L24.2 18.5'],
+  ['深蓝细节描边 #153EAE', 'stroke="#153EAE"'],
+  ['左侧铆钉 (7.5,14.6) r=1.1', 'cx="7.5" cy="14.6" r="1.1"'],
+  ['右侧铆钉 (28.5,14.6) r=1.1', 'cx="28.5" cy="14.6" r="1.1"'],
+];
+
+function iconFeatureViolations(svgText) {
+  const text = String(svgText ?? '');
+  const issues = [];
+  for (const [label, marker] of ICON_SVG_FEATURE_MARKERS) {
+    if (!text.includes(marker)) issues.push(`缺特征：${label}`);
+  }
+  const title = (text.match(/<title>([\s\S]*?)<\/title>/) || [])[1] || '';
+  const desc = (text.match(/<desc>([\s\S]*?)<\/desc>/) || [])[1] || '';
+  if (!title.trim() || !/工具箱/.test(title) || !/勾/.test(title)) issues.push('<title> 缺失或未写明工具箱/勾选');
+  if (!desc.trim() || !/工具箱/.test(desc) || !/对勾/.test(desc)) issues.push('<desc> 缺失或未写明工具箱/对勾');
+  return issues;
+}
+
+/** package.json 的图标导出/打包违规清单：exports["./icon"] 必须指向 ./icon.svg，files 必须含 icon.svg。 */
+function iconManifestViolations(manifest) {
+  const issues = [];
+  if (manifest?.exports?.['./icon'] !== './icon.svg') issues.push("exports['./icon'] 未指向 './icon.svg'");
+  if (!Array.isArray(manifest?.files) || !manifest.files.includes('icon.svg')) issues.push("files 缺 'icon.svg'");
+  return issues;
+}
+
+const iconSvgPath = path.join(ROOT, ICON_SVG_REL);
+let iconStat = null;
+try { iconStat = fs.statSync(iconSvgPath); } catch { iconStat = null; }
+const iconSvgExists = Boolean(iconStat && iconStat.isFile());
+const iconSvgBuf = iconSvgExists ? fs.readFileSync(iconSvgPath) : Buffer.alloc(0);
+const iconSvgText = iconSvgBuf.toString('utf8');
+
+check(
+  `icon.svg 存在且为仓库根普通文件 ${ICON_SVG_REL}，体积 ≤ 256 KiB（${ICON_SVG_MAX_BYTES} 字节）`,
+  iconSvgExists && iconSvgBuf.length > 0 && iconSvgBuf.length <= ICON_SVG_MAX_BYTES,
+  iconSvgExists ? `${iconSvgBuf.length} 字节` : '不存在',
+);
+const iconStructuralIssues = iconSvgExists ? iconSvgViolations(iconSvgText, iconSvgBuf.length) : ['icon.svg 不存在'];
+check(
+  'icon.svg 是自包含 36×36 SVG：xmlns / width=36 / height=36 / viewBox="0 0 36 36"；仅白名单标签（无 script/style/text/image/foreignObject 等），无事件处理器/style 属性/href/外部 url()/javascript:，无覆盖整画布的底板',
+  iconSvgExists && iconStructuralIssues.length === 0,
+  iconStructuralIssues.join(' | ') || '通过',
+);
+const iconFeatureIssues = iconSvgExists ? iconFeatureViolations(iconSvgText) : ['icon.svg 不存在'];
+check(
+  'icon.svg 是选定方案9「工具箱 + 对勾」：两个渐变 id（tv-tb-body / tv-tb-gold）+ 蓝箱暖金勾配色 + 提手/圆角箱体/箱口线/对勾/两颗铆钉几何 + 非空 <title>/<desc>',
+  iconSvgExists && iconFeatureIssues.length === 0,
+  iconFeatureIssues.join(' | ') || '通过',
+);
+
+// —— package.json：无 BOM、可解析、版本仍 0.1.8 + 图标导出与 files 补齐 ——
+const pkgBuf = fs.readFileSync(path.join(ROOT, 'package.json'));
+const pkgHasBom = pkgBuf.length >= 3 && pkgBuf[0] === 0xEF && pkgBuf[1] === 0xBB && pkgBuf[2] === 0xBF;
+check(
+  'package.json 无 BOM（前 3 字节不是 EF BB BF）且 JSON 可解析，version 仍 0.1.8',
+  !pkgHasBom && pkg !== null && pkg?.version === EXPECTED_VERSION,
+  `BOM=${pkgHasBom ? '有' : '无'} / version=${JSON.stringify(pkg?.version)}`,
+);
+const iconExportValue = pkg?.exports?.['./icon'];
+check(
+  "package.json exports['./icon'] 指向 './icon.svg'（图标可被宿主/包消费方按导出取用）",
+  iconExportValue === './icon.svg',
+  `实际 ${JSON.stringify(iconExportValue)}`,
+);
+const iconInFiles = Array.isArray(pkg?.files) && pkg.files.includes('icon.svg');
+check(
+  "package.json files 含 'icon.svg'（随包发布，不是只留在仓库）",
+  iconInFiles,
+  JSON.stringify(pkg?.files),
+);
+const EXISTING_PACK_FILES = ['lib', 'locale', 'cordis.patch.yml', 'README.md', 'CHANGELOG.md'];
+check(
+  'package.json files 仍保留原有打包项 [lib, locale, cordis.patch.yml, README.md, CHANGELOG.md]',
+  Array.isArray(pkg?.files) && EXISTING_PACK_FILES.every((entry) => pkg.files.includes(entry)),
+  JSON.stringify(pkg?.files),
+);
+
+// —— 纯内存变异自检：清单（删导出 / 改指向 / files 漏项）——
+const iconManifestMutants = [
+  ['对照：当前合法清单', pkg, false],
+  ['删掉 ./icon 导出', { ...pkg, exports: Object.fromEntries(Object.entries(pkg?.exports || {}).filter(([key]) => key !== './icon')) }, true],
+  ["exports['./icon'] 改指向 ./icon.png", { ...pkg, exports: { ...(pkg?.exports || {}), './icon': './icon.png' } }, true],
+  ['files 移除 icon.svg', { ...pkg, files: (pkg?.files || []).filter((entry) => entry !== 'icon.svg') }, true],
+];
+for (const [label, manifest, shouldFail] of iconManifestMutants) {
+  const issues = iconManifestViolations(manifest);
+  check(
+    `图标清单变异（${label}）⇒ ${shouldFail ? '守卫必须报违规' : '对照不得误报'}`,
+    shouldFail ? issues.length > 0 : issues.length === 0,
+    issues.join(' | ') || '无违规',
+  );
+}
+
+// —— 纯内存变异自检：SVG（script/style/text/href/外链 url()/底板/超限/尺寸/渐变 id/特征几何）——
+const iconSvgMutants = [
+  ['对照：原始 icon.svg', iconSvgText, iconSvgBuf.length, false],
+  ['加入 <script>', iconSvgText.replace('</svg>', '<script>alert(1)</script></svg>'), iconSvgBuf.length, true],
+  ['加入 <style>', iconSvgText.replace('</svg>', '<style>path{fill:red}</style></svg>'), iconSvgBuf.length, true],
+  ['根上加入 style 属性', iconSvgText.replace('<svg ', '<svg style="background:#fff" '), iconSvgBuf.length, true],
+  ['加入 <text>', iconSvgText.replace('</svg>', '<text x="1" y="1">x</text></svg>'), iconSvgBuf.length, true],
+  ['加入 <image>', iconSvgText.replace('</svg>', '<image href="https://evil.example/x.png" width="36" height="36"/></svg>'), iconSvgBuf.length, true],
+  ['根上加外链 href', iconSvgText.replace('<svg ', '<svg href="https://evil.example/x.svg" '), iconSvgBuf.length, true],
+  ['url() 改成外链', iconSvgText.replace('url(#tv-tb-body)', 'url(https://evil.example/x.svg#g)'), iconSvgBuf.length, true],
+  ['加入覆盖整画布的底板 rect', iconSvgText.replace('</svg>', '<rect x="0" y="0" width="36" height="36" fill="#ffffff"/></svg>'), iconSvgBuf.length, true],
+  ['体积超过 256 KiB', iconSvgText, ICON_SVG_MAX_BYTES + 1, true],
+  ['改小尺寸为 24×24', iconSvgText.replace('width="36" height="36"', 'width="24" height="24"'), iconSvgBuf.length, true],
+  ['改掉渐变 id tv-tb-body', iconSvgText.replaceAll('tv-tb-body', 'tv-legacy-body'), iconSvgBuf.length, true],
+  ['对勾几何换成旧滑杆路径', iconSvgText.replace('M11.2 23.1L15.5 27.2L24.2 18.5', 'M4 8h10M18 8h2'), iconSvgBuf.length, true],
+];
+for (const [label, text, bytes, shouldFail] of iconSvgMutants) {
+  const issues = [...iconSvgViolations(text, bytes), ...iconFeatureViolations(text)];
+  check(
+    `图标 SVG 变异（${label}）⇒ ${shouldFail ? '守卫必须报违规' : '对照不得误报'}`,
+    shouldFail ? issues.length > 0 : issues.length === 0,
+    issues.slice(0, 4).join(' | ') || '无违规',
+  );
+}
+
 /* ───────────────────────── 汇总 ───────────────────────── */
 
 console.log('');
@@ -1059,5 +1729,5 @@ if (failures.length > 0) {
   for (const label of failures) console.log(`  失败：${label}`);
   process.exit(1);
 }
-console.log(`verify-host-compat：${passed} 条断言全部通过（宿主 0.4.0-alpha.1 / alpha.2 兼容守卫，离线确定性，semver 口径 includePrerelease: true）。`);
+console.log(`verify-host-compat：${passed} 条断言全部通过（宿主 0.4.0 线兼容守卫：alpha.1/.2/.3、rc.1 与 0.4.0 正式版矩阵、客户端清单清理、旧点号、设置页包标题口径、插件图标资源与文档口径；离线确定性，semver 口径 includePrerelease: true）。`);
 process.exit(0);

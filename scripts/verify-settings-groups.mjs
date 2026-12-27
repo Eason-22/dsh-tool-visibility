@@ -198,7 +198,7 @@ const MUTATIONS = [
     name: 'M10 组头里「已勾 n」与「共 N 个」之间的分隔符',
     needle: "            unremovable ? el('span', {}, '·') : null,\n",
     comment: '            /* 变异：这一行已删 */\n',
-    expect: '⑨.12 组头里「已勾 n」与「共 N 个」之间**有分隔符**（不然连成「次调用共 3 个」一句） —— 期望 组头第二行里有「·共 N 个」，实际',
+    expect: '⑨.12 组头里「已勾 n」与「共 N 个」之间**有分隔符**（不然连成「已勾 3共 3 个」一句） —— 期望 组头第二行里有「·共 N 个」，实际',
   },
   {
     name: 'M9 搜索时又排一遍（把「套快照」换成「按筛过的组重算」）',
@@ -222,6 +222,43 @@ const MUTATIONS = [
     needle: '    if (group.byPrefix) continue;',
     comment: '    /* 变异：这一行已删 */',
     expect: '⑳.8 前缀组**不进 materializeSelection 的 packages**（那份是包名清单，把 `web_` 塞进去就是编了一个不存在的包） —— 期望 [](空数组)，实际',
+  },
+  // ★★★ 2026-12-27（t2，用户拍板）：组头只保留「已勾合计 K 次调用」，不再单独显示整组总调用次数。
+  //   下面五处单点变异分别证明新守卫咬得住：恢复旧的两数并排、误显示全组总数、误动排序、误动工具行、
+  //   无统计结果时拿采集数据冒充「已勾合计」。
+  {
+    name: 'M12 恢复重复的整组总调用次数（组头又显示两个数）',
+    needle: "            el('span', {}, copy.groupCheckedLabel.replace('{n}', String(residentCount))),",
+    comment: [
+      "            el('span', {}, group.calls.toLocaleString('zh-CN') + ' ' + copy.groupCallsUnit),",
+      "            el('span', {}, '·'),",
+      "            el('span', {}, copy.groupCheckedLabel.replace('{n}', String(residentCount))),",
+    ].join('\n'),
+    expect: '㉑.1 全勾样例（14 个工具、全组=已勾合计 2,169）：组头只出现一次「2,169 次调用」 —— 期望',
+  },
+  {
+    name: 'M13 误把整组总调用当作已勾合计显示（pickedCalls 把未勾工具也算进去）',
+    needle: '          if (!picked) continue;',
+    comment: '          if (false) continue; // 变异：整组总调用也算进已勾合计',
+    expect: '㉑.3 未勾工具也有调用时：组头只显示已勾合计 100，不显示未勾工具的调用数或含它们的全组总数（1,000） —— 期望',
+  },
+  {
+    name: 'M14 误动排序：包层改用整组所有工具之和（不再按已勾合计）',
+    needle: '      sum: hasCalls ? (pickedNames.length > 0 ? sumCalls(pickedNames) : sumCalls(names)) : 0,',
+    comment: '      sum: hasCalls ? sumCalls(names) : 0, // 变异：排序改用整组所有工具之和',
+    expect: '㉑.7 有统计结果时排序规则不变：有勾选的组按已勾合计降序在前，全未勾组随后按整组之和降序；组内已勾在上按次数降序 —— 期望',
+  },
+  {
+    name: 'M15 误动工具行：工具行的调用次数不再显示各自次数（一律显示 0 次）',
+    needle: "          el('span', { className: 'row-calls' },\n            `${(Number(meta?.calls) || 0).toLocaleString('zh-CN')} ${copy.timesUnit}`),",
+    comment: "          el('span', { className: 'row-calls' }, '0 ' + copy.timesUnit), // 变异：工具行次数不再显示各自次数",
+    expect: '㉑.6 工具行仍显示各自的调用次数（已勾 / 未勾 / 全未勾组里的工具都照旧显示并计入） —— 期望',
+  },
+  {
+    name: 'M16 无统计结果时拿采集数据冒充已勾合计（effectiveCalls 退回 rows.toolCalls）',
+    needle: '  const effectiveCalls = effectiveToolCalls(state?.statsResult);',
+    comment: '  const effectiveCalls = effectiveToolCalls(state?.statsResult) || (rows.toolCalls || null); // 变异：无统计时拿采集数据冒充',
+    expect: '㉑.8 无统计结果 ⇒ 组头不显示「已勾合计」、不拿采集数据冒充（只有工具数与已勾 n） —— 期望',
   },
 ];
 
@@ -465,6 +502,21 @@ function groupMetaAfterInput(html, groupId) {
 function groupCheckedCount(html, groupId) {
   const m = groupMetaAfterInput(html, groupId).match(/已勾 (\d+)/);
   return m ? Number(m[1]) : null;
+}
+
+/**
+ * 某个**工具行**右侧显示的调用次数原文（取不到 ⇒ ''）。
+ *
+ * ★ 从那个工具的勾选框往后找 `.row-calls` —— 工具行的次数在 row-title-split 的右端，
+ *   与组头的 row-meta 是两处（组头不再显示整组总调用次数，工具行照旧显示各自的次数）。
+ */
+function toolRowCallsAfterInput(html, toolName) {
+  const tag = inputTag(html, 'group-tool', toolName);
+  if (!tag) return '';
+  const at = String(html).indexOf(tag) + tag.length;
+  const after = String(html).slice(at, at + 3000);
+  const m = after.match(/<span class="row-calls">([^<]*)<\/span>/);
+  return m ? m[1].trim() : '';
 }
 
 /* ═══════════════ 假数据集（答案写死在断言里） ═══════════════ */
@@ -1644,11 +1696,11 @@ check(
 );
 // ── ⑨.12（t10，F3）：组头里两段文字之间**必须有分隔符** ──
 //   ★ 症状：真机渲染成「已勾合计 2,052 次调用共 3 个：…」—— 「次调用」与「共 3 个」连成一句，
-//     读不出来那半句说的是什么。
+//     读不出来那半句说的是什么。（2026-12-27 t2 后组头只到「已勾 3」：没有分隔符会连成「已勾 3共 3 个」。）
 //   ★ 判据：「不可取消」那一组的组头第二行里，「共 N 个」前面**必须有** '·'。
 const lockedMetaF = groupMetaAfterInput(htmlF, LOCKED_GROUP_ID);
 check(
-  '⑨.12 组头里「已勾 n」与「共 N 个」之间**有分隔符**（不然连成「次调用共 3 个」一句）',
+  '⑨.12 组头里「已勾 n」与「共 N 个」之间**有分隔符**（不然连成「已勾 3共 3 个」一句）',
   /·共 \d+ 个/.test(lockedMetaF) && !/已勾 \d+共/.test(lockedMetaF),
   '组头第二行里有「·共 N 个」',
   lockedMetaF || '（没读到组头第二行）',
@@ -2165,6 +2217,237 @@ check(
     '[](空数组)',
     JSON.stringify(t16PrefixPkgList),
   );
+}
+
+/* ═══════════ ㉑ 组头调用合计：只保留「已勾合计」（2026-12-27 t2，用户拍板） ═══════════ */
+
+console.log('');
+console.log('㉑ 组头调用合计：去掉重复的整组总调用次数，只保留「已勾合计」；工具行/排序/统计口径不变');
+
+{
+  const toolsOf = (prefix, count) => Array.from({ length: count }, (_, i) => `${prefix}${String(i + 1).padStart(2, '0')}`);
+  // 四类勾选形态（+ 一个全未勾对照组，用来钉「全未勾组之间仍按整组之和排」这条既有规则）：
+  //   · fa-pkg-all      —— 全勾：14 个工具，整组之和 = 已勾合计 = 2,169
+  //   · fa-pkg-partzero —— 部分勾且未勾工具 0 调用：14 个工具，已勾 6 个合计 110
+  //   · fa-pkg-mixed    —— 部分勾且未勾工具也有调用：6 个工具，已勾 2 个合计 100；未勾 4 个合计 900；全组 1,000
+  //   · fa-pkg-none     —— 全未勾：4 个工具，整组 700；已勾合计 0
+  //   · fa-pkg-aaa-none —— 全未勾对照组：2 个工具，整组 10；已勾合计 0（包名排序在 none 前，按次数则应排在 none 后）
+  const ALL_TOOLS = toolsOf('t2all_', 14);
+  const PZ_TOOLS = toolsOf('t2pz_', 14);
+  const MX_TOOLS = toolsOf('t2mx_', 6);
+  const NN_TOOLS = toolsOf('t2nn_', 4);
+  const AAA_TOOLS = toolsOf('t2aaa_', 2);
+
+  // 统计结果（生效的那份）：只放正数（与 effectiveToolCalls 的口径一致）。
+  const STAT_CALLS = {
+    t2all_01: 2000, t2all_02: 100, t2all_03: 30, t2all_04: 20, t2all_05: 10,
+    t2all_06: 5, t2all_07: 2, t2all_08: 2,
+    t2pz_01: 40, t2pz_02: 25, t2pz_03: 15, t2pz_04: 12, t2pz_05: 10, t2pz_06: 8,
+    t2mx_01: 70, t2mx_02: 30, t2mx_04: 510, t2mx_05: 300, t2mx_03: 90,
+    t2nn_01: 400, t2nn_02: 200, t2nn_03: 100,
+    t2aaa_01: 5, t2aaa_02: 5,
+  };
+  // 采集快照（rows.toolCalls）：**故意与统计那份不同且非零** ——
+  //   无统计结果时组头若拿它冒充「已勾合计」，㉑.8 当场变红；有统计结果时若读错成它，㉑.1～㉑.5 也会红。
+  const COLLECTED_CALLS = {};
+  for (const name of ALL_TOOLS) COLLECTED_CALLS[name] = 7;
+  for (const name of PZ_TOOLS) COLLECTED_CALLS[name] = 1;
+  for (const name of MX_TOOLS) COLLECTED_CALLS[name] = 2;
+  for (const name of NN_TOOLS) COLLECTED_CALLS[name] = 1;
+  for (const name of AAA_TOOLS) COLLECTED_CALLS[name] = 1;
+  const sumFor = (calls, names) => names.reduce((sum, name) => sum + (Number(calls[name]) || 0), 0);
+
+  const T2_ROWS = {
+    // 行顺序故意不是字母序 ⇒ 「无统计结果按名称排」是真按名称排出来的，不是碰巧原样。
+    packages: [
+      pkgRow('fa-pkg-partzero', PZ_TOOLS, sumFor(COLLECTED_CALLS, PZ_TOOLS)),
+      pkgRow('fa-pkg-none', NN_TOOLS, sumFor(COLLECTED_CALLS, NN_TOOLS)),
+      pkgRow('fa-pkg-all', ALL_TOOLS, sumFor(COLLECTED_CALLS, ALL_TOOLS)),
+      pkgRow('fa-pkg-mixed', MX_TOOLS, sumFor(COLLECTED_CALLS, MX_TOOLS)),
+      pkgRow('fa-pkg-aaa-none', AAA_TOOLS, sumFor(COLLECTED_CALLS, AAA_TOOLS)),
+    ],
+    tools: [],
+    anomalies: [],
+    toolCalls: COLLECTED_CALLS,
+  };
+  // 已勾 = 不在收起名单里：all 全勾；pz 只勾前 6 个；mx 只勾前 2 个；none / aaa-none 全未勾。
+  const T2_SELECTION = {
+    hiddenTools: [
+      ...PZ_TOOLS.slice(6),
+      ...MX_TOOLS.slice(2),
+      ...NN_TOOLS,
+      ...AAA_TOOLS,
+    ],
+  };
+  const T2_STATS = {
+    generatedAt: '2026-12-27T12:00:00.000Z',
+    statsGeneratedAt: '2026-12-27T12:00:00.000Z',
+    windowDays: 5,
+    calls: sumFor(STAT_CALLS, Object.keys(STAT_CALLS)),
+    tools: ALL_TOOLS.length + PZ_TOOLS.length + MX_TOOLS.length + NN_TOOLS.length + AAA_TOOLS.length,
+    sessions: 1,
+    top: Object.entries(STAT_CALLS).map(([name, calls]) => ({ name, calls })),
+  };
+  const T2_STATE = { rows: T2_ROWS, selection: T2_SELECTION, unrestrictableNames: [] };
+  const groupIds = ['fa-pkg-all', 'fa-pkg-partzero', 'fa-pkg-mixed', 'fa-pkg-none', 'fa-pkg-aaa-none'];
+  const callsPhraseCount = (text) => (String(text).match(/次调用/g) || []).length;
+
+  check(
+    '㉑.0 夹具自检：统计那份与采集那份故意不同（全勾组 2,169 vs 采集 98；混合组已勾 100 / 未勾 900 / 全组 1,000）',
+    T2_STATS.calls === 3989 && T2_STATS.tools === 40
+      && sumFor(STAT_CALLS, ALL_TOOLS) === 2169 && sumFor(COLLECTED_CALLS, ALL_TOOLS) === 98
+      && sumFor(STAT_CALLS, MX_TOOLS) === 1000 && sumFor(STAT_CALLS, MX_TOOLS.slice(0, 2)) === 100
+      && sumFor(STAT_CALLS, NN_TOOLS) === 700 && sumFor(STAT_CALLS, AAA_TOOLS) === 10,
+    '统计 3,989 次 / 40 个工具；全勾组统计 2,169、采集 98；混合组已勾 100、未勾 900、全组 1,000；全未勾组 700 / 10',
+    `统计 ${T2_STATS.calls} 次 / ${T2_STATS.tools} 个工具；全勾组统计 ${sumFor(STAT_CALLS, ALL_TOOLS)}、采集 ${sumFor(COLLECTED_CALLS, ALL_TOOLS)}；混合组已勾 ${sumFor(STAT_CALLS, MX_TOOLS.slice(0, 2))} / 全组 ${sumFor(STAT_CALLS, MX_TOOLS)}；全未勾组 ${sumFor(STAT_CALLS, NN_TOOLS)} / ${sumFor(STAT_CALLS, AAA_TOOLS)}`,
+  );
+
+  const t2OrderWithStats = computePageDisplayOrder({ ...T2_STATE, statsResult: T2_STATS });
+  const t2OrderNoStats = computePageDisplayOrder({ ...T2_STATE });
+  const t2HtmlWithStats = renderToHtml(buildViewModel({ ...T2_STATE, statsResult: T2_STATS, displayOrder: t2OrderWithStats }));
+  const t2HtmlNoStats = renderToHtml(buildViewModel({ ...T2_STATE, displayOrder: t2OrderNoStats }));
+  const T2_STATS_EMPTY_TOP = { ...T2_STATS, calls: 0, tools: 0, sessions: 0, top: [] };
+  const t2HtmlEmptyTop = renderToHtml(buildViewModel({
+    ...T2_STATE, statsResult: T2_STATS_EMPTY_TOP, displayOrder: t2OrderNoStats,
+  }));
+
+  const metaWithStats = {};
+  for (const id of groupIds) metaWithStats[id] = groupMetaAfterInput(t2HtmlWithStats, id);
+
+  check(
+    '㉑.1 全勾样例（14 个工具、全组=已勾合计 2,169）：组头只出现一次「2,169 次调用」',
+    metaWithStats['fa-pkg-all'] === '14 个工具·已勾 14·已勾合计 2,169 次调用'
+      && callsPhraseCount(metaWithStats['fa-pkg-all']) === 1
+      && metaWithStats['fa-pkg-all'].split('2,169 次调用').length - 1 === 1,
+    '14 个工具·已勾 14·已勾合计 2,169 次调用（「次调用」与「2,169 次调用」各只出现 1 次）',
+    metaWithStats['fa-pkg-all'] || '（没读到组头第二行）',
+  );
+  check(
+    '㉑.2 部分勾选且未勾工具 0 调用（14 个工具、已勾 6、110）：组头只出现一次「110 次调用」',
+    metaWithStats['fa-pkg-partzero'] === '14 个工具·已勾 6·已勾合计 110 次调用'
+      && callsPhraseCount(metaWithStats['fa-pkg-partzero']) === 1
+      && metaWithStats['fa-pkg-partzero'].split('110 次调用').length - 1 === 1,
+    '14 个工具·已勾 6·已勾合计 110 次调用（「次调用」与「110 次调用」各只出现 1 次）',
+    metaWithStats['fa-pkg-partzero'] || '（没读到组头第二行）',
+  );
+  check(
+    '㉑.3 未勾工具也有调用时：组头只显示已勾合计 100，不显示未勾工具的调用数或含它们的全组总数（1,000）',
+    metaWithStats['fa-pkg-mixed'] === '6 个工具·已勾 2·已勾合计 100 次调用'
+      && callsPhraseCount(metaWithStats['fa-pkg-mixed']) === 1
+      && !metaWithStats['fa-pkg-mixed'].includes('1,000')
+      && !metaWithStats['fa-pkg-mixed'].includes('900')
+      && !metaWithStats['fa-pkg-mixed'].includes('510')
+      && !metaWithStats['fa-pkg-mixed'].includes('300')
+      && !metaWithStats['fa-pkg-mixed'].includes('90'),
+    '6 个工具·已勾 2·已勾合计 100 次调用（不含 1,000 / 900 / 510 / 300 / 90）',
+    metaWithStats['fa-pkg-mixed'] || '（没读到组头第二行）',
+  );
+  check(
+    '㉑.4 全未勾组只显示「已勾合计 0 次调用」，不显示全组总调用（700 / 10）',
+    metaWithStats['fa-pkg-none'] === '4 个工具·已勾 0·已勾合计 0 次调用'
+      && metaWithStats['fa-pkg-aaa-none'] === '2 个工具·已勾 0·已勾合计 0 次调用'
+      && callsPhraseCount(metaWithStats['fa-pkg-none']) === 1
+      && callsPhraseCount(metaWithStats['fa-pkg-aaa-none']) === 1
+      && !metaWithStats['fa-pkg-none'].includes('700')
+      && !metaWithStats['fa-pkg-none'].includes('400')
+      && !metaWithStats['fa-pkg-none'].includes('200')
+      && !metaWithStats['fa-pkg-none'].includes('100')
+      && !metaWithStats['fa-pkg-aaa-none'].includes('10 次调用')
+      && !metaWithStats['fa-pkg-aaa-none'].includes('5 次调用'),
+    '4 个工具·已勾 0·已勾合计 0 次调用 / 2 个工具·已勾 0·已勾合计 0 次调用',
+    `${metaWithStats['fa-pkg-none'] || '（缺）'} / ${metaWithStats['fa-pkg-aaa-none'] || '（缺）'}`,
+  );
+  {
+    const expectedMetas = [
+      '14 个工具·已勾 14·已勾合计 2,169 次调用',
+      '14 个工具·已勾 6·已勾合计 110 次调用',
+      '6 个工具·已勾 2·已勾合计 100 次调用',
+      '4 个工具·已勾 0·已勾合计 0 次调用',
+      '2 个工具·已勾 0·已勾合计 0 次调用',
+    ];
+    const actualMetas = groupIds.map((id) => metaWithStats[id]);
+    check(
+      '㉑.5 有统计结果时五组组头都只有一个调用合计（工具数 · 已勾 n · 已勾合计 K 次调用）',
+      JSON.stringify(actualMetas) === JSON.stringify(expectedMetas)
+        && actualMetas.every((meta) => callsPhraseCount(meta) === 1),
+      JSON.stringify(expectedMetas),
+      JSON.stringify(actualMetas),
+    );
+  }
+  {
+    const rowChecks = [
+      ['t2all_01', '2,000 次'],
+      ['t2mx_01', '70 次'],
+      ['t2mx_04', '510 次'],
+      ['t2mx_03', '90 次'],
+      ['t2nn_01', '400 次'],
+      ['t2pz_07', '0 次'],
+    ];
+    const actualRows = rowChecks.map(([name]) => toolRowCallsAfterInput(t2HtmlWithStats, name));
+    check(
+      '㉑.6 工具行仍显示各自的调用次数（已勾 / 未勾 / 全未勾组里的工具都照旧显示并计入）',
+      rowChecks.every(([, expected], i) => actualRows[i] === expected),
+      JSON.stringify(rowChecks.map(([, expected]) => expected)),
+      JSON.stringify(actualRows),
+    );
+  }
+  {
+    const expectedOrder = ['fa-pkg-all', 'fa-pkg-partzero', 'fa-pkg-mixed', 'fa-pkg-none', 'fa-pkg-aaa-none'];
+    const renderedOrder = groupHeaderOrder(t2HtmlWithStats);
+    const mixedTools = t2OrderWithStats.tools['fa-pkg-mixed'] || [];
+    check(
+      '㉑.7 有统计结果时排序规则不变：有勾选的组按已勾合计降序在前，全未勾组随后按整组之和降序；组内已勾在上按次数降序',
+      JSON.stringify(t2OrderWithStats.packages) === JSON.stringify(expectedOrder)
+        && JSON.stringify(renderedOrder) === JSON.stringify(expectedOrder)
+        && JSON.stringify(mixedTools) === JSON.stringify(['t2mx_01', 't2mx_02', 't2mx_04', 't2mx_05', 't2mx_03', 't2mx_06']),
+      `packages=${JSON.stringify(expectedOrder)} / mixed tools=[t2mx_01,t2mx_02,t2mx_04,t2mx_05,t2mx_03,t2mx_06]`,
+      `packages=${JSON.stringify(t2OrderWithStats.packages)} / rendered=${JSON.stringify(renderedOrder)} / mixed tools=${JSON.stringify(mixedTools)}`,
+    );
+  }
+  {
+    const expectedNoStats = [
+      '14 个工具·已勾 14',
+      '14 个工具·已勾 6',
+      '6 个工具·已勾 2',
+      '4 个工具·已勾 0',
+      '2 个工具·已勾 0',
+    ];
+    const actualNoStats = groupIds.map((id) => groupMetaAfterInput(t2HtmlNoStats, id));
+    check(
+      '㉑.8 无统计结果 ⇒ 组头不显示「已勾合计」、不拿采集数据冒充（只有工具数与已勾 n）',
+      JSON.stringify(actualNoStats) === JSON.stringify(expectedNoStats)
+        && actualNoStats.every((meta) => !meta.includes('已勾合计') && !meta.includes('次调用')),
+      JSON.stringify(expectedNoStats),
+      JSON.stringify(actualNoStats),
+    );
+    check(
+      '㉑.8b 无统计结果时工具行仍按旧口径显示采集快照里的各自次数（组头不显示已勾合计 ≠ 改工具行）',
+      toolRowCallsAfterInput(t2HtmlNoStats, 't2all_01') === '7 次'
+        && toolRowCallsAfterInput(t2HtmlNoStats, 't2mx_04') === '2 次',
+      't2all_01=7 次 / t2mx_04=2 次',
+      `t2all_01=${toolRowCallsAfterInput(t2HtmlNoStats, 't2all_01') || '（缺）'} / t2mx_04=${toolRowCallsAfterInput(t2HtmlNoStats, 't2mx_04') || '（缺）'}`,
+    );
+    const emptyTopMetas = groupIds.map((id) => groupMetaAfterInput(t2HtmlEmptyTop, id));
+    check(
+      '㉑.10 统计结果为空榜（top 为空）⇒ 同样算无统计结果：组头不显示「已勾合计」（不是显示 0 次调用）',
+      JSON.stringify(emptyTopMetas) === JSON.stringify(expectedNoStats)
+        && emptyTopMetas.every((meta) => !meta.includes('已勾合计') && !meta.includes('次调用')),
+      JSON.stringify(expectedNoStats),
+      JSON.stringify(emptyTopMetas),
+    );
+  }
+  {
+    const expectedNoStatsOrder = ['fa-pkg-aaa-none', 'fa-pkg-all', 'fa-pkg-mixed', 'fa-pkg-none', 'fa-pkg-partzero'];
+    const renderedNoStatsOrder = groupHeaderOrder(t2HtmlNoStats);
+    check(
+      '㉑.9 无统计结果 ⇒ 排序按名称（组按包名、组内按工具名；不用采集数据那份次数）',
+      JSON.stringify(t2OrderNoStats.packages) === JSON.stringify(expectedNoStatsOrder)
+        && JSON.stringify(renderedNoStatsOrder) === JSON.stringify(expectedNoStatsOrder)
+        && JSON.stringify(t2OrderNoStats.tools['fa-pkg-mixed']) === JSON.stringify(['t2mx_01', 't2mx_02', 't2mx_03', 't2mx_04', 't2mx_05', 't2mx_06']),
+      `packages=${JSON.stringify(expectedNoStatsOrder)} / mixed tools=[t2mx_01,t2mx_02,t2mx_03,t2mx_04,t2mx_05,t2mx_06]`,
+      `packages=${JSON.stringify(t2OrderNoStats.packages)} / rendered=${JSON.stringify(renderedNoStatsOrder)} / mixed tools=${JSON.stringify(t2OrderNoStats.tools['fa-pkg-mixed'])}`,
+    );
+  }
 }
 
 finish('verify-settings-groups');

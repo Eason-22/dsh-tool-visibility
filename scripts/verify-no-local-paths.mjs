@@ -333,16 +333,6 @@ const WHITELIST = [
     until: '0.1.5 前清理这批 round-*.mjs 时一并删掉本条',
   },
   {
-    file: 'scripts/fix-client-inject.cjs',
-    match: /const P = '[A-Za-z]:\//,
-    classes: ['path', 'identity'],
-    marker: 'LEGACY-SCRATCH',
-    why: '一次性修复脚本（给客户端注入产物），跑完就不再用了。',
-    reason: '它要改的是当时那台机器上那份 package.json；改成派生会改到别的机器的文件。'
-      + '那一行的路径里带着管理员账号名 ⇒ 连身份类一起管住。',
-    until: '0.1.5 前删除这个脚本时一并删掉本条',
-  },
-  {
     file: 'scripts/restore-plugin-enable.mjs',
     match: /const profileDir = opt\('--profile'\) \|\| '[A-Za-z]:\//,
     classes: ['path', 'identity'],
