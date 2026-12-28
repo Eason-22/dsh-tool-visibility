@@ -176,6 +176,9 @@ for (const name of files) {
  * 「ℹ tests / ℹ pass / ℹ fail」这三行统计 —— 我们直接读那三行，不猜退出码含义。
  *
  * ★ 环境与自检一致（隔离 DSH_HOME）：测试也不许写到真机生产目录。
+ * ★ `--test-concurrency=1`：test/*.test.mjs 共用 test-runs/dsh-tool-visibility 这一个运行根目录；
+ *   sandbox-cleanup.test.mjs 在跑覆盖守卫前后会对比该目录，其他测试文件并发创建/回收自己的运行根
+ *   会被误判成它的残留（2026-12-28 实测 6 文件并发时稳定复现）。文件之间串行跑，单文件内部不变。
  * ★ 失败时把 `✖` 行摆出来（最多 5 条），别只丢一个退出码。
  */
 let testSummary = null;
@@ -184,7 +187,7 @@ if (testFiles.length) {
   const startedAt = Date.now();
   const result = spawnSync(
     process.execPath,
-    ['--test', ...testFiles.map((name) => path.join(TEST_DIR, name))],
+    ['--test', '--test-concurrency=1', ...testFiles.map((name) => path.join(TEST_DIR, name))],
     {
       encoding: 'utf8',
       maxBuffer: 32 * 1024 * 1024,
