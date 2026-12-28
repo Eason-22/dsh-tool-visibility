@@ -1396,8 +1396,8 @@ const CHANGELOG_T4_ZH = [
   ['删除 scripts/fix-client-inject.cjs', '删除 `scripts/fix-client-inject.cjs`'],
   ['从 verify-no-local-paths 的 LEGACY-SCRATCH 白名单移除它的豁免条目（其余 18 条保留）', '同时从 `scripts/verify-no-local-paths.mjs` 的 LEGACY-SCRATCH 白名单里移除它的豁免条目（其余 18 条白名单保留）'],
   ['版本保持 0.1.8、不抬为 0.1.9', '0.1.8 版本号保持不变，不抬为 0.1.9'],
-  ['是尚未推送远端的合并补丁', '这是一个尚未推送远端的合并补丁'],
-  ['尚未推送到远端仓库、也未发布到 npm', '目前尚未推送到远端仓库、也未发布到 npm'],
+  ['是 0.1.8 的合并发布版本', '这是 0.1.8 的合并发布版本'],
+  ['三项并入同一个正式版本', '以上三项与 0.1.8 原有内容合并为同一个正式版本'],
 ];
 for (const [label, anchor] of CHANGELOG_T4_ZH) check(`CHANGELOG 0.1.8 中文段 t4 口径：${label}`, changelogZh.includes(anchor));
 const CHANGELOG_T4_EN = [
@@ -1414,8 +1414,8 @@ const CHANGELOG_T4_EN = [
   ['删除 scripts/fix-client-inject.cjs', '`scripts/fix-client-inject.cjs` is removed'],
   ['从 verify-no-local-paths 的 LEGACY-SCRATCH 白名单移除它的豁免条目（其余 18 条保留）', 'Its LEGACY-SCRATCH whitelist exception is removed from `scripts/verify-no-local-paths.mjs` as well (the other 18 whitelist entries stay)'],
   ['版本保持 0.1.8、不抬为 0.1.9', 'The version stays 0.1.8 and is not bumped to 0.1.9'],
-  ['是尚未推送远端的合并补丁', 'This is a merged patch not yet pushed to a remote'],
-  ['尚未推送到远端仓库、也未发布到 npm', 'has not yet been pushed to a remote repository and has not been published to npm'],
+  ['是 0.1.8 的合并正式版本', 'This is the consolidated 0.1.8 release'],
+  ['三项并入同一个正式版本', 'the three items above are merged with the existing 0.1.8 content into one official release'],
 ];
 for (const [label, anchor] of CHANGELOG_T4_EN) check(`CHANGELOG 0.1.8 英文段 t4 口径：${label}`, changelogEn.includes(anchor));
 check('CHANGELOG 0.1.8 中英两段都不再出现旧组头模板（N 个工具 · M 次调用 / N tools · M calls）',
