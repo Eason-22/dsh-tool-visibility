@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# CI 里跑的自检集合（与 scripts/run-all-checks.mjs 的口径一致，但有两层例外，见文件头 ①②）：
+# CI 里跑的自检集合（scripts/verify-*.mjs + scripts/verify-client-load.cjs + scripts/check-sandbox-coverage.mjs）：
+#   覆盖守卫也在 CI 跑（2026-12-27 t15）：干净的 CI checkout 没有额外注册 worktree，
+#   它应输出「注册 worktrees 审计…共 1 个（主树 1 + 其他注册 0）」并 PASS；它不依赖真实宿主，不进 HOST_ONLY。
+#   与 scripts/run-all-checks.mjs 的口径一致（那边把守卫放在 verify-* 循环之外单独跑，失败同样整轮 exit 1），另有两层例外见文件头 ①②：
 #   ① 环境专属（跳过并计数）：verify-host-link —— 只在宿主真正加载的目录里才有意义（2026-12-13 t23 改口径）
 #   ② 需要真实宿主 ⇒ 跳过并计数：其余「读本机 DSH 数据 / profile」的那几条
 #
@@ -82,7 +85,8 @@ total=0
 skipped=0
 failed=0
 
-for f in scripts/verify-*.mjs scripts/verify-client-load.cjs; do
+# 覆盖守卫不是 verify-*.mjs，但同样属于 CI 必须跑的自检集合（2026-12-27 t15，F5）。
+for f in scripts/verify-*.mjs scripts/verify-client-load.cjs scripts/check-sandbox-coverage.mjs; do
   name=$(basename "$f")
   # ★ 完全排除的（见文件头 ①）：**不跑、不计数、不输出** —— 连 SKIP 都不打一行。
   #   为什么放在 HOST_ONLY 之前：EXCLUDED 的语义是「这里不该问这个问题」，

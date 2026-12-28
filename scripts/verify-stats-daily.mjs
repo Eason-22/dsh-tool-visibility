@@ -106,6 +106,22 @@ import {
 // ★ 代理工具名从 lib/policy.js import（**测试里不抄第二遍字面量** —— 单一真相）。
 import { PROXY_TOOL_NAME } from '../lib/policy.js';
 
+// ── 临时落点统一收口：每轮一个 DSH 专用沙箱根（~/.dsh-scratch/test-runs/dsh-tool-visibility/<runId>）──
+//    之后 os.tmpdir()/mkdtemp 都落在本根的 os-temp 里；正常、断言失败、信号退出由共享守卫整根回收。
+//    只用本仓受版本控制的副本 test/support/dsh-test-sandbox（规范源 support/dsh-test-sandbox，勿手改副本）。
+//    变异自测会把本文件拷进临时仓库再跑：实仓副本不在场时，用调用方用 pathToFileURL 传下来的本仓副本地址。
+import { existsSync as __dshExistsSync } from 'node:fs';
+import __dshPath from 'node:path';
+import { fileURLToPath as __dshFileURLToPath, pathToFileURL as __dshPathToFileURL } from 'node:url';
+const __dshSandboxCopyPath = __dshPath.resolve(__dshPath.dirname(__dshFileURLToPath(import.meta.url)), '..', 'test', 'support', 'dsh-test-sandbox', 'index.mjs');
+let __dshTestSandboxUrl = __dshExistsSync(__dshSandboxCopyPath) ? __dshPathToFileURL(__dshSandboxCopyPath).href : '';
+if (!__dshTestSandboxUrl) __dshTestSandboxUrl = (process.env.DSH_TEST_SANDBOX_VENDOR_URL || '').trim();
+if (!__dshTestSandboxUrl) throw new Error('本仓副本缺失：test/support/dsh-test-sandbox/index.mjs（用规范源 vendor.mjs sync 同步）');
+process.env.DSH_TEST_SANDBOX_VENDOR_URL = __dshTestSandboxUrl;
+const { createSandbox: __createSandbox } = await import(__dshTestSandboxUrl);
+__createSandbox({ owner: 'dsh-tool-visibility', label: 'scripts/verify-stats-daily.mjs' });
+
+
 let total = 0;
 const failures = [];
 

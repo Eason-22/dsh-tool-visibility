@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="工具箱勾选">
+  <title>工具箱勾选</title>
+  <desc>一只蓝色工具箱顶着暖金提手，箱身上有一枚暖金对勾：把要用的整套工具选好、留在一处。</desc>
+  <defs>
+    <linearGradient id="tv-tb-body" x1="18" y1="12" x2="18" y2="31" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4F8CFF"/>
+      <stop offset="1" stop-color="#1F55DE"/>
+    </linearGradient>
+    <linearGradient id="tv-tb-gold" x1="18" y1="6" x2="18" y2="27" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFD15C"/>
+      <stop offset="1" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+  <path d="M12.8 13V10.9C12.8 8.75 14.35 7.2 16.5 7.2H19.5C21.65 7.2 23.2 8.75 23.2 10.9V13" fill="none" stroke="url(#tv-tb-gold)" stroke-width="3.1" stroke-linecap="round"/>
+  <rect x="5.1" y="12" width="25.8" height="19" rx="5" fill="url(#tv-tb-body)"/>
+  <path d="M5.2 17.3H30.8" stroke="#153EAE" stroke-width="1.6" stroke-linecap="round" opacity="0.75"/>
+  <path d="M11.2 23.1L15.5 27.2L24.2 18.5" fill="none" stroke="url(#tv-tb-gold)" stroke-width="3.45" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="7.5" cy="14.6" r="1.1" fill="#153EAE"/>
+  <circle cx="28.5" cy="14.6" r="1.1" fill="#153EAE"/>
+</svg>

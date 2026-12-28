@@ -1,0 +1,170 @@
+{
+  "metas": [
+    {
+      "tag": "DIV",
+      "cls": "row-main",
+      "text": "不可取消 不可取消 3 个工具 · 已勾 3 · 已勾合计 151 次调用 · 共 3 个：2 个本插件必需 · 1 个其他功能依赖 · 0 个 DSH 不让藏 这一组里的工具收不掉 —— 它们一直看得见，勾不勾都改不了。"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row-meta",
+      "text": "3 个工具 · 已勾 3 · 已勾合计 151 次调用 · 共 3 个：2 个本插件必需 · 1 个其他功能依赖 · 0 个 DSH 不让藏"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row group-row",
+      "text": "@deepseek-ai/dsh-tool-pwsh-persistent 1 个工具 · 已勾 1 · 已勾合计 7,155 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row-meta",
+      "text": "1 个工具 · 已勾 1 · 已勾合计 7,155 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row group-row",
+      "text": "@deepseek-ai/dsh-tool-fs 5 个工具 · 已勾 5 · 已勾合计 5,823 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row-meta",
+      "text": "5 个工具 · 已勾 5 · 已勾合计 5,823 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row group-row",
+      "text": "@nanmicoder/dsh-agent-teams 14 个工具 · 已勾 14 · 已勾合计 2,169 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row-meta",
+      "text": "14 个工具 · 已勾 14 · 已勾合计 2,169 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row group-row",
+      "text": "dsh-wsl-workspace 2 个工具 · 已勾 2 · 已勾合计 1,664 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row-meta",
+      "text": "2 个工具 · 已勾 2 · 已勾合计 1,664 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row group-row",
+      "text": "独立工具 7 个工具 · 已勾 2 · 已勾合计 373 次调用 这些工具暂时认不出属于哪个插件。可能是插件刚更新过工具名——重启 DSH 后分组会更准。"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row-meta",
+      "text": "7 个工具 · 已勾 2 · 已勾合计 373 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row group-row",
+      "text": "dsh-codekg 14 个工具 · 已勾 6 · 已勾合计 110 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row-meta",
+      "text": "14 个工具 · 已勾 6 · 已勾合计 110 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row group-row",
+      "text": "dsh-goal-contract 4 个工具 · 已勾 4 · 已勾合计 34 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row-meta",
+      "text": "4 个工具 · 已勾 4 · 已勾合计 34 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row group-row",
+      "text": "dsh-autorestart 8 个工具 · 已勾 2 · 已勾合计 6 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row-meta",
+      "text": "8 个工具 · 已勾 2 · 已勾合计 6 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row group-row",
+      "text": "dsh-intake-gate 10 个工具 · 已勾 0 · 已勾合计 0 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row-meta",
+      "text": "10 个工具 · 已勾 0 · 已勾合计 0 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row group-row",
+      "text": "@deepseek-ai/dsh-tool-jobs 3 个工具 · 已勾 0 · 已勾合计 0 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row-meta",
+      "text": "3 个工具 · 已勾 0 · 已勾合计 0 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row group-row",
+      "text": "dsh-cua-driver-indicator 1 个工具 · 已勾 0 · 已勾合计 0 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row-meta",
+      "text": "1 个工具 · 已勾 0 · 已勾合计 0 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row group-row",
+      "text": "@deepseek-ai/dsh-experimental-tool-worktree 2 个工具 · 已勾 0 · 已勾合计 0 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row-meta",
+      "text": "2 个工具 · 已勾 0 · 已勾合计 0 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row group-row",
+      "text": "@deepseek-ai/dsh-tool-session-query 5 个工具 · 已勾 0 · 已勾合计 0 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row-meta",
+      "text": "5 个工具 · 已勾 0 · 已勾合计 0 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row group-row",
+      "text": "@deepseek-ai/dsh-tool-goal 3 个工具 · 已勾 0 · 已勾合计 0 次调用"
+    },
+    {
+      "tag": "DIV",
+      "cls": "row group-row",
+      "text": "@deepseek-ai/dsh-tool-workspace-dependencies 1 个工具 · 已勾 0 · 已勾合计 0 次调用"
+    }
+  ],
+  "nav": [
+    {
+      "html": "<button type=\"button\" class=\"AnXs9G_navCell AnXs9G_active\" data-dsh-pointer-focus=\"\" aria-current=\"true\" data-modal-autofocus=\"\"><span class=\"AnXs9G_navIcon\" aria-hidden=\"true\"><span data-slot=\"settings.section.icon\" style=\"display: contents;\"><span data-plugin=\"dsh-tool-visibility\" data-slot-item=\"\" style=\"display: contents;\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\" style=\"display: block; opacity: 1;\"><path d=\"M8.6 7.8V6.2C8.6 4.9 9.8 3.8 11.2 3.8H12.8C14.2 3.8 15.4 4.9 15.4 6.2V7.8\"></path><rect x=\"3.5\" y=\"7.8\" width=\"17\" height=\"12.8\" rx=\"3.4\"></rect><path d=\"M3.8 11.6H20.2\"></path><path d=\"M7.6 15.4L10.4 18.1L16.2 12.4\"></path><circle cx=\"5.1\" cy=\"9.9\" r=\"0.8\" fill=\"currentColor\" stroke=\"none\"></circle><circle cx=\"18.9\" cy=\"9.9\" r=\"0.8\" fill=\"currentColor\" stroke=\"none\"></circle></svg></span></span></span><span class=\"AnXs9G_navLabel\">工具可见性</span></button>",
+      "rect": {
+        "x": 400,
+        "y": 698,
+        "width": 188,
+        "height": 40,
+        "top": 698,
+        "right": 588,
+        "bottom": 738,
+        "left": 400
+      }
+    }
+  ],
+  "title": "DeepSeek Harness"
+}

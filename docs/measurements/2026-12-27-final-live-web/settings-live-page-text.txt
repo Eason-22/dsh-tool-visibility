@@ -1,0 +1,339 @@
+新会话
+Ctrl
++
+Alt
++
+N
+插件
+插件市场
+自动化任务
+MiniMax Code
+代码评审
+更多
+工作区
+W
+Project
+silkroad-trader
+mini-hr
+dsh-autorestart
+dsh-tool-visibility
+新会话
+进行中
+插件常驻调用次数修复与工具图标设计
+56分钟
+默认工作区
+dsh-goal-contract
+dsh-secret-vault
+dsh-intake-gate
+dsh-cua-driver-indicator
+未分组
+今日
+¥0
+余额
+¥22.7
+平价
+09:00 · 9时
+Go 5h
+3%
+周 24% · 月 88%
+重置:2026/12/28 03:31:03
+取消关机
+检查 GitHub
+E.C
+插件
+刷新
+添加插件
+我的
+插件市场
+已安装
+智能体团队 (AgentTeams)
+dsh-agent-teams-model-settings
+@tt-a1i/archify-dsh
+dsh-autorestart — 重启不断线
+dsh-before-code
+mini-HR 代码图谱（codekg）
+DSH Connect MiniMax Code
+dsh-connect-workbuddy
+上下文 (dsh-context)
+费用计量 (dsh-cost-meter)
+dsh-cua-driver-indicator
+dsh-dispatch-guard
+插件市场
+dsh-github-guard
+目标契约
+开工前检查
+dsh-mnemon
+dsh-mo-image
+dsh-ops
+飞书 IM
+静态安全扫描器
+运行级临时目录隔离
+dsh-secret-vault
+dsh-skill-market
+dsh-tool-visibility
+dsh-web-fetch-fallback
+dsh-workflow-canvas
+dsh-wsl-workspace
+收起
+内置
+子智能体
+网页搜索与获取
+Agent 循环
+终端
+自动电脑操作
+实验性
+语音输入
+语音朗读
+自定义插件索引
+自动授权审查
+变更请求与工作树
+连接器
+思考过程机器翻译
+会话搜索
+随对话更新的标题
+DSH 徽章技能
+展开其余 6 项
+管理和配置你的插件
+
+在这里配置官方插件，安装和管理其他插件
+
+还在等大家收工
+
+等这些会话忙完，就轮到关机啦：
+
+会话「插件常驻调用次数修复与工具图标设计」正在运行
+
+还有 1 个任务在干活
+
+不关了
+设置
+账号与余额
+通用设置
+模型
+生图模型
+飞书 IM
+Agent 预设
+远程连接
+令牌保险库
+费用
+网页抓取降级
+WorkBuddy
+工具可见性
+AgentTeams 模型
+自动重启与关机
+打开配置文件
+关闭
+调用统计
+常驻勾选·已选 39 个工具
+常驻工具选择
+已选 39 个工具
+一键勾选前几名
+（不选）
+前 10 名
+前 20 名
+前 30 名
+前 40 名
+前 50 名
+不会自动保存 —— 要点「保存」才生效。
+按能力分组 · 26
+不可取消
+不可取消
+3 个工具
+·
+已勾 3
+·
+已勾合计 151 次调用
+·
+共 3 个：2 个本插件必需 · 1 个其他功能依赖 · 0 个 DSH 不让藏
+这一组里的工具收不掉 —— 它们一直看得见，勾不勾都改不了。
+展开 3 个工具
+@deepseek-ai/dsh-tool-pwsh-persistent
+1 个工具
+·
+已勾 1
+·
+已勾合计 7,155 次调用
+展开 1 个工具
+@deepseek-ai/dsh-tool-fs
+5 个工具
+·
+已勾 5
+·
+已勾合计 5,823 次调用
+展开 5 个工具
+@nanmicoder/dsh-agent-teams
+14 个工具
+·
+已勾 14
+·
+已勾合计 2,169 次调用
+展开 14 个工具
+dsh-wsl-workspace
+2 个工具
+·
+已勾 2
+·
+已勾合计 1,664 次调用
+展开 2 个工具
+独立工具
+7 个工具
+·
+已勾 2
+·
+已勾合计 373 次调用
+这些工具暂时认不出属于哪个插件。可能是插件刚更新过工具名——重启 DSH 后分组会更准。
+展开 7 个工具
+dsh-codekg
+14 个工具
+·
+已勾 6
+·
+已勾合计 110 次调用
+展开 14 个工具
+dsh-goal-contract
+4 个工具
+·
+已勾 4
+·
+已勾合计 34 次调用
+展开 4 个工具
+dsh-autorestart
+8 个工具
+·
+已勾 2
+·
+已勾合计 6 次调用
+展开 8 个工具
+dsh-intake-gate
+10 个工具
+·
+已勾 0
+·
+已勾合计 0 次调用
+展开 10 个工具
+@deepseek-ai/dsh-tool-jobs
+3 个工具
+·
+已勾 0
+·
+已勾合计 0 次调用
+展开 3 个工具
+dsh-cua-driver-indicator
+1 个工具
+·
+已勾 0
+·
+已勾合计 0 次调用
+展开 1 个工具
+@deepseek-ai/dsh-experimental-tool-worktree
+2 个工具
+·
+已勾 0
+·
+已勾合计 0 次调用
+展开 2 个工具
+@deepseek-ai/dsh-tool-session-query
+5 个工具
+·
+已勾 0
+·
+已勾合计 0 次调用
+展开 5 个工具
+@deepseek-ai/dsh-tool-goal
+3 个工具
+·
+已勾 0
+·
+已勾合计 0 次调用
+展开 3 个工具
+@deepseek-ai/dsh-tool-workspace-dependencies
+1 个工具
+·
+已勾 0
+·
+已勾合计 0 次调用
+展开 1 个工具
+@deepseek-ai/dsh-plugin-manager
+1 个工具
+·
+已勾 0
+·
+已勾合计 0 次调用
+展开 1 个工具
+@deepseek-ai/dsh-tool-cordis
+1 个工具
+·
+已勾 0
+·
+已勾合计 0 次调用
+展开 1 个工具
+@deepseek-ai/dsh-tool-present
+1 个工具
+·
+已勾 0
+·
+已勾合计 0 次调用
+展开 1 个工具
+@deepseek-ai/dsh-tool-schedule
+4 个工具
+·
+已勾 0
+·
+已勾合计 0 次调用
+展开 4 个工具
+@deepseek-ai/dsh-tool-subagent
+1 个工具
+·
+已勾 0
+·
+已勾合计 0 次调用
+展开 1 个工具
+@deepseek-ai/dsh-tool-subagent-control
+1 个工具
+·
+已勾 0
+·
+已勾合计 0 次调用
+展开 1 个工具
+dsh-mo-image
+3 个工具
+·
+已勾 0
+·
+已勾合计 0 次调用
+展开 3 个工具
+dsh-plugin-feishu-im
+2 个工具
+·
+已勾 0
+·
+已勾合计 0 次调用
+展开 2 个工具
+dsh-secret-vault
+8 个工具
+·
+已勾 0
+·
+已勾合计 0 次调用
+展开 8 个工具
+web_
+2 个工具
+·
+已勾 0
+·
+已勾合计 0 次调用
+按前缀归并：这一组只是名字都以「web_」开头的工具合在一起，**不是**某个插件的包名。它们很可能来自同一个包，但当前还认不出是哪个。
+展开 2 个工具
+常驻覆盖 99.4% 调用
+约 39 个工具/轮
+隐藏 68 个
+i
+新出现的工具默认
+常驻（看得见）
+收起（看不见）
+只影响之后新出现的工具；插件关掉再打开不算新工具，会恢复原来的状态。
+改完点保存，下一轮对话就生效
+全选
+保存
+
+勾选状态是实时的；关掉插件后，它的工具会从列表里消失，也不再计入上面的数。

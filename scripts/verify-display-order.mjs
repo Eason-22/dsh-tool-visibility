@@ -67,6 +67,22 @@ import {
 } from '../lib/index.js';
 import { setRuntimeOwnership } from '../lib/packages.js';
 
+// ── 临时落点统一收口：每轮一个 DSH 专用沙箱根（~/.dsh-scratch/test-runs/dsh-tool-visibility/<runId>）──
+//    之后 os.tmpdir()/mkdtemp 都落在本根的 os-temp 里；正常、断言失败、信号退出由共享守卫整根回收。
+//    只用本仓受版本控制的副本 test/support/dsh-test-sandbox（规范源 support/dsh-test-sandbox，勿手改副本）。
+//    变异自测会把本文件拷进临时仓库再跑：实仓副本不在场时，用调用方用 pathToFileURL 传下来的本仓副本地址。
+import { existsSync as __dshExistsSync } from 'node:fs';
+import __dshPath from 'node:path';
+import { fileURLToPath as __dshFileURLToPath, pathToFileURL as __dshPathToFileURL } from 'node:url';
+const __dshSandboxCopyPath = __dshPath.resolve(__dshPath.dirname(__dshFileURLToPath(import.meta.url)), '..', 'test', 'support', 'dsh-test-sandbox', 'index.mjs');
+let __dshTestSandboxUrl = __dshExistsSync(__dshSandboxCopyPath) ? __dshPathToFileURL(__dshSandboxCopyPath).href : '';
+if (!__dshTestSandboxUrl) __dshTestSandboxUrl = (process.env.DSH_TEST_SANDBOX_VENDOR_URL || '').trim();
+if (!__dshTestSandboxUrl) throw new Error('本仓副本缺失：test/support/dsh-test-sandbox/index.mjs（用规范源 vendor.mjs sync 同步）');
+process.env.DSH_TEST_SANDBOX_VENDOR_URL = __dshTestSandboxUrl;
+const { createSandbox: __createSandbox } = await import(__dshTestSandboxUrl);
+__createSandbox({ owner: 'dsh-tool-visibility', label: 'scripts/verify-display-order.mjs' });
+
+
 const SELF_CHECK_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dtv-display-order-'));
 process.on('exit', () => {
   try { fs.rmSync(SELF_CHECK_DATA_DIR, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -916,22 +932,29 @@ try {
     '1 份，packages 里 fa-pkg-alpha 在 fa-pkg-beta 前面',
     `${pageSameSource.orderPosts.length} 份，packages=${JSON.stringify(pageSameSource.orderPosts[0]?.packages)}`,
   );
-  // ★ 同源：组头显示的「M 次调用」与排序用的数必须是**同一份**。
-  //   （组头：fa-pkg-alpha = 501 次、fa-pkg-beta = 3 次 ⇒ 按次数倒序也必须是 alpha 在前。）
+  // ★ 同源：组头显示的「已勾合计」与排序用的数必须是**同一份**。
+  //   （全勾夹具：fa-pkg-alpha 已勾合计 501 次、fa-pkg-beta 已勾合计 3 次 ⇒ 按次数倒序也必须是 alpha 在前。）
+  // ★ 2026-12-27（t2）：组头只保留「已勾合计」一个调用合计 —— 不再单独显示整组总调用次数
+  //   （全勾时两者是同一个数，旧页面会把它显示两遍）。
   const metas = pageSameSource.groupHeaderMeta();
   const alphaMeta = metas.find((text) => text.includes('501'));
-  const betaMeta = metas.find((text) => text.includes('3 次调用'));
+  const betaMeta = metas.find((text) => text.includes('已勾合计 3 次调用'));
+  const alphaExpected = '2 个工具·已勾 2·已勾合计 501 次调用';
+  const betaExpected = '1 个工具·已勾 1·已勾合计 3 次调用';
+  const timesCallsCount = (text) => (String(text).match(/次调用/g) || []).length;
   check(
-    '⑥.3 组头显示的「M 次调用」与排序**同源**（组头 501 / 3 次 ⇒ 顺序也是 alpha 在前）',
-    !!alphaMeta && !!betaMeta
+    '⑥.3 组头显示的「已勾合计」与排序**同源**（全勾：已勾合计 501 / 3 次 ⇒ 顺序也是 alpha 在前）',
+    !!alphaMeta && !!betaMeta && alphaMeta === alphaExpected && betaMeta === betaExpected
       && JSON.stringify(pageSameSource.groupOrder()) === JSON.stringify(['fa-pkg-alpha', 'fa-pkg-beta']),
-    `组头：${JSON.stringify(metas)}；顺序 alpha 在前`,
+    `组头：${JSON.stringify([alphaExpected, betaExpected])}；顺序 alpha 在前`,
     `组头：${JSON.stringify(metas)}；顺序 ${JSON.stringify(pageSameSource.groupOrder())}`,
   );
   check(
-    '⑥.4 组头**同时显示**「全组调用数」和「排序用的已勾之和」（两个数都在）',
-    !!alphaMeta && /已勾合计/.test(alphaMeta),
-    '组头那一行里有「已勾合计」',
+    '⑥.4 组头**只显示一个调用合计**（= 已勾合计；全勾时 501 也只出现一次，不再有单独的整组总调用次数）',
+    !!alphaMeta && timesCallsCount(alphaMeta) === 1
+      && alphaMeta.split('501 次调用').length - 1 === 1
+      && alphaMeta === alphaExpected,
+    `组头恰好是「${alphaExpected}」（「次调用」只出现 1 次）`,
     alphaMeta || JSON.stringify(metas),
   );
 } finally {

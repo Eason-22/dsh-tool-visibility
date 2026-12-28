@@ -36,6 +36,22 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+// ── 临时落点统一收口：每轮一个 DSH 专用沙箱根（~/.dsh-scratch/test-runs/dsh-tool-visibility/<runId>）──
+//    之后 os.tmpdir()/mkdtemp 都落在本根的 os-temp 里；正常、断言失败、信号退出由共享守卫整根回收。
+//    只用本仓受版本控制的副本 test/support/dsh-test-sandbox（规范源 support/dsh-test-sandbox，勿手改副本）。
+//    变异自测会把本文件拷进临时仓库再跑：实仓副本不在场时，用调用方用 pathToFileURL 传下来的本仓副本地址。
+import { existsSync as __dshExistsSync } from 'node:fs';
+import __dshPath from 'node:path';
+import { fileURLToPath as __dshFileURLToPath, pathToFileURL as __dshPathToFileURL } from 'node:url';
+const __dshSandboxCopyPath = __dshPath.resolve(__dshPath.dirname(__dshFileURLToPath(import.meta.url)), '..', 'test', 'support', 'dsh-test-sandbox', 'index.mjs');
+let __dshTestSandboxUrl = __dshExistsSync(__dshSandboxCopyPath) ? __dshPathToFileURL(__dshSandboxCopyPath).href : '';
+if (!__dshTestSandboxUrl) __dshTestSandboxUrl = (process.env.DSH_TEST_SANDBOX_VENDOR_URL || '').trim();
+if (!__dshTestSandboxUrl) throw new Error('本仓副本缺失：test/support/dsh-test-sandbox/index.mjs（用规范源 vendor.mjs sync 同步）');
+process.env.DSH_TEST_SANDBOX_VENDOR_URL = __dshTestSandboxUrl;
+const { createSandbox: __createSandbox } = await import(__dshTestSandboxUrl);
+__createSandbox({ owner: 'dsh-tool-visibility', label: 'scripts/verify-route-admit.mjs' });
+
+
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 let failures = 0;
@@ -501,15 +517,17 @@ fs.rmSync(hardDir, { recursive: true, force: true });
 console.log('');
 console.log('⑧ 全仓扫描：哪些地方写了宿主版本要求，逐处对 engines.dsh');
 
-// ★ 跳过目录：node_modules/.git 等常规的，**外加 .agents** ——
-//   .agents/ 里放的是**工作树副本**（agent teams 的 worktree），它们是同一份源码的另一个拷贝，
-//   扫进去会把「engines.dsh 全仓只有一处」数成两处 ⇒ **假红**
-//   （2026-12-13 真机：主检出里嵌着 .agents/worktrees/host-0.3-compat/ 这份副本）。
-//   ⇒ 这一节只扫**主检出这一份**源码。
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage', '.agents']);
+// ★ 扫描面（2026-12-27 t15 / F6）：⑧ 只扫 **git 跟踪的文件**（git ls-files --cached），本地与 CI 同一口径。
+//   之前递归扫整个工作区，会把被 .gitignore 忽略的本地归档/副产物也当成源码：
+//     · .agents/worktrees/… 工作树副本（2026-12-13 真机）
+//     · .agent-teams/archive/… 历史 team/inbox JSON 里抄过 engines.dsh 字样（2026-12-27 真机）
+//     · npm install 生成的 package-lock.json
+//   ⇒ 本地长期假红、CI 却绿，真正出问题时反而被噪声掩盖。
+//   只有 git 不可用时才退回递归扫工作区，并明确跳过 .agents/.agent-teams 等非源码目录（兜底路径）。
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage', '.agents', '.agent-teams']);
 const MAX_BYTES = 4 * 1024 * 1024;
 
-/** 递归列出仓库里的文本文件（跳过 node_modules/.git 等）。 */
+/** 递归列出仓库里的文本文件（仅在 git ls-files 不可用时兜底；跳过 node_modules/.git/.agents/.agent-teams 等）。 */
 function walkTextFiles(root, out = []) {
   let entries = [];
   try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { return out; }
@@ -527,12 +545,40 @@ function walkTextFiles(root, out = []) {
   return out;
 }
 
+/** 仅列 git 跟踪且在磁盘上仍是普通文件的文本文件（≤ MAX_BYTES）；git 不可用时返回 null 走兜底。 */
+function listGitTrackedTextFiles(root) {
+  let raw = '';
+  try {
+    raw = execFileSync('git', ['-C', root, 'ls-files', '-z', '--cached'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 60000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+  } catch {
+    return null;
+  }
+  const files = [];
+  for (const relPath of raw.split('\0')) {
+    if (!relPath) continue;
+    const full = path.join(root, ...relPath.split('/'));
+    try {
+      const stat = fs.lstatSync(full);
+      if (stat.isFile() && stat.size <= MAX_BYTES) files.push(full);
+    } catch { /* 已删除/不可读的跟踪文件跳过 */ }
+  }
+  return files;
+}
+
 const rel = (file) => path.relative(REPO, file).split(path.sep).join('/');
 const engineLiteralHits = [];
 const hostVersionMentions = [];
 /** 每一处「写了版本号」的行，连同它与 engines.dsh 的关系。 */
 const versionLines = [];
-for (const file of walkTextFiles(REPO)) {
+const trackedScanFiles = listGitTrackedTextFiles(REPO);
+const scanFiles = trackedScanFiles ?? walkTextFiles(REPO);
+console.log(`   —— 扫描范围：${trackedScanFiles ? `git ls-files 跟踪文件（${trackedScanFiles.length} 个；与 CI 同一口径）` : `git 不可用，退回工作区递归（${scanFiles.length} 个）`}`);
+for (const file of scanFiles) {
   let text = '';
   try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
   // ★ 记住「当前这一项的 label」：Issue 模板里 placeholder 属于它上面那个 label

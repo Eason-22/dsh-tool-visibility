@@ -39,6 +39,7 @@ import {
   SOLO_GROUP_ID,
   buildRows,
   buildViewModel,
+  createNavIcon,
   normalizeAmbiguousNames,
   readNewToolResident,
   renderToHtml,
@@ -747,6 +748,114 @@ if (!fs.existsSync(PREVIEW_FILE)) {
     `open:${previewText.includes('summaryScopeOpen: __summaryScopeOpen') ? '接了' : '没接'}`
     + ` / pos:${previewText.includes('summaryScopePos: __summaryScopePos') ? '接了' : '没接'}`,
   );
+}
+
+/* ───────────────────────── ⑬ 设置页导航图标：方案9“工具箱 + 对勾”（2026-12-27 t11） ───────────────────────── */
+
+/*
+ * 用户选定的插件图标是彩色「蓝色工具箱 + 暖金提手/对勾」；设置页导航列的图标
+ * （settings.section.icon，createNavIcon）必须是同一母题的单色线性版：
+ *   · currentColor、viewBox 24、圆头圆角、strokeWidth 1.8；
+ *   · 默认 size=16 可调；active=false 时 opacity=0.75；aria-hidden / focusable 保持；
+ *   · 含提手、圆角箱体、箱口线、对勾、两颗铆钉；不得残留旧双滑杆路径/滑块。
+ * 这里直接调用 createNavIcon（假 React 只收树），并核对两个构建产物里的生成代码。
+ */
+function createPlainReact() {
+  return {
+    createElement(tag, props, ...children) {
+      return { tag, props: props || {}, children: children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false) };
+    },
+  };
+}
+
+const NavIcon = createNavIcon(createPlainReact());
+const navDefault = NavIcon({});
+const navSized = NavIcon({ size: 24 });
+const navInactive = NavIcon({ size: 20, active: false });
+const navActive = NavIcon({ active: true });
+const navKids = navDefault.children || [];
+const navPaths = navKids.filter((n) => n.tag === 'path').map((n) => n.props.d || '');
+const navRect = navKids.find((n) => n.tag === 'rect') || null;
+const navCircles = navKids.filter((n) => n.tag === 'circle');
+const navSerialized = JSON.stringify(navDefault);
+
+const TOOLBOX_HANDLE_D = 'M8.6 7.8V6.2C8.6 4.9 9.8 3.8 11.2 3.8H12.8C14.2 3.8 15.4 4.9 15.4 6.2V7.8';
+const TOOLBOX_SEAM_D = 'M3.8 11.6H20.2';
+const TOOLBOX_CHECK_D = 'M7.6 15.4L10.4 18.1L16.2 12.4';
+const OLD_SLIDER_PATHS = ['M4 8h10M18 8h2', 'M4 16h4M12 16h8'];
+
+check(
+  '⑬.1 导航图标根是单色线性 SVG：currentColor / viewBox 0 0 24 24 / fill none / strokeWidth 1.8 / aria-hidden / focusable=false',
+  navDefault.tag === 'svg'
+    && navDefault.props.viewBox === '0 0 24 24'
+    && navDefault.props.fill === 'none'
+    && navDefault.props.stroke === 'currentColor'
+    && navDefault.props.strokeWidth === 1.8
+    && navDefault.props.strokeLinecap === 'round'
+    && navDefault.props.strokeLinejoin === 'round'
+    && navDefault.props['aria-hidden'] === 'true'
+    && navDefault.props.focusable === 'false',
+  'svg + viewBox 0 0 24 24 + fill none + stroke currentColor + strokeWidth 1.8 + aria-hidden=true + focusable=false',
+  JSON.stringify(navDefault.props),
+);
+check(
+  '⑬.2 导航图标默认 size=16 且可调；active=false 时 opacity=0.75，默认/active=true 时 opacity=1',
+  navDefault.props.width === 16 && navDefault.props.height === 16
+    && navSized.props.width === 24 && navSized.props.height === 24
+    && navInactive.props.width === 20 && navInactive.props.height === 20
+    && navDefault.props.style?.opacity === 1
+    && navActive.props.style?.opacity === 1
+    && navInactive.props.style?.opacity === 0.75,
+  '默认 16/16 opacity=1；size=24 → 24/24；active=false → opacity=0.75',
+  JSON.stringify({
+    default: [navDefault.props.width, navDefault.props.height, navDefault.props.style?.opacity],
+    sized: [navSized.props.width, navSized.props.height],
+    inactive: [navInactive.props.width, navInactive.props.height, navInactive.props.style?.opacity],
+    active: navActive.props.style?.opacity,
+  }),
+);
+check(
+  '⑬.3 导航图标是方案9「工具箱 + 对勾」：提手/圆角箱体/箱口线/对勾路径 + 两颗铆钉',
+  navPaths.includes(TOOLBOX_HANDLE_D)
+    && navPaths.includes(TOOLBOX_SEAM_D)
+    && navPaths.includes(TOOLBOX_CHECK_D)
+    && !!navRect
+    && navRect.props.x === 3.5 && navRect.props.y === 7.8
+    && navRect.props.width === 17 && navRect.props.height === 12.8 && navRect.props.rx === 3.4
+    && navCircles.length === 2
+    && navCircles.some((c) => c.props.cx === 5.1 && c.props.cy === 9.9 && c.props.r === 0.8 && c.props.fill === 'currentColor' && c.props.stroke === 'none')
+    && navCircles.some((c) => c.props.cx === 18.9 && c.props.cy === 9.9 && c.props.r === 0.8 && c.props.fill === 'currentColor' && c.props.stroke === 'none'),
+  '提手 + 圆角箱体 rect(3.5,7.8,17,12.8,rx3.4) + 箱口线 + 对勾 + 铆钉(5.1/18.9,9.9,r0.8)',
+  JSON.stringify({ tags: navKids.map((n) => n.tag), paths: navPaths, rect: navRect?.props, circles: navCircles.map((c) => c.props) }),
+);
+check(
+  '⑬.4 导航图标不含旧双滑杆路径/滑块残留（track-top / knob-top / track-bottom / knob-bottom 已删干净）',
+  OLD_SLIDER_PATHS.every((d) => !navSerialized.includes(d))
+    && !/track-(?:top|bottom)|knob-(?:top|bottom)/.test(navSerialized)
+    && !navCircles.some((c) => c.props.r === 2)
+    && !navPaths.some((d) => d === OLD_SLIDER_PATHS[0] || d === OLD_SLIDER_PATHS[1]),
+  '无旧路径/旧 key/旧 r=2 滑块',
+  `paths=${JSON.stringify(navPaths)} / keys=${JSON.stringify(navKids.map((n) => n.props.key))} / circles=${JSON.stringify(navCircles.map((c) => c.props))}`,
+);
+
+if (missingArtifacts.length > 0) {
+  console.log(`  [过] ⑬.5 构建产物不在（没构建过）⇒ 导航图标产物检查跳过：${missingArtifacts.map((f) => path.basename(f)).join('、')}`);
+} else {
+  for (const file of ARTIFACTS) {
+    const text = fs.readFileSync(file, 'utf8');
+    const hasNew = text.includes(TOOLBOX_HANDLE_D)
+      && text.includes(TOOLBOX_SEAM_D)
+      && text.includes(TOOLBOX_CHECK_D)
+      && text.includes('toolbox-case');
+    const hasOld = OLD_SLIDER_PATHS.some((d) => text.includes(d))
+      || /track-(?:top|bottom)|knob-(?:top|bottom)/.test(text);
+    check(
+      `⑬.5 ${path.basename(file)} 的生成代码含工具箱+对勾（提手/箱口线/对勾/箱体），不含旧双滑杆路径或旧滑块 key`,
+      hasNew && !hasOld,
+      '新路径在、旧路径/key 无残留',
+      `新=${hasNew ? '在' : '缺'} / 旧=${hasOld ? '有残留' : '无'}`,
+    );
+  }
 }
 
 /* 还原：不给后面的人留残留。 */
